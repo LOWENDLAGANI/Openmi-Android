@@ -1,9 +1,11 @@
 package com.minetallest.openmi.ui
 
 import android.os.Build
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -14,9 +16,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.minetallest.openmi.data.AppSettings
+import kotlin.math.roundToInt
+
+private val DOCK_STYLES = listOf(
+    "pill" to "Pill",
+    "labels" to "Labels",
+    "shapes" to "Shapes",
+    "vibrant" to "Vibrant",
+    "bar" to "Classic",
+)
 
 @Composable
 fun SettingsScreen(
@@ -33,160 +47,160 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        // Pixel / Orion Expressive Top Bar
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Sym.ArrowBack, "Back") }
-            Text("Settings", style = MaterialTheme.typography.headlineSmallEmphasized, modifier = Modifier.weight(1f))
+            FilledTonalIconButton(
+                onClick = onBack,
+                shapes = IconButtonDefaults.shapes(),
+            ) {
+                Icon(Sym.ArrowBack, "Back")
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Settings", style = MaterialTheme.typography.headlineSmallEmphasized)
+                Text("Pixel Material 3 Expressive · Orion Engine", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            }
         }
 
         Column(
             Modifier
                 .weight(1f)
+                .readableWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // ==================== Appearance (Orion-Store Expressive) ====================
-            SectionTitle("Appearance", subtitle = "Material 3 Expressive themes, palettes & motion")
-
-            // Theme Mode segmented row
-            val themes = listOf("system" to "Auto", "light" to "Light", "dusk" to "Dusk", "dark" to "Dark", "oled" to "OLED")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                themes.forEachIndexed { idx, (id, label) ->
-                    val active = (id == "oled" && s.isOled) || (id != "oled" && !s.isOled && s.theme == id)
-                    Surface(
-                        onClick = {
-                            vm.updateSettings {
-                                if (id == "oled") it.copy(theme = "dark", isOled = true)
-                                else it.copy(theme = id, isOled = false)
-                            }
-                        },
-                        shape = rowShape(idx, themes.size),
-                        color = if (active) cs.primaryContainer else cs.surfaceContainerHigh,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelMediumEmphasized,
-                            color = if (active) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 12.dp),
-                        )
-                    }
-                }
+            // ==================== Visual Theme Picker (Orion Mini-Phone Previews + Circular Reveal) ====================
+            Column(Modifier.reveal(0)) {
+                SectionTitle("Theme", subtitle = "Tap any look to sweep it across the screen")
+                ThemePicker(vm, s)
             }
 
-            // Horizontal 14 Tuned Orion Palettes + Custom Palettes + Palette Maker
-            val allPalettes = remember(s.customPalettes) {
-                PALETTES + s.customPalettes.map { customScheme(it) }
+            // ==================== Visual Palette Picker (Orion Split-Color Swatches + Cookie9 Morph + Circular Reveal) ====================
+            Column(Modifier.reveal(1)) {
+                SectionTitle("Palette", subtitle = "14 tuned Orion schemes + OKLCH Palette Maker")
+                PalettePicker(vm, s)
             }
-            val effectiveTheme = if (s.isOled) "oled" else if (s.theme == "system") "dark" else s.theme
 
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Palette Maker shortcut card
+            // ==================== Visual Dock Style Picker (All 5 Orion Floating Docks) ====================
+            Column(Modifier.reveal(2)) {
+                SectionTitle("Navigation Dock", subtitle = "Pick your floating Pixel / M3E dock style")
+                DockStylePicker(vm, s)
+            }
+
+            // ==================== Typography & Motion ====================
+            Column(Modifier.reveal(3)) {
+                SectionTitle("Typography & Motion", subtitle = "Google Fonts, scale, springs & tactile haptics")
+
+                // Font family picker chips
                 Surface(
-                    onClick = { vm.showPaletteMaker = true },
-                    shape = RoundedCornerShape(18.dp),
-                    color = cs.secondaryContainer,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
                 ) {
-                    Column(
-                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Sym.Add, null, tint = cs.onSecondaryContainer)
-                        Text("Maker", style = MaterialTheme.typography.labelSmall, color = cs.onSecondaryContainer)
-                    }
-                }
-
-                allPalettes.forEach { pal ->
-                    val preview = pal.scheme(effectiveTheme)
-                    val selected = !s.materialYouEnabled && s.palette == pal.id
-                    Surface(
-                        onClick = { vm.updateSettings { it.copy(palette = pal.id, materialYouEnabled = false) } },
-                        shape = RoundedCornerShape(18.dp),
-                        color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
-                        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, cs.primary) else null,
-                    ) {
-                        Column(
-                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Column(Modifier.padding(vertical = 12.dp)) {
+                        Text(
+                            "App Font · ${OPENMI_FONTS.firstOrNull { it.first == s.appFont }?.second ?: "Space Grotesk"}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(Modifier.size(16.dp).clip(CircleShape).background(preview.primary))
-                                Box(Modifier.size(16.dp).clip(CircleShape).background(preview.tertiary))
+                            OPENMI_FONTS.forEach { (id, label) ->
+                                Choice(on = s.appFont == id, label = label) {
+                                    vm.updateSettings { it.copy(appFont = id) }
+                                    vm.showToast("Font: $label")
+                                }
                             }
-                            Text(
-                                pal.label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal),
-                                color = if (selected) cs.onPrimaryContainer else cs.onSurface,
-                            )
                         }
                     }
                 }
-            }
 
-            Column {
-                val count = if (Build.VERSION.SDK_INT >= 31) 4 else 3
+                // Font scale slider
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                ) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            TonalIcon(Sym.FontDownload, cs.tertiary, size = 36.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text("Font Scale", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
+                            Surface(shape = Pill, color = cs.primaryContainer) {
+                                Text(
+                                    "${(s.fontScale * 100).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                    color = cs.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        Slider(
+                            value = s.fontScale.coerceIn(0.85f, 1.25f),
+                            onValueChange = { v ->
+                                val snapped = (v * 20).roundToInt() / 20f
+                                if (snapped != s.fontScale) {
+                                    vm.haptic(H.SELECTION)
+                                    vm.updateSettings { it.copy(fontScale = snapped) }
+                                }
+                            },
+                            valueRange = 0.85f..1.25f,
+                            steps = 7,
+                        )
+                    }
+                }
+
+                val hasDyn = Build.VERSION.SDK_INT >= 31
+                val toggleCount = if (hasDyn) 3 else 2
                 var idx = 0
-                if (Build.VERSION.SDK_INT >= 31) {
+                if (hasDyn) {
+                    val reveal = LocalThemeReveal.current
+                    val at = remember { mutableStateOf(Offset.Zero) }
                     SettingRow(
-                        i = idx++, n = count,
+                        i = idx++, n = toggleCount,
                         icon = Sym.Palette, iconColor = cs.primary,
                         title = "Material You (Dynamic Color)",
-                        subtitle = "Follow wallpaper colors on Android 12+",
+                        subtitle = "Follow Google Pixel wallpaper colors (Android 12+)",
                         trailing = {
-                            Switch(
+                            PixelSwitch(
                                 checked = s.materialYouEnabled,
-                                onCheckedChange = { on -> vm.updateSettings { it.copy(materialYouEnabled = on) } },
+                                onCheckedChange = { on ->
+                                    val apply = { vm.updateSettings { it.copy(materialYouEnabled = on) } }
+                                    if (reveal != null) reveal.run(at.value, apply) else apply()
+                                },
+                                modifier = Modifier.trackCenter(at),
                             )
                         },
                     )
                 }
                 SettingRow(
-                    i = idx++, n = count,
-                    icon = Sym.FontDownload, iconColor = cs.tertiary,
-                    title = "App Font",
-                    subtitle = OPENMI_FONTS.firstOrNull { it.first == s.appFont }?.second ?: "System Default",
-                    onClick = {
-                        val currIdx = OPENMI_FONTS.indexOfFirst { it.first == s.appFont }.coerceAtLeast(0)
-                        val next = OPENMI_FONTS[(currIdx + 1) % OPENMI_FONTS.size]
-                        vm.updateSettings { it.copy(appFont = next.first) }
-                        vm.showToast("Font: ${next.second}")
+                    i = idx++, n = toggleCount,
+                    icon = Sym.Bolt, iconColor = Safe,
+                    title = "Haptic Feedback",
+                    subtitle = "Crisp Pixel-style tactile waveforms on taps and actions",
+                    trailing = {
+                        PixelSwitch(
+                            checked = s.hapticEnabled,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(hapticEnabled = on) } },
+                        )
                     },
                 )
                 SettingRow(
-                    i = idx++, n = count,
-                    icon = Sym.ViewAgenda, iconColor = cs.secondary,
-                    title = "Navigation Dock Style",
-                    subtitle = when (s.navDock) {
-                        "labels" -> "Floating Dock with Labels"
-                        "bar" -> "Classic Bottom Bar"
-                        else -> "Expressive Floating Pill"
-                    },
-                    onClick = {
-                        val next = when (s.navDock) {
-                            "pill" -> "labels"
-                            "labels" -> "bar"
-                            else -> "pill"
-                        }
-                        vm.updateSettings { it.copy(navDock = next) }
-                    },
-                )
-                SettingRow(
-                    i = idx, n = count,
+                    i = idx, n = toggleCount,
                     icon = Sym.MotionPhotosOff, iconColor = Caution,
                     title = "Disable Animations",
                     subtitle = "Swap expressive springs for instant transitions",
                     trailing = {
-                        Switch(
+                        PixelSwitch(
                             checked = s.disableAnimations,
                             onCheckedChange = { on -> vm.updateSettings { it.copy(disableAnimations = on) } },
                         )
@@ -195,15 +209,15 @@ fun SettingsScreen(
             }
 
             // ==================== Embedded Termux ====================
-            SectionTitle("Embedded Termux", subtitle = "Package com.minetallest.openmi")
-            Column {
+            Column(Modifier.reveal(4)) {
+                SectionTitle("Embedded Termux", subtitle = "Package com.minetallest.openmi")
                 SettingRow(
                     i = 0, n = 3,
                     icon = Sym.Bolt, iconColor = Safe,
                     title = "Keep CPU Awake (WakeLock)",
                     subtitle = "Prevent Android from sleeping long builds & servers",
                     trailing = {
-                        Switch(
+                        PixelSwitch(
                             checked = s.terminalKeepAwake,
                             onCheckedChange = { on -> vm.updateSettings { it.copy(terminalKeepAwake = on) } },
                         )
@@ -226,8 +240,8 @@ fun SettingsScreen(
             }
 
             // ==================== AI & Account ====================
-            SectionTitle("AI & Account")
-            Column {
+            Column(Modifier.reveal(5)) {
+                SectionTitle("AI & Account")
                 SettingRow(
                     i = 0, n = 3,
                     icon = Sym.Key, iconColor = cs.tertiary,
@@ -252,6 +266,258 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/** Orion-Store ThemePicker: 5 real-scheme mini phone previews that sweep a circular reveal across the screen. */
+@Composable
+private fun ThemePicker(vm: MainViewModel, s: AppSettings) {
+    val cs = MaterialTheme.colorScheme
+    val reveal = LocalThemeReveal.current
+    val current = if (s.isOled) "oled" else s.theme
+    val sysDark = isSystemInDarkTheme()
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(cs.surfaceContainer)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf(
+            "system" to "Auto",
+            "light" to "Light",
+            "dusk" to "Dusk",
+            "dark" to "Dark",
+            "oled" to "OLED",
+        ).forEach { (t, label) ->
+            val p = previewScheme(
+                if (t == "system") (if (sysDark) "dark" else "light") else t,
+                s.palette,
+                s.customPalettes,
+            )
+            val on = if (t == "system") s.theme == "system" && !s.isOled else current == t
+            val at = remember { mutableStateOf(Offset.Zero) }
+            val r by animateDpAsState(if (on) 22.dp else 14.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "theme_r")
+            val ring by animateDpAsState(if (on) 3.dp else 0.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "theme_ring")
+
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.62f)
+                        .trackCenter(at)
+                        .springClick(RoundedCornerShape(r)) {
+                            val apply = {
+                                vm.updateSettings {
+                                    it.copy(theme = if (t == "oled") "dark" else t, isOled = t == "oled")
+                                }
+                            }
+                            if (reveal != null) reveal.run(at.value, apply) else apply()
+                        }
+                        .border(ring, cs.primary, RoundedCornerShape(r))
+                        .background(p.surface)
+                        .padding(7.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.fillMaxWidth().height(9.dp).clip(Pill).background(p.surfaceContainerHigh))
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(5.dp)).background(p.primaryContainer))
+                            Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(5.dp)).background(p.tertiaryContainer))
+                        }
+                        Box(Modifier.fillMaxWidth(0.7f).height(5.dp).clip(Pill).background(p.onSurface.copy(alpha = 0.5f)))
+                        Box(Modifier.fillMaxWidth(0.5f).height(5.dp).clip(Pill).background(p.onSurface.copy(alpha = 0.3f)))
+                    }
+                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(12.dp).clip(Pill).background(p.primary))
+                    if (on) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Sym.Check, null, Modifier.size(12.dp), tint = cs.onPrimary)
+                        }
+                    }
+                }
+                Text(
+                    label,
+                    Modifier.padding(top = 8.dp),
+                    style = if (on) MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.labelMedium,
+                    color = if (on) cs.primary else cs.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** Orion-Store PalettePicker: split-color swatches that morph into Cookie9Sided when active + circular reveal. */
+@Composable
+private fun PalettePicker(vm: MainViewModel, s: AppSettings) {
+    val cs = MaterialTheme.colorScheme
+    val reveal = LocalThemeReveal.current
+    val theme = if (s.isOled) "oled" else if (s.theme == "system") (if (isSystemInDarkTheme()) "dark" else "light") else s.theme
+
+    @Composable
+    fun Swatch(p: Palette) {
+        val sc = p.scheme(theme)
+        val on = !s.materialYouEnabled && s.palette == p.id
+        val at = remember { mutableStateOf(Offset.Zero) }
+        Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier
+                    .size(60.dp)
+                    .trackCenter(at)
+                    .springClick(if (on) MaterialShapes.Cookie9Sided.toShape() else CircleShape) {
+                        val apply = { vm.updateSettings { it.copy(palette = p.id, materialYouEnabled = false) } }
+                        if (reveal != null && !on) reveal.run(at.value, apply) else apply()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxWidth().weight(1f).background(sc.primary))
+                    Row(Modifier.fillMaxWidth().weight(1f)) {
+                        Box(Modifier.weight(1f).fillMaxHeight().background(sc.secondaryContainer))
+                        Box(Modifier.weight(1f).fillMaxHeight().background(sc.tertiary))
+                    }
+                }
+                if (on) {
+                    Box(
+                        Modifier.size(24.dp).clip(CircleShape).background(sc.surface),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Sym.Check, null, Modifier.size(16.dp), tint = sc.primary)
+                    }
+                }
+            }
+            Text(
+                p.label,
+                Modifier.padding(top = 8.dp),
+                style = if (on) MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.labelMedium,
+                color = if (on) cs.primary else cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(cs.surfaceContainer)
+            .horizontalScroll(rememberScrollState())
+            .padding(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PALETTES.forEach { Swatch(it) }
+        s.customPalettes.forEach { cp -> Swatch(customScheme(cp)) }
+        Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier
+                    .size(60.dp)
+                    .springClick(MaterialShapes.Cookie9Sided.toShape()) { vm.showPaletteMaker = true }
+                    .background(cs.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Sym.Add, "Make palette", tint = cs.onPrimaryContainer)
+            }
+            Text(
+                "Make",
+                Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Visual live mini-preview picker for all 5 Orion Expressive dock styles. */
+@Composable
+private fun DockStylePicker(vm: MainViewModel, s: AppSettings) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(cs.surfaceContainer)
+            .horizontalScroll(rememberScrollState())
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        DOCK_STYLES.forEach { (id, label) ->
+            val on = s.navDock == id
+            val r by animateDpAsState(if (on) 24.dp else 16.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "dock_r")
+            val ring by animateDpAsState(if (on) 2.5.dp else 0.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "dock_ring")
+
+            Column(
+                Modifier
+                    .width(106.dp)
+                    .springClick(RoundedCornerShape(r)) { vm.updateSettings { it.copy(navDock = id) } }
+                    .border(ring, cs.primary, RoundedCornerShape(r))
+                    .background(if (on) cs.secondaryContainer else cs.surfaceContainerHigh)
+                    .padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Mini dock visual mockup
+                val dockBg = if (id == "vibrant") cs.primaryContainer else cs.surfaceContainerLowest
+                val dockCorner = when (id) {
+                    "bar" -> RoundedCornerShape(8.dp)
+                    "labels" -> RoundedCornerShape(14.dp)
+                    else -> Pill
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clip(dockCorner)
+                        .background(dockBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (id) {
+                            "pill" -> {
+                                Box(Modifier.size(28.dp, 16.dp).clip(Pill).background(cs.primary))
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(cs.onSurfaceVariant.copy(alpha = 0.4f)))
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(cs.onSurfaceVariant.copy(alpha = 0.4f)))
+                            }
+                            "shapes" -> {
+                                Box(Modifier.size(18.dp).background(cs.primary, MaterialShapes.Cookie9Sided.toShape()))
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(cs.onSurfaceVariant.copy(alpha = 0.4f)))
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(cs.onSurfaceVariant.copy(alpha = 0.4f)))
+                            }
+                            "vibrant" -> {
+                                Box(Modifier.size(18.dp).clip(RoundedCornerShape(6.dp)).background(cs.primary))
+                                Box(Modifier.size(12.dp).clip(CircleShape).background(cs.onPrimaryContainer.copy(alpha = 0.45f)))
+                                Box(Modifier.size(12.dp).clip(CircleShape).background(cs.onPrimaryContainer.copy(alpha = 0.45f)))
+                            }
+                            else -> {
+                                repeat(3) { i ->
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Box(Modifier.size(14.dp, 8.dp).clip(Pill).background(if (i == 0) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.35f)))
+                                        Box(Modifier.size(12.dp, 3.dp).clip(Pill).background(if (i == 0) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.3f)))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(
+                    label,
+                    style = if (on) MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.labelMedium,
+                    color = if (on) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

@@ -1,9 +1,9 @@
 package com.minetallest.openmi.ui
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,18 +12,28 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,7 +41,61 @@ import com.minetallest.openmi.data.Announcement
 import com.minetallest.openmi.data.ChatMessage
 import com.minetallest.openmi.data.ToolExecutionItem
 import com.minetallest.openmi.data.formatTokens
+import kotlinx.coroutines.delay
 import java.io.File
+
+private val WAITING_LINES = listOf(
+    "Thinking…",
+    "Reading workspace…",
+    "Planning edits…",
+    "Checking Termux…",
+    "Writing code…",
+)
+
+private data class StarterTopic(
+    val icon: ImageVector,
+    val label: String,
+    val prompts: List<Pair<String, String>>,
+)
+
+private val STARTER_TOPICS = listOf(
+    StarterTopic(
+        icon = Sym.RocketLaunch,
+        label = "Web Apps",
+        prompts = listOf(
+            "Build a fast portfolio site" to "Create a clean modern HTML/CSS/JS portfolio page in a new folder and test it locally.",
+            "Interactive dashboard UI" to "Build a responsive dark-mode analytics dashboard with animated charts in HTML/CSS/JS.",
+            "Mini browser game" to "Create a smooth 60fps canvas arcade game in a single HTML file and serve it locally.",
+        ),
+    ),
+    StarterTopic(
+        icon = Sym.Terminal,
+        label = "Linux & Termux",
+        prompts = listOf(
+            "Check Linux toolchain" to "Run uname -a, check installed Python/Node/Git versions, and list my workspace files.",
+            "System health report" to "Check storage, memory, CPU architecture, and installed Termux packages.",
+            "Scaffold a Git repo" to "Initialize a clean Git repository with README, .gitignore, and an initial commit.",
+        ),
+    ),
+    StarterTopic(
+        icon = Sym.Code,
+        label = "Python & CLI",
+        prompts = listOf(
+            "Color system monitor CLI" to "Write a Python CLI script that monitors disk and memory usage in color and run it.",
+            "FastAPI / HTTP micro-server" to "Write a tiny Python HTTP API server with JSON endpoints and test it with curl.",
+            "File organizer script" to "Write a safe dry-run Python script that categorizes files in a folder by extension.",
+        ),
+    ),
+    StarterTopic(
+        icon = Sym.BugReport,
+        label = "Debug & Fix",
+        prompts = listOf(
+            "Summarize my workspace" to "Inspect the current workspace directory and summarize all projects and files.",
+            "Audit & fix errors" to "Check my active workspace for syntax errors, broken imports, or TODOs and fix them.",
+            "Write unit tests" to "Inspect the latest script in my workspace and write thorough unit tests for it.",
+        ),
+    ),
+)
 
 @Composable
 fun ChatScreen(vm: MainViewModel) {
@@ -44,6 +108,7 @@ fun ChatScreen(vm: MainViewModel) {
     val messages = activeConv?.messages.orEmpty()
     val listState = rememberLazyListState()
     var input by rememberSaveable { mutableStateOf("") }
+    val seenIds = remember(activeConv?.id) { mutableSetOf<String>() }
 
     val activeNotices = remember(vm.announcements, s.dismissedAnnouncementIds) {
         vm.announcements.filter { it.isActive && it.id !in s.dismissedAnnouncementIds }
@@ -55,108 +120,128 @@ fun ChatScreen(vm: MainViewModel) {
         }
     }
 
+    fun send(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty() || vm.isAgentRunning) return
+        vm.haptic(H.LIGHT)
+        input = ""
+        vm.sendMessage(clean)
+    }
+
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        // Orion Expressive Header Bar
+        // Orion AiChat-inspired Expressive Header
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Model selector pill
-            val activeModel = vm.models.firstOrNull { it.id == s.selectedModel }
-            Surface(
-                onClick = { vm.showModelSheet = true },
-                shape = CircleShape,
-                color = cs.surfaceContainerHigh,
+            AiOrb(size = 42.dp, fast = vm.isAgentRunning)
+            Spacer(Modifier.width(12.dp))
+            Column(
+                Modifier
+                    .weight(1f)
+                    .springClick(RoundedCornerShape(14.dp)) { vm.showModelSheet = true }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
             ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Sym.AutoAwesome, null, tint = cs.primary, modifier = Modifier.size(17.dp))
+                val activeModel = vm.models.firstOrNull { it.id == s.selectedModel }
+                Text(
+                    "Openmi AI",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         activeModel?.shownName ?: s.selectedModel,
-                        style = MaterialTheme.typography.labelLargeEmphasized,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 130.dp),
                     )
-                    Icon(Sym.ExpandMore, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Icon(Sym.ExpandMore, null, tint = cs.primary, modifier = Modifier.size(14.dp))
                 }
             }
-
-            Spacer(Modifier.weight(1f))
 
             // Token balance pill -> opens Plans & Top-Up
-            Surface(
-                onClick = { vm.overlay = OverlayScreen.PLANS },
-                shape = CircleShape,
-                color = cs.primaryContainer,
+            Row(
+                Modifier
+                    .springClick(Pill) { vm.overlay = OverlayScreen.PLANS }
+                    .background(cs.primaryContainer)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                Icon(Sym.Bolt, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(15.dp))
+                Text(
+                    formatTokens(vm.credits.totalAvailableUnits),
+                    style = MaterialTheme.typography.labelMediumEmphasized,
+                    color = cs.onPrimaryContainer,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = messages.isNotEmpty(),
+                enter = scaleIn() + fadeIn(),
+                exit = scaleOut() + fadeOut(),
+            ) {
+                IconButton(
+                    onClick = { vm.haptic(H.LIGHT); vm.createNewConversation() },
+                    shapes = IconButtonDefaults.shapes(),
                 ) {
-                    Icon(Sym.Bolt, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(15.dp))
-                    Text(
-                        formatTokens(vm.credits.totalAvailableUnits),
-                        style = MaterialTheme.typography.labelMediumEmphasized,
-                        color = cs.onPrimaryContainer,
-                    )
+                    Icon(Sym.RestartAlt, "New Chat")
                 }
             }
 
-            FilledTonalIconButton(
-                onClick = { vm.showHistorySheet = true },
-                modifier = Modifier.size(36.dp),
+            IconButton(
+                onClick = { vm.haptic(H.SELECTION); vm.showHistorySheet = true },
+                shapes = IconButtonDefaults.shapes(),
             ) {
-                Icon(Sym.History, "History", modifier = Modifier.size(18.dp))
+                Icon(Sym.History, "History")
             }
 
-            FilledTonalIconButton(
-                onClick = { vm.createNewConversation() },
-                modifier = Modifier.size(36.dp),
+            IconButton(
+                onClick = { vm.haptic(H.SELECTION); vm.overlay = OverlayScreen.SETTINGS },
+                shapes = IconButtonDefaults.shapes(),
             ) {
-                Icon(Sym.Add, "New Chat", modifier = Modifier.size(18.dp))
-            }
-
-            FilledTonalIconButton(
-                onClick = { vm.overlay = OverlayScreen.SETTINGS },
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(Sym.Settings, "Settings", modifier = Modifier.size(18.dp))
+                Icon(Sym.Tune, "Settings")
             }
         }
 
         // Admin announcements banner
-        if (activeNotices.isNotEmpty()) {
-            AnnouncementBanner(
-                notice = activeNotices.first(),
-                onDismiss = { vm.dismissAnnouncement(activeNotices.first().id) },
-            )
+        AnimatedVisibility(activeNotices.isNotEmpty()) {
+            activeNotices.firstOrNull()?.let { notice ->
+                AnnouncementBanner(
+                    notice = notice,
+                    onDismiss = { vm.haptic(H.LIGHT); vm.dismissAnnouncement(notice.id) },
+                )
+            }
         }
 
         // Live checklist banner when AI uses todo_write
-        if (vm.activeTodos.isNotEmpty()) {
+        AnimatedVisibility(vm.activeTodos.isNotEmpty()) {
             val done = vm.activeTodos.count { it.status == "completed" }
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = cs.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
             ) {
                 Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Sym.TaskAlt, null, tint = Safe, modifier = Modifier.size(18.dp))
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .background(Safe.copy(alpha = 0.16f), MaterialShapes.Cookie6Sided.toShape()),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Sym.TaskAlt, null, tint = Safe, modifier = Modifier.size(16.dp))
+                    }
                     Text(
-                        "Tasks: $done/${vm.activeTodos.size} completed",
-                        style = MaterialTheme.typography.labelMediumEmphasized,
+                        "Tasks: $done/${vm.activeTodos.size}",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
                         modifier = Modifier.weight(1f),
                     )
                     vm.activeTodos.firstOrNull { it.status == "in_progress" }?.let { active ->
@@ -166,115 +251,150 @@ fun ChatScreen(vm: MainViewModel) {
                             color = cs.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 160.dp),
+                            modifier = Modifier.widthIn(max = 170.dp),
                         )
                     }
                 }
             }
         }
 
-        // Chat Feed or Empty Welcome
-        if (messages.isEmpty()) {
-            ChatEmptyHero(
-                vm = vm,
-                onPrompt = { vm.sendMessage(it) },
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(messages, key = { it.id }) { msg ->
-                    ChatMessageBubble(
-                        msg = msg,
-                        onRunInTerminal = { code ->
-                            vm.terminalService.value?.ensureDefaultSession()?.write("$code\n")
-                            vm.currentTab = MainTab.TERMINAL
-                        },
-                    )
+        // Chat Feed or Orion AiIntro + Topic Starters
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (messages.isEmpty()) {
+                ChatEmptyHero(onPrompt = ::send)
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().readableWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(messages, key = { it.id }) { msg ->
+                        MessageEntrance(
+                            id = msg.id,
+                            isUser = msg.role == "user",
+                            seenIds = seenIds,
+                        ) {
+                            ChatMessageBubble(
+                                msg = msg,
+                                onRunInTerminal = { code ->
+                                    vm.haptic(H.MEDIUM)
+                                    vm.terminalService.value?.ensureDefaultSession()?.write("$code\n")
+                                    vm.currentTab = MainTab.TERMINAL
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Expressive Composer Dock
-        Surface(
-            color = cs.surfaceContainerLow,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth(),
+        // Orion AiInput Pill Composer
+        Column(
+            Modifier
+                .readableWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                // Active workspace & auto-run status strip
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Sym.FolderOpen, null, tint = cs.primary, modifier = Modifier.size(14.dp))
-                    Text(
-                        File(vm.activeWorkspaceDir().absolutePath).name,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Surface(shape = CircleShape, color = cs.secondaryContainer.copy(alpha = 0.7f)) {
+            // Subtle workspace + Auto-Run Termux strip
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Sym.FolderOpen, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                Text(
+                    File(vm.activeWorkspaceDir().absolutePath).name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.weight(1f))
+                Surface(shape = Pill, color = cs.secondaryContainer.copy(alpha = 0.72f)) {
+                    Row(
+                        Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Sym.Terminal, null, tint = cs.onSecondaryContainer, modifier = Modifier.size(11.dp))
                         Text(
                             "Auto-Run Termux",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
                 }
+            }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        placeholder = { Text("Ask Openmi to code, build, or run anything…") },
-                        maxLines = 5,
-                        shape = RoundedCornerShape(22.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = cs.surfaceContainerHigh,
-                            unfocusedContainerColor = cs.surfaceContainerHigh,
-                            focusedBorderColor = cs.primary,
-                            unfocusedBorderColor = Color.Transparent,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-
-                    if (vm.isAgentRunning) {
-                        FilledIconButton(
-                            onClick = { vm.stopAgent() },
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = cs.errorContainer,
-                                contentColor = cs.onErrorContainer,
-                            ),
-                            modifier = Modifier.size(52.dp),
-                        ) {
-                            Icon(Sym.Close, "Stop")
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BasicTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(cs.surfaceContainerHigh)
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
+                    cursorBrush = SolidColor(cs.primary),
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Send,
+                    ),
+                    keyboardActions = KeyboardActions(onSend = { send(input) }),
+                    decorationBox = { field ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (input.isEmpty()) {
+                                Text(
+                                    "Ask Openmi to code, build, or run…",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            field()
                         }
+                    },
+                )
+
+                val busy = vm.isAgentRunning
+                FilledIconButton(
+                    onClick = {
+                        if (busy) {
+                            vm.haptic(H.LIGHT)
+                            vm.stopAgent()
+                        } else {
+                            send(input)
+                        }
+                    },
+                    modifier = Modifier.size(56.dp),
+                    enabled = busy || input.isNotBlank(),
+                    shapes = IconButtonDefaults.shapes(),
+                    colors = if (busy) {
+                        IconButtonDefaults.filledIconButtonColors(
+                            containerColor = cs.tertiaryContainer,
+                            contentColor = cs.onTertiaryContainer,
+                        )
                     } else {
-                        FilledIconButton(
-                            onClick = {
-                                val text = input.trim()
-                                if (text.isNotEmpty()) {
-                                    input = ""
-                                    vm.sendMessage(text)
-                                }
-                            },
-                            enabled = input.isNotBlank(),
-                            modifier = Modifier.size(52.dp),
-                        ) {
+                        IconButtonDefaults.filledIconButtonColors()
+                    },
+                ) {
+                    AnimatedContent(busy, label = "send_stop") { running ->
+                        if (running) {
+                            Box(
+                                Modifier
+                                    .size(16.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(LocalContentColor.current),
+                            )
+                        } else {
                             Icon(Sym.ArrowUpward, "Send")
                         }
                     }
@@ -293,7 +413,7 @@ private fun AnnouncementBanner(notice: Announcement, onDismiss: () -> Unit) {
         else -> cs.secondaryContainer to cs.onSecondaryContainer
     }
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = bg,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
     ) {
@@ -302,76 +422,162 @@ private fun AnnouncementBanner(notice: Announcement, onDismiss: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(Sym.Campaign, null, tint = fg, modifier = Modifier.size(20.dp))
+            Box(
+                Modifier.size(34.dp).background(fg.copy(alpha = 0.14f), MaterialShapes.Cookie9Sided.toShape()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Sym.Campaign, null, tint = fg, modifier = Modifier.size(18.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(notice.title, style = MaterialTheme.typography.labelLargeEmphasized, color = fg)
                 if (notice.body.isNotBlank()) {
                     Text(notice.body, style = MaterialTheme.typography.bodySmall, color = fg.copy(alpha = 0.9f))
                 }
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
                 Icon(Sym.Close, "Dismiss", tint = fg, modifier = Modifier.size(16.dp))
             }
         }
     }
 }
 
+/** Orion-Store AiIntro + topic-tabbed Starters with morphing AiOrb and segmented prompt cards. */
 @Composable
-private fun ChatEmptyHero(
-    vm: MainViewModel,
-    onPrompt: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun ChatEmptyHero(onPrompt: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val prompts = remember {
-        listOf(
-            "Build a fast web app" to "Create a clean modern HTML/CSS/JS portfolio page in a new folder and test it locally.",
-            "Check Linux tools" to "Run uname -a, check installed Python/Node/Git versions, and list my workspace files.",
-            "Write a Python script" to "Write a Python CLI script that monitors disk and memory usage in color and run it.",
-            "Debug & fix code" to "Inspect the current workspace directory and summarize all projects and files.",
-        )
-    }
+    var topic by rememberSaveable { mutableIntStateOf(0) }
 
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        Modifier
+            .fillMaxSize()
+            .readableWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        MorphBlob(
-            shapes = listOf(MaterialShapes.SoftBurst, MaterialShapes.Cookie9Sided),
-            index = 0,
-            size = 76.dp,
-            color = cs.primaryContainer,
-        ) {
-            Icon(Sym.AutoAwesome, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(34.dp))
-        }
-        Spacer(Modifier.height(14.dp))
-        Text("What are we building?", style = MaterialTheme.typography.headlineSmallEmphasized, color = cs.onSurface)
-        Spacer(Modifier.height(4.dp))
+        AiOrb(size = 88.dp, fast = false)
+        Text(
+            "What are we building?",
+            Modifier.padding(horizontal = 28.dp).padding(top = 22.dp),
+            style = MaterialTheme.typography.headlineMediumEmphasized,
+            textAlign = TextAlign.Center,
+        )
         Text(
             "Openmi writes code, runs Termux commands automatically, and builds apps right on your phone.",
-            style = MaterialTheme.typography.bodyMedium,
+            Modifier.padding(horizontal = 28.dp).padding(top = 8.dp),
+            style = MaterialTheme.typography.bodyLarge,
             color = cs.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(20.dp))
 
-        prompts.forEachIndexed { idx, (title, prompt) ->
-            GroupItem(idx, prompts.size, onClick = { onPrompt(prompt) }) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(Sym.RocketLaunch, null, tint = cs.primary, modifier = Modifier.size(20.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
-                        Text(prompt, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            Modifier
+                .padding(top = 24.dp)
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            STARTER_TOPICS.forEachIndexed { idx, t ->
+                Choice(on = topic == idx, label = t.label, icon = t.icon) { topic = idx }
+            }
+        }
+
+        AnimatedContent(
+            targetState = topic,
+            modifier = Modifier.padding(horizontal = 20.dp).padding(top = 12.dp).fillMaxWidth(),
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "starter_topic",
+        ) { t ->
+            val items = STARTER_TOPICS[t].prompts
+            Column {
+                items.forEachIndexed { i, (label, prompt) ->
+                    Row(
+                        Modifier
+                            .padding(bottom = 2.dp)
+                            .fillMaxWidth()
+                            .springClick(colShape(i, items.size)) { onPrompt(prompt) }
+                            .background(cs.surfaceContainer)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(label, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                            Text(
+                                prompt,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Icon(Sym.NorthEast, null, Modifier.size(18.dp), tint = cs.primary)
                     }
-                    Icon(Sym.ChevronRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
         }
+    }
+}
+
+/** Orion-Store spring-up entrance for new chat bubbles (plays once per message ID). */
+@Composable
+private fun MessageEntrance(
+    id: String,
+    isUser: Boolean,
+    seenIds: MutableSet<String>,
+    content: @Composable () -> Unit,
+) {
+    val calm = LocalSettings.current.disableAnimations
+    val alreadyShown = id in seenIds || calm
+    val k = remember(id) { Animatable(if (alreadyShown) 1f else 0f) }
+    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    LaunchedEffect(id) {
+        if (!alreadyShown) {
+            seenIds.add(id)
+            k.animateTo(1f, spec)
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = k.value.coerceIn(0f, 1f)
+                translationY = (1f - k.value) * 32.dp.toPx()
+                val s = 0.92f + 0.08f * k.value
+                scaleX = s
+                scaleY = s
+                transformOrigin = TransformOrigin(if (isUser) 1f else 0f, 1f)
+            },
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun WaitingIndicator() = Row(verticalAlignment = Alignment.CenterVertically) {
+    var step by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1400)
+            step++
+        }
+    }
+    LoadingIndicator(Modifier.size(28.dp))
+    AnimatedContent(
+        targetState = WAITING_LINES[step % WAITING_LINES.size],
+        transitionSpec = {
+            (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
+        },
+        label = "waiting_line",
+    ) { line ->
+        Text(
+            line,
+            Modifier.padding(start = 8.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -383,51 +589,71 @@ private fun ChatMessageBubble(
     val cs = MaterialTheme.colorScheme
     val isUser = msg.role == "user"
 
-    Column(
-        Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
-    ) {
-        if (isUser) {
-            Surface(
-                shape = RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp),
-                color = cs.primaryContainer,
-                modifier = Modifier.widthIn(max = 310.dp),
+    if (isUser) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Box(
+                Modifier
+                    .padding(start = 48.dp)
+                    .clip(RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp))
+                    .background(cs.primaryContainer)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 SelectionContainer {
                     Text(
                         msg.content,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyLarge,
                         color = cs.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }
             }
-        } else {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Optional collapsible thinking block
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Box(
+                Modifier
+                    .padding(top = 2.dp)
+                    .size(32.dp)
+                    .background(cs.secondaryContainer, MaterialShapes.Cookie9Sided.toShape()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Sym.AutoAwesome, null, Modifier.size(18.dp), tint = cs.onSecondaryContainer)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Collapsible reasoning block
                 if (msg.thinking.isNotBlank()) {
                     var expanded by remember { mutableStateOf(false) }
-                    Surface(
-                        onClick = { expanded = !expanded },
-                        shape = RoundedCornerShape(16.dp),
-                        color = cs.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .springClick(RoundedCornerShape(18.dp)) { expanded = !expanded }
+                            .background(cs.surfaceContainer)
+                            .animateContentSize()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Sym.Psychology, null, tint = cs.primary, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Reasoning", style = MaterialTheme.typography.labelMediumEmphasized, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                Icon(if (expanded) Sym.ExpandLess else Sym.ExpandMore, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            }
-                            AnimatedVisibility(expanded) {
-                                Text(
-                                    msg.thinking.trim(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp),
-                                )
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Sym.Psychology, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Reasoning",
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                if (expanded) Sym.ExpandLess else Sym.ExpandMore,
+                                null,
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        AnimatedVisibility(expanded) {
+                            Text(
+                                msg.thinking.trim(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
                         }
                     }
                 }
@@ -437,37 +663,37 @@ private fun ChatMessageBubble(
                     ToolRunCard(tool)
                 }
 
-                // Assistant text + code blocks
-                if (msg.content.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp),
-                        color = cs.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
+                // Assistant response or WaitingIndicator
+                if (msg.content.isNotBlank() || (msg.isStreaming && msg.tools.isEmpty())) {
+                    Box(
+                        Modifier
+                            .padding(end = 12.dp)
+                            .clip(RoundedCornerShape(6.dp, 24.dp, 24.dp, 24.dp))
+                            .background(cs.surfaceContainerHigh)
+                            .animateContentSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RichMarkdownContent(msg.content, onRunInTerminal = onRunInTerminal)
+                        if (msg.content.isBlank()) {
+                            WaitingIndicator()
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                RichMarkdownContent(msg.content, onRunInTerminal = onRunInTerminal)
+                            }
                         }
-                    }
-                }
-
-                if (msg.isStreaming && msg.content.isBlank() && msg.tools.isEmpty()) {
-                    Row(
-                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        LoadingIndicator(Modifier.size(22.dp))
-                        Text("Openmi is thinking…", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                     }
                 }
 
                 msg.error?.let { err ->
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = cs.errorContainer,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
                     ) {
-                        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Icon(Sym.ErrorOutline, null, tint = cs.onErrorContainer, modifier = Modifier.size(18.dp))
                             Text(err, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer)
                         }
@@ -489,23 +715,37 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = cs.surfaceContainer,
         border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(end = 12.dp).animateContentSize(),
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                Modifier
+                    .fillMaxWidth()
+                    .springClick(RoundedCornerShape(14.dp)) { expanded = !expanded }
+                    .padding(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    if (tool.toolName == "run_command") Sym.Terminal else Sym.Build,
-                    null,
-                    tint = statusColor,
-                    modifier = Modifier.size(18.dp),
-                )
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .background(statusColor.copy(alpha = 0.14f), MaterialShapes.Cookie6Sided.toShape()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (tool.isRunning) {
+                        LoadingIndicator(Modifier.size(20.dp), color = statusColor)
+                    } else {
+                        Icon(
+                            if (tool.toolName == "run_command") Sym.Terminal else Sym.Build,
+                            null,
+                            tint = statusColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
                 Column(Modifier.weight(1f)) {
                     Text(tool.summary, style = MaterialTheme.typography.labelLargeEmphasized, color = cs.onSurface)
                     if (tool.inputPreview.isNotBlank()) {
@@ -518,29 +758,32 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                         )
                     }
                 }
-                if (tool.isRunning) {
-                    LoadingIndicator(Modifier.size(20.dp), color = statusColor)
-                } else {
-                    Surface(shape = CircleShape, color = statusColor.copy(alpha = 0.16f)) {
+                if (!tool.isRunning) {
+                    Surface(shape = Pill, color = statusColor.copy(alpha = 0.16f)) {
                         Text(
                             if (tool.exitCode != null) "exit ${tool.exitCode}" else "done",
                             style = MaterialTheme.typography.labelSmall,
                             color = statusColor,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                 }
-                Icon(if (expanded) Sym.ExpandLess else Sym.ExpandMore, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                Icon(
+                    if (expanded) Sym.ExpandLess else Sym.ExpandMore,
+                    null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
 
             if (tool.isRunning) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
             AnimatedVisibility(expanded && tool.output.isNotBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = cs.surfaceContainerLowest,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 ) {
@@ -594,6 +837,7 @@ private fun RichMarkdownContent(
     onRunInTerminal: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val vm = LocalVm.current
     val clipboard = LocalClipboardManager.current
     val blocks = remember(content) { parseMarkdownBlocks(content) }
 
@@ -601,12 +845,12 @@ private fun RichMarkdownContent(
         when (block) {
             is MdBlock.TextBlock -> {
                 SelectionContainer {
-                    Text(block.text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                    Text(block.text, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
                 }
             }
             is MdBlock.CodeBlock -> {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = cs.surfaceContainerLowest,
                     border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth(),
@@ -637,7 +881,11 @@ private fun RichMarkdownContent(
                                 }
                             }
                             TextButton(
-                                onClick = { clipboard.setText(AnnotatedString(block.code)) },
+                                onClick = {
+                                    vm?.haptic(H.SELECTION)
+                                    clipboard.setText(AnnotatedString(block.code))
+                                    vm?.showToast("Copied to clipboard")
+                                },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier.height(28.dp),
                             ) {

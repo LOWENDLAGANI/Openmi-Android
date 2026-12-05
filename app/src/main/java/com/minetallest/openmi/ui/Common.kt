@@ -1,9 +1,19 @@
 // Adapted from Orion-Store (GPL-3.0) Material 3 Expressive design system components for Openmi
 package com.minetallest.openmi.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.View
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -16,19 +26,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -38,8 +59,14 @@ import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
 import com.minetallest.openmi.data.AppSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.hypot
 
+val LocalVm = staticCompositionLocalOf<MainViewModel?> { null }
 val LocalSettings = compositionLocalOf { AppSettings() }
 val LocalSheetClose = staticCompositionLocalOf<() -> Unit> { {} }
 
@@ -53,9 +80,15 @@ fun widthClassOf(w: Dp) = when {
     else -> WidthClass.EXPANDED
 }
 
+/** Centres a single column on medium/expanded windows so cards never stretch into a ribbon. */
+fun Modifier.adaptiveContentWidth(max: Dp = 840.dp) =
+    fillMaxWidth().wrapContentWidth().widthIn(max = max).fillMaxWidth()
+
+fun Modifier.readableWidth() = adaptiveContentWidth()
+
 val Pill = CircleShape
 
-/** Orion-style press-squash tactile click modifier. */
+/** Orion-style press-squash tactile click modifier with expressive spatial spring + haptic tick. */
 @Composable
 fun Modifier.springClick(
     shape: Shape = RoundedCornerShape(20.dp),
@@ -63,47 +96,66 @@ fun Modifier.springClick(
     src: MutableInteractionSource = remember { MutableInteractionSource() },
     onClick: () -> Unit,
 ): Modifier {
-    val pressed by src.collectIsPressedAsState()
+    val vm = LocalVm.current
     val calm = LocalSettings.current.disableAnimations
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !calm) 0.96f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "spring_click",
-    )
-    return this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
+    val base = if (calm) {
+        this
+    } else {
+        val pressed by src.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (pressed) 0.94f else 1f,
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            label = "spring_click",
+        )
+        this.graphicsLayer { scaleX = scale; scaleY = scale }
+    }
+    return base
         .clip(shape)
         .combinedClickable(
             interactionSource = src,
             indication = ripple(),
-            onClick = onClick,
+            onClick = {
+                vm?.haptic(H.SELECTION)
+                onClick()
+            },
             onLongClick = onLongClick,
         )
 }
 
-/** Orion-style staggered list reveal animation. */
+/** Orion-style rise-and-fade staggered entrance (plays once per item, survives lazy recycling). */
 @Composable
 fun Modifier.reveal(index: Int = 0): Modifier {
-    val calm = LocalSettings.current.disableAnimations
-    val alpha = remember { Animatable(if (calm) 1f else 0f) }
-    val offset = remember { Animatable(if (calm) 0f else 18f) }
-    val fxSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val spSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
-    LaunchedEffect(calm) {
-        if (calm) {
-            alpha.snapTo(1f)
-            offset.snapTo(0f)
-        } else {
-            kotlinx.coroutines.delay((index.coerceAtMost(8) * 24).toLong())
-            launch { alpha.animateTo(1f, fxSpec) }
-            launch { offset.animateTo(0f, spSpec) }
-        }
+    if (index > 8 || LocalSettings.current.disableAnimations) return this
+    var done by rememberSaveable { mutableStateOf(false) }
+    if (done) return this
+    val p = remember { Animatable(0f) }
+    val spec = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
+    LaunchedEffect(Unit) {
+        delay(index.coerceIn(0, 8) * 45L)
+        p.animateTo(1f, spec)
+        done = true
     }
     return graphicsLayer {
-        this.alpha = alpha.value
-        translationY = offset.value
+        alpha = p.value.coerceIn(0f, 1f)
+        translationY = (1f - p.value) * 28.dp.toPx()
     }
 }
+
+/** Segmented vertical list corners: 20dp outer, 4dp inner. */
+fun colShape(i: Int, n: Int) = RoundedCornerShape(
+    topStart = if (i == 0) 20.dp else 4.dp,
+    topEnd = if (i == 0) 20.dp else 4.dp,
+    bottomEnd = if (i == n - 1) 20.dp else 4.dp,
+    bottomStart = if (i == n - 1) 20.dp else 4.dp,
+)
+
+/** Side-by-side segmented corners: 20dp outer ends, 4dp inner ends. */
+fun rowShape(i: Int, n: Int) = RoundedCornerShape(
+    topStart = if (i == 0) 20.dp else 4.dp,
+    topEnd = if (i == n - 1) 20.dp else 4.dp,
+    bottomEnd = if (i == n - 1) 20.dp else 4.dp,
+    bottomStart = if (i == 0) 20.dp else 4.dp,
+)
 
 /** Segmented list item: 20dp outer corners, 4dp inner corners, 2dp gap; selected row morphs fully round. */
 @Composable
@@ -115,6 +167,7 @@ fun GroupItem(
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    val vm = LocalVm.current
     val spec = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
     val top by animateDpAsState(if (i == 0 || selected) 20.dp else 4.dp, spec, label = "gt")
     val bottom by animateDpAsState(if (i == n - 1 || selected) 20.dp else 4.dp, spec, label = "gb")
@@ -122,19 +175,76 @@ fun GroupItem(
     val color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val m = modifier.fillMaxWidth().padding(bottom = 2.dp)
     if (onClick != null) {
-        Surface(onClick = onClick, modifier = m, shape = shape, color = color) { content() }
+        Surface(
+            onClick = {
+                vm?.haptic(H.SELECTION)
+                onClick()
+            },
+            modifier = m,
+            shape = shape,
+            color = color,
+        ) { content() }
     } else {
         Surface(modifier = m, shape = shape, color = color) { content() }
     }
 }
 
-/** Side-by-side segmented corners. */
-fun rowShape(i: Int, n: Int) = RoundedCornerShape(
-    topStart = if (i == 0) 20.dp else 4.dp,
-    topEnd = if (i == n - 1) 20.dp else 4.dp,
-    bottomEnd = if (i == n - 1) 20.dp else 4.dp,
-    bottomStart = if (i == 0) 20.dp else 4.dp,
-)
+/** M3 Expressive toggle button used for filter choices: tonal at rest, filled & squarer when checked. */
+@Composable
+fun Choice(
+    on: Boolean,
+    label: String,
+    icon: ImageVector? = null,
+    onClick: () -> Unit,
+) {
+    val vm = LocalVm.current
+    val wide = LocalWidthClass.current.wide
+    val ic: (@Composable () -> Unit)? = icon?.let {
+        { Icon(it, null, Modifier.size(if (wide) 20.dp else ToggleButtonDefaults.IconSize)) }
+    }
+    if (!wide) {
+        ToggleButton(
+            checked = on,
+            onCheckedChange = { vm?.haptic(H.SELECTION); onClick() },
+            shapes = ToggleButtonDefaults.shapesFor(ToggleButtonDefaults.size),
+            icon = ic,
+        ) { Text(label, maxLines = 1) }
+    } else {
+        ToggleButton(
+            checked = on,
+            onCheckedChange = { vm?.haptic(H.SELECTION); onClick() },
+            modifier = Modifier.heightIn(min = 48.dp),
+            shapes = ToggleButtonDefaults.shapesFor(48.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            icon = ic,
+        ) { Text(label, maxLines = 1, style = MaterialTheme.typography.titleSmall) }
+    }
+}
+
+/** Google Pixel / M3E Switch with Check/Close thumb icon and tactile haptic feedback. */
+@Composable
+fun PixelSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val vm = LocalVm.current
+    Switch(
+        checked = checked,
+        onCheckedChange = {
+            vm?.haptic(H.SELECTION)
+            onCheckedChange(it)
+        },
+        modifier = modifier,
+        thumbContent = {
+            Icon(
+                if (checked) Sym.Check else Sym.Close,
+                contentDescription = null,
+                modifier = Modifier.size(SwitchDefaults.IconSize),
+            )
+        },
+    )
+}
 
 @Composable
 fun SectionTitle(
@@ -150,7 +260,7 @@ fun SectionTitle(
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleMediumEmphasized,
+                style = MaterialTheme.typography.titleLargeEmphasized,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -158,7 +268,7 @@ fun SectionTitle(
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -178,20 +288,19 @@ fun EmptyState(
     action: (@Composable () -> Unit)? = null,
 ) {
     Column(
-        modifier.fillMaxWidth().padding(28.dp),
+        modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
             Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                .size(96.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialShapes.Cookie9Sided.toShape()),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(30.dp))
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Text(title, style = MaterialTheme.typography.titleMediumEmphasized, color = MaterialTheme.colorScheme.onSurface)
         if (!body.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
@@ -199,11 +308,11 @@ fun EmptyState(
                 body,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                textAlign = TextAlign.Center,
             )
         }
         if (action != null) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
             action()
         }
     }
@@ -211,10 +320,17 @@ fun EmptyState(
 
 @Composable
 fun SheetTitle(title: String, icon: ImageVector? = null, subtitle: String? = null) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
-            TonalIcon(icon, MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(12.dp))
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, MaterialShapes.Cookie6Sided.toShape()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.headlineSmallEmphasized, color = MaterialTheme.colorScheme.onSurface)
@@ -231,17 +347,22 @@ fun OpenmiSheet(
     dismissible: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val canHide by rememberUpdatedState(dismissible)
+    val state = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || canHide },
+    )
     val scope = rememberCoroutineScope()
-    val close: () -> Unit = {
-        scope.launch {
-            runCatching { state.hide() }
-            onDismiss()
+    val dismiss by rememberUpdatedState(onDismiss)
+    val close: () -> Unit = remember {
+        {
+            scope.launch { runCatching { state.hide() } }.invokeOnCompletion { dismiss() }
         }
     }
     ModalBottomSheet(
         onDismissRequest = { if (dismissible) onDismiss() },
         sheetState = state,
+        sheetMaxWidth = 640.dp,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -259,7 +380,7 @@ fun OpenmiSheet(
     }
 }
 
-/** Medium (56dp) Material 3 Expressive CTA button. */
+/** Medium (56dp) Material 3 Expressive CTA button with press-morphing shapes. */
 @Composable
 fun CtaButton(
     text: String,
@@ -270,6 +391,7 @@ fun CtaButton(
     tonal: Boolean = false,
     loading: Boolean = false,
 ) {
+    val vm = LocalVm.current
     val h = ButtonDefaults.MediumContainerHeight
     val content: @Composable RowScope.() -> Unit = {
         if (loading) {
@@ -281,9 +403,10 @@ fun CtaButton(
         Text(text, style = ButtonDefaults.textStyleFor(h), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     val m = modifier.fillMaxWidth().heightIn(min = h)
+    val fire = { vm?.haptic(H.MEDIUM); onClick() }
     if (tonal) {
         FilledTonalButton(
-            onClick = onClick,
+            onClick = fire,
             modifier = m,
             enabled = enabled && !loading,
             shapes = ButtonDefaults.shapesFor(h),
@@ -292,7 +415,7 @@ fun CtaButton(
         )
     } else {
         Button(
-            onClick = onClick,
+            onClick = fire,
             modifier = m,
             enabled = enabled && !loading,
             shapes = ButtonDefaults.shapesFor(h),
@@ -310,6 +433,7 @@ class MorphShape(private val morph: Morph, private val progress: Float) : Shape 
     }
 }
 
+/** Hero blob: morphs to shapes[index] with the expressive slow spatial spring and a quarter turn. */
 @Composable
 fun MorphBlob(
     shapes: List<RoundedPolygon>,
@@ -317,6 +441,7 @@ fun MorphBlob(
     size: Dp,
     color: Color,
     modifier: Modifier = Modifier,
+    surfaceModifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
     var from by remember { mutableIntStateOf(index) }
@@ -337,10 +462,49 @@ fun MorphBlob(
         Box(
             Modifier
                 .matchParentSize()
-                .graphicsLayer { rotationZ = (to + prog.value - 1) * 90f }
-                .background(color, mShape),
+                .graphicsLayer {
+                    rotationZ = (to + prog.value - 1) * 90f
+                    clip = surfaceModifier !== Modifier
+                    shape = mShape
+                }
+                .background(color, mShape)
+                .then(surfaceModifier),
         )
         content()
+    }
+}
+
+val AI_ORB_SHAPES = listOf(
+    MaterialShapes.Cookie9Sided,
+    MaterialShapes.Sunny,
+    MaterialShapes.Clover4Leaf,
+    MaterialShapes.Gem,
+    MaterialShapes.Flower,
+    MaterialShapes.SoftBurst,
+)
+
+/** Continuously morphing expressive AI orb; speeds up while the agent is thinking or running tools. */
+@Composable
+fun AiOrb(
+    size: Dp,
+    fast: Boolean,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Sym.AutoAwesome,
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+) {
+    val still = LocalSettings.current.disableAnimations
+    var i by remember { mutableIntStateOf(0) }
+    LaunchedEffect(fast, still) {
+        if (!still) {
+            while (true) {
+                delay(if (fast) 650L else 2400L)
+                i++
+            }
+        }
+    }
+    MorphBlob(AI_ORB_SHAPES, i, size, containerColor, modifier) {
+        Icon(icon, null, Modifier.size(size * 0.5f), tint = contentColor)
     }
 }
 
@@ -394,25 +558,130 @@ fun SettingRow(
     }
 }
 
+/** Orion-style expressive snackbar card with MorphBlob icon badge. */
 @Composable
 fun OpenmiSnackbar(data: SnackbarData) {
+    val cs = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.inverseSurface,
-        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = cs.primaryContainer,
         shadowElevation = 6.dp,
     ) {
         Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(data.visuals.message, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f, fill = false))
+            MorphBlob(listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Sunny), 0, 40.dp, cs.primary) {
+                Icon(Sym.Info, null, Modifier.size(20.dp), tint = cs.onPrimary)
+            }
+            Text(
+                data.visuals.message,
+                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onPrimaryContainer,
+                maxLines = 4,
+            )
             data.visuals.actionLabel?.let { label ->
-                Spacer(Modifier.width(12.dp))
-                TextButton(onClick = { data.performAction() }) {
-                    Text(label, color = MaterialTheme.colorScheme.inversePrimary)
-                }
+                FilledTonalButton(
+                    onClick = { data.performAction() },
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = ButtonDefaults.ContentPadding,
+                ) { Text(label, maxLines = 1) }
+            }
+            IconButton(onClick = { data.dismiss() }) {
+                Icon(Sym.Close, "Dismiss", tint = cs.onPrimaryContainer)
             }
         }
     }
 }
+
+// region ThemeReveal circular sweep (straight from Orion-Store)
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private suspend fun captureViewBitmap(view: View): ImageBitmap? {
+    val w = view.width
+    val h = view.height
+    if (w <= 0 || h <= 0) return null
+    val bmp = runCatching {
+        android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    }.getOrNull() ?: return null
+    if (Build.VERSION.SDK_INT >= 26) {
+        val window = view.context.findActivity()?.window
+        if (window != null) {
+            val loc = IntArray(2).also(view::getLocationInWindow)
+            val rect = android.graphics.Rect(loc[0], loc[1], loc[0] + w, loc[1] + h)
+            val ok = suspendCancellableCoroutine<Boolean> { cont ->
+                val handler = Handler(Looper.getMainLooper())
+                runCatching {
+                    PixelCopy.request(window, rect, bmp, { result ->
+                        if (cont.isActive) cont.resumeWith(Result.success(result == PixelCopy.SUCCESS))
+                    }, handler)
+                }.onFailure { if (cont.isActive) cont.resumeWith(Result.success(false)) }
+            }
+            if (ok) return bmp.asImageBitmap()
+            bmp.recycle()
+            return null
+        }
+    }
+    return runCatching {
+        view.draw(android.graphics.Canvas(bmp))
+        bmp.asImageBitmap()
+    }.getOrElse { bmp.recycle(); null }
+}
+
+/** Theme switches as a circular reveal sweeping outward from the tap center. */
+class ThemeReveal(
+    private val view: View,
+    private val scope: CoroutineScope,
+    private val spec: AnimationSpec<Float>,
+    private val instant: Boolean,
+) {
+    internal var snap by mutableStateOf<ImageBitmap?>(null)
+    internal var origin by mutableStateOf(Offset.Zero)
+    internal val progress = Animatable(0f)
+
+    fun run(at: Offset, change: () -> Unit) {
+        if (instant || snap != null || view.width <= 0 || view.height <= 0) return change()
+        scope.launch {
+            snap = runCatching { withTimeoutOrNull(120) { captureViewBitmap(view) } }.getOrNull()
+            origin = at
+            change()
+            progress.snapTo(0f)
+            if (snap != null) progress.animateTo(1f, spec)
+            snap = null
+        }
+    }
+}
+
+val LocalThemeReveal = staticCompositionLocalOf<ThemeReveal?> { null }
+
+@Composable
+fun ThemeRevealHost(content: @Composable () -> Unit) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val spec = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
+    val instant = LocalSettings.current.disableAnimations
+    val reveal = remember(view, instant) { ThemeReveal(view, scope, spec, instant) }
+    Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalThemeReveal provides reveal, content = content)
+        reveal.snap?.let { img ->
+            Canvas(Modifier.fillMaxSize()) {
+                val r = reveal.progress.value * hypot(size.width, size.height) * 1.05f
+                val hole = Path().apply { addOval(Rect(reveal.origin, r)) }
+                clipPath(hole, ClipOp.Difference) { drawImage(img) }
+            }
+        }
+    }
+}
+
+/** Center of this element in root coordinates, for circular reveal origins. */
+fun Modifier.trackCenter(into: MutableState<Offset>) =
+    onGloballyPositioned { into.value = it.boundsInRoot().center }
+
+// endregion

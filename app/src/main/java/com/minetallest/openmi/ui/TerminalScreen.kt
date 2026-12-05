@@ -5,24 +5,21 @@ import android.graphics.Typeface
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.minetallest.openmi.termux.BootstrapState
 import com.termux.terminal.TerminalSession
@@ -61,7 +58,7 @@ fun TerminalScreen(vm: MainViewModel) {
             .statusBarsPadding()
             .imePadding(),
     ) {
-        // Session & Toolbar Header
+        // Expressive Session & Toolbar Header
         Surface(color = cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
             Row(
                 Modifier
@@ -75,44 +72,43 @@ fun TerminalScreen(vm: MainViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val fxColor = MaterialTheme.motionScheme.defaultEffectsSpec<Color>()
                     sessions.forEachIndexed { idx, sess ->
                         val selected = idx == activeIdx
-                        Surface(
-                            onClick = { svc?.selectSession(idx) },
-                            shape = CircleShape,
-                            color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+                        val pillBg by animateColorAsState(if (selected) cs.primaryContainer else cs.surfaceContainerHigh, fxColor, label = "tab_bg")
+                        val pillFg by animateColorAsState(if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant, fxColor, label = "tab_fg")
+                        Row(
+                            Modifier
+                                .springClick(Pill) { svc?.selectSession(idx) }
+                                .background(pillBg)
+                                .padding(start = 12.dp, end = if (sessions.size > 1) 6.dp else 12.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Row(
-                                Modifier.padding(start = 12.dp, end = if (sessions.size > 1) 6.dp else 12.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    Sym.Terminal,
-                                    null,
-                                    tint = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    sess.mSessionName ?: "Shell ${idx + 1}",
-                                    style = MaterialTheme.typography.labelMediumEmphasized,
-                                    color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                )
-                                if (sessions.size > 1) {
-                                    IconButton(
-                                        onClick = { svc?.closeSession(idx) },
-                                        modifier = Modifier.size(18.dp),
-                                    ) {
-                                        Icon(Sym.Close, "Close", modifier = Modifier.size(13.dp))
-                                    }
+                            Icon(Sym.Terminal, null, tint = pillFg, modifier = Modifier.size(14.dp))
+                            Text(
+                                sess.mSessionName ?: "Shell ${idx + 1}",
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                color = pillFg,
+                            )
+                            if (sessions.size > 1) {
+                                IconButton(
+                                    onClick = { vm.haptic(H.LIGHT); svc?.closeSession(idx) },
+                                    modifier = Modifier.size(18.dp),
+                                ) {
+                                    Icon(Sym.Close, "Close", tint = pillFg, modifier = Modifier.size(13.dp))
                                 }
                             }
                         }
                     }
 
                     FilledTonalIconButton(
-                        onClick = { svc?.createSession(cwd = vm.activeWorkspaceDir().absolutePath) },
-                        modifier = Modifier.size(32.dp),
+                        onClick = {
+                            vm.haptic(H.LIGHT)
+                            svc?.createSession(cwd = vm.activeWorkspaceDir().absolutePath)
+                        },
+                        shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(Sym.Add, "New Shell", modifier = Modifier.size(17.dp))
                     }
@@ -120,13 +116,19 @@ fun TerminalScreen(vm: MainViewModel) {
 
                 // Font zoom controls
                 IconButton(
-                    onClick = { vm.updateSettings { it.copy(terminalFontSizeSp = (it.terminalFontSizeSp - 1).coerceAtLeast(9)) } },
+                    onClick = {
+                        vm.haptic(H.SELECTION)
+                        vm.updateSettings { it.copy(terminalFontSizeSp = (it.terminalFontSizeSp - 1).coerceAtLeast(9)) }
+                    },
                     modifier = Modifier.size(32.dp),
                 ) {
                     Text("A-", style = MaterialTheme.typography.labelMediumEmphasized, color = cs.onSurface)
                 }
                 IconButton(
-                    onClick = { vm.updateSettings { it.copy(terminalFontSizeSp = (it.terminalFontSizeSp + 1).coerceAtMost(24)) } },
+                    onClick = {
+                        vm.haptic(H.SELECTION)
+                        vm.updateSettings { it.copy(terminalFontSizeSp = (it.terminalFontSizeSp + 1).coerceAtMost(24)) }
+                    },
                     modifier = Modifier.size(32.dp),
                 ) {
                     Text("A+", style = MaterialTheme.typography.labelMediumEmphasized, color = cs.onSurface)
@@ -141,8 +143,8 @@ fun TerminalScreen(vm: MainViewModel) {
                     state = st,
                     arch = vm.paths.termuxArch,
                     hasBundled = vm.bootstrap.hasBundledBootstrap(),
-                    onInstall = { vm.installBootstrap() },
-                    onUseFallback = { vm.useFallbackShell() },
+                    onInstall = { vm.haptic(H.MEDIUM); vm.installBootstrap() },
+                    onUseFallback = { vm.haptic(H.LIGHT); vm.useFallbackShell() },
                 )
             }
             else -> Unit
@@ -202,7 +204,7 @@ fun TerminalScreen(vm: MainViewModel) {
             }
         }
 
-        // Touch-Friendly Extra Keys Bar
+        // Tactile Expressive Extra Keys Bar
         Surface(color = cs.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
             Row(
                 Modifier
@@ -233,16 +235,20 @@ fun TerminalScreen(vm: MainViewModel) {
 @Composable
 private fun ExtraKeyButton(label: String, active: Boolean = false, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (active) cs.primary else cs.surfaceContainerHigh,
+    val fxColor = MaterialTheme.motionScheme.fastEffectsSpec<Color>()
+    val bg by animateColorAsState(if (active) cs.primary else cs.surfaceContainerHigh, fxColor, label = "key_bg")
+    val fg by animateColorAsState(if (active) cs.onPrimary else cs.onSurface, fxColor, label = "key_fg")
+    Box(
+        Modifier
+            .springClick(RoundedCornerShape(12.dp), onClick = onClick)
+            .background(bg)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold),
-            color = if (active) cs.onPrimary else cs.onSurface,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            color = fg,
         )
     }
 }
@@ -257,13 +263,18 @@ private fun BootstrapInstallerCard(
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         color = cs.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth().padding(12.dp),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TonalIcon(Sym.Terminal, cs.primary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    Modifier.size(44.dp).background(cs.primaryContainer, MaterialShapes.Cookie6Sided.toShape()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Sym.Terminal, null, tint = cs.onPrimaryContainer)
+                }
                 Column(Modifier.weight(1f)) {
                     Text("Embedded Termux ($arch)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                     Text(
@@ -294,12 +305,12 @@ private fun BootstrapInstallerCard(
                 }
                 else -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onInstall, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                        Button(onClick = onInstall, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f)) {
                             Icon(Sym.Download, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (hasBundled) "Unpack Termux" else "Install Bootstrap")
                         }
-                        FilledTonalButton(onClick = onUseFallback, shape = RoundedCornerShape(14.dp)) {
+                        FilledTonalButton(onClick = onUseFallback, shapes = ButtonDefaults.shapes()) {
                             Text("System sh")
                         }
                     }

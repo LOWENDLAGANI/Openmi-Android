@@ -1,9 +1,8 @@
 package com.minetallest.openmi.ui
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -13,15 +12,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 
 @Composable
 fun AuthScreen(
@@ -33,27 +29,11 @@ fun AuthScreen(
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
-    var blobIndex by remember { mutableIntStateOf(0) }
-
-    val heroShapes = remember {
-        listOf(
-            MaterialShapes.Cookie9Sided,
-            MaterialShapes.SoftBurst,
-            MaterialShapes.Flower,
-            MaterialShapes.Clover4Leaf,
-        )
-    }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(3200)
-            blobIndex = (blobIndex + 1) % heroShapes.size
-        }
-    }
 
     Column(
         Modifier
             .fillMaxSize()
+            .readableWidth()
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -62,42 +42,44 @@ fun AuthScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        MorphBlob(
-            shapes = heroShapes,
-            index = blobIndex,
-            size = 96.dp,
-            color = cs.primaryContainer,
-        ) {
-            Icon(Sym.Terminal, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(44.dp))
-        }
+        AiOrb(size = 96.dp, fast = vm.authBusy, icon = Sym.Terminal, modifier = Modifier.reveal(0))
 
         Spacer(Modifier.height(18.dp))
         Text(
             "Openmi",
             style = MaterialTheme.typography.displaySmallEmphasized,
             color = cs.onSurface,
+            modifier = Modifier.reveal(1),
         )
         Spacer(Modifier.height(4.dp))
         Text(
             "Fast native AI coding assistant with embedded Termux Linux",
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyLarge,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center,
+            modifier = Modifier.reveal(1),
         )
 
         Spacer(Modifier.height(18.dp))
         // One-time 1M free starter tokens highlight pill
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
             color = cs.tertiaryContainer,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().reveal(2),
         ) {
             Row(
                 Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(Sym.CardGiftcard, null, tint = cs.onTertiaryContainer, modifier = Modifier.size(22.dp))
+                MorphBlob(
+                    shapes = listOf(MaterialShapes.Cookie6Sided, MaterialShapes.Sunny),
+                    index = 0,
+                    size = 38.dp,
+                    color = cs.onTertiaryContainer.copy(alpha = 0.14f),
+                ) {
+                    Icon(Sym.CardGiftcard, null, tint = cs.onTertiaryContainer, modifier = Modifier.size(20.dp))
+                }
                 Text(
                     "New accounts include 1,000,000 free starter tokens — never expires.",
                     style = MaterialTheme.typography.labelLarge,
@@ -108,27 +90,30 @@ fun AuthScreen(
 
         Spacer(Modifier.height(20.dp))
 
-        // Segmented Sign In / Sign Up switcher (Orion style)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(false to "Sign In", true to "Create Account").forEachIndexed { idx, (signupMode, label) ->
+        // Expressive M3E ToggleButton Sign In / Create Account switcher
+        Row(
+            Modifier.fillMaxWidth().reveal(3),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                false to (Sym.Login to "Sign In"),
+                true to (Sym.RocketLaunch to "Create Account"),
+            ).forEach { (signupMode, look) ->
                 val active = isSignUp == signupMode
-                Surface(
-                    onClick = {
+                ToggleButton(
+                    checked = active,
+                    onCheckedChange = {
+                        vm.haptic(H.SELECTION)
                         isSignUp = signupMode
                         vm.authError = null
                         vm.authNotice = null
                     },
-                    shape = rowShape(idx, 2),
-                    color = if (active) cs.primaryContainer else cs.surfaceContainerHigh,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+                    shapes = ToggleButtonDefaults.shapesFor(50.dp),
                 ) {
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (active) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(vertical = 13.dp),
-                    )
+                    Icon(look.first, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(look.second, style = MaterialTheme.typography.titleSmall)
                 }
             }
         }
@@ -142,8 +127,8 @@ fun AuthScreen(
             leadingIcon = { Icon(Sym.Mail, null) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth().reveal(4),
         )
 
         Spacer(Modifier.height(10.dp))
@@ -154,7 +139,7 @@ fun AuthScreen(
             label = { Text("Password") },
             leadingIcon = { Icon(Sym.Lock, null) },
             trailingIcon = {
-                IconButton(onClick = { showPassword = !showPassword }) {
+                IconButton(onClick = { vm.haptic(H.SELECTION); showPassword = !showPassword }) {
                     Icon(if (showPassword) Sym.VisibilityOff else Sym.Visibility, "Toggle password")
                 }
             },
@@ -164,20 +149,30 @@ fun AuthScreen(
             keyboardActions = KeyboardActions(onDone = {
                 if (isSignUp) vm.signUp(email, password) else vm.signIn(email, password)
             }),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth().reveal(4),
         )
 
-        vm.authError?.let { err ->
-            Spacer(Modifier.height(10.dp))
-            Surface(shape = RoundedCornerShape(14.dp), color = cs.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                Text(err, color = cs.onErrorContainer, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+        AnimatedVisibility(vm.authError != null) {
+            vm.authError?.let { err ->
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = cs.errorContainer,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                ) {
+                    Text(err, color = cs.onErrorContainer, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                }
             }
         }
-        vm.authNotice?.let { note ->
-            Spacer(Modifier.height(10.dp))
-            Surface(shape = RoundedCornerShape(14.dp), color = cs.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-                Text(note, color = cs.onSecondaryContainer, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+        AnimatedVisibility(vm.authNotice != null) {
+            vm.authNotice?.let { note ->
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = cs.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                ) {
+                    Text(note, color = cs.onSecondaryContainer, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                }
             }
         }
 
@@ -187,6 +182,7 @@ fun AuthScreen(
             text = if (isSignUp) "Create Account & Claim 1M Tokens" else "Sign In",
             icon = if (isSignUp) Sym.RocketLaunch else Sym.Login,
             loading = vm.authBusy,
+            modifier = Modifier.reveal(5),
             onClick = {
                 if (isSignUp) vm.signUp(email, password) else vm.signIn(email, password)
             },
@@ -194,7 +190,7 @@ fun AuthScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().reveal(6)) {
             HorizontalDivider(Modifier.weight(1f), color = cs.outlineVariant)
             Text("  or continue with  ", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
             HorizontalDivider(Modifier.weight(1f), color = cs.outlineVariant)
@@ -202,22 +198,22 @@ fun AuthScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().reveal(6), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(
-                onClick = { onLaunchCustomTab(vm.oauthUrl("google")) },
+                onClick = { vm.haptic(H.LIGHT); onLaunchCustomTab(vm.oauthUrl("google")) },
                 enabled = !vm.authBusy,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.weight(1f).height(50.dp),
+                shapes = ButtonDefaults.shapesFor(52.dp),
+                modifier = Modifier.weight(1f).height(52.dp),
             ) {
                 Icon(Sym.Public, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Google")
             }
             FilledTonalButton(
-                onClick = { onLaunchCustomTab(vm.oauthUrl("github")) },
+                onClick = { vm.haptic(H.LIGHT); onLaunchCustomTab(vm.oauthUrl("github")) },
                 enabled = !vm.authBusy,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.weight(1f).height(50.dp),
+                shapes = ButtonDefaults.shapesFor(52.dp),
+                modifier = Modifier.weight(1f).height(52.dp),
             ) {
                 Icon(Sym.BrandGitHub, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))

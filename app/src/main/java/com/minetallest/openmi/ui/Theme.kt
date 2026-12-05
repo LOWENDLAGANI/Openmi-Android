@@ -43,11 +43,17 @@ val Safe = Color(0xFF10B981)
 val Caution = Color(0xFFF59E0B)
 
 val OPENMI_FONTS: List<Pair<String, String>> = listOf(
-    "systemDefault" to "System Default",
+    "spaceGrotesk" to "Space Grotesk",
+    "outfit" to "Outfit",
     "plusJakarta" to "Plus Jakarta Sans",
     "inter" to "Inter",
-    "spaceGrotesk" to "Space Grotesk",
+    "dmSans" to "DM Sans",
+    "manrope" to "Manrope",
+    "poppins" to "Poppins",
+    "rubik" to "Rubik",
+    "nunitoSans" to "Nunito Sans",
     "jetbrains" to "JetBrains Mono",
+    "systemDefault" to "System Default",
 )
 
 fun previewScheme(theme: String, paletteId: String, custom: List<CustomPalette> = emptyList()): ColorScheme =

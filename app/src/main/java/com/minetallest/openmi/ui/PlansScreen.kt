@@ -1,5 +1,7 @@
 package com.minetallest.openmi.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -47,14 +49,20 @@ fun PlansScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Header
+        // Expressive Header
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Sym.ArrowBack, "Back") }
+            FilledTonalIconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
+                Icon(Sym.ArrowBack, "Back")
+            }
+            Spacer(Modifier.width(12.dp))
             Text("Tokens & Bundles", style = MaterialTheme.typography.headlineSmallEmphasized, modifier = Modifier.weight(1f))
-            IconButton(onClick = { vm.refreshAccountData() }) {
+            FilledTonalIconButton(
+                onClick = { vm.haptic(H.LIGHT); vm.refreshAccountData() },
+                shapes = IconButtonDefaults.shapes(),
+            ) {
                 if (vm.isRefreshingAccount) LoadingIndicator(Modifier.size(22.dp))
                 else Icon(Sym.Refresh, "Refresh")
             }
@@ -63,6 +71,7 @@ fun PlansScreen(
         Column(
             Modifier
                 .weight(1f)
+                .readableWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -71,12 +80,17 @@ fun PlansScreen(
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = cs.primaryContainer,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().reveal(0),
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Sym.AccountBalanceWallet, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(24.dp))
-                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier.size(40.dp).background(cs.surface.copy(alpha = 0.22f), MaterialShapes.Cookie9Sided.toShape()),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Sym.AccountBalanceWallet, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
                         Text("Available Tokens", style = MaterialTheme.typography.titleMediumEmphasized, color = cs.onPrimaryContainer, modifier = Modifier.weight(1f))
                         Surface(shape = CircleShape, color = cs.surface.copy(alpha = 0.25f)) {
                             Text(
@@ -95,7 +109,13 @@ fun PlansScreen(
                     )
 
                     if (c.passQuotaTotal > 0) {
-                        val frac = (c.passQuotaRemaining.toFloat() / c.passQuotaTotal.toFloat()).coerceIn(0f, 1f)
+                        var animReady by remember { mutableStateOf(false) }
+                        LaunchedEffect(Unit) { animReady = true }
+                        val frac by animateFloatAsState(
+                            targetValue = if (!animReady) 0f else (c.passQuotaRemaining.toFloat() / c.passQuotaTotal.toFloat()).coerceIn(0f, 1f),
+                            animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
+                            label = "pass_frac",
+                        )
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
@@ -141,54 +161,72 @@ fun PlansScreen(
             SectionTitle(
                 "30-Day Token Bundles",
                 subtitle = "Pay via SociaBuzz (auto-credited via webhook) or request manual top-up",
+                modifier = Modifier.reveal(1),
             )
 
-            plans.forEachIndexed { idx, plan ->
-                GroupItem(idx, plans.size) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TonalIcon(
-                                if (plan.id == "ultra-30") Sym.Diamond else Sym.Bolt,
-                                if (plan.id == "ultra-30") cs.tertiary else cs.primary,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(plan.name, style = MaterialTheme.typography.titleMediumEmphasized)
+            Column(Modifier.reveal(2)) {
+                plans.forEachIndexed { idx, plan ->
+                    GroupItem(idx, plans.size) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier
+                                        .size(44.dp)
+                                        .background(
+                                            (if (plan.id == "ultra-30") cs.tertiaryContainer else cs.primaryContainer),
+                                            MaterialShapes.Cookie6Sided.toShape(),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (plan.id == "ultra-30") Sym.Diamond else Sym.Bolt,
+                                        null,
+                                        tint = if (plan.id == "ultra-30") cs.onTertiaryContainer else cs.onPrimaryContainer,
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(plan.name, style = MaterialTheme.typography.titleMediumEmphasized)
+                                    Text(
+                                        "${formatTokens(plan.bundleUnits)} tokens · Expires in ${plan.days} days",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
                                 Text(
-                                    "${formatTokens(plan.bundleUnits)} tokens · Expires in ${plan.days} days",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
+                                    "RM ${"%.2f".format(plan.priceMyr)}",
+                                    style = MaterialTheme.typography.titleMediumEmphasized,
+                                    color = cs.primary,
                                 )
                             }
-                            Text(
-                                "RM ${"%.2f".format(plan.priceMyr)}",
-                                style = MaterialTheme.typography.titleMediumEmphasized,
-                                color = cs.primary,
-                            )
-                        }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    vm.createSociaBuzzIntent(plan.id) { intent, payLink ->
-                                        checkoutSheet = intent to payLink
-                                    }
-                                },
-                                enabled = !ov.topupPaused,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Sym.Payments, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Pay via SociaBuzz")
-                            }
-
-                            if (c.walletCredit >= plan.coinCost) {
-                                FilledTonalButton(
-                                    onClick = { vm.convertCoinsToPass(plan.id) },
-                                    shape = RoundedCornerShape(14.dp),
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        vm.haptic(H.MEDIUM)
+                                        vm.createSociaBuzzIntent(plan.id) { intent, payLink ->
+                                            checkoutSheet = intent to payLink
+                                        }
+                                    },
+                                    enabled = !ov.topupPaused,
+                                    shapes = ButtonDefaults.shapes(),
+                                    modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("${plan.coinCost} Coins")
+                                    Icon(Sym.Payments, null, Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Pay via SociaBuzz")
+                                }
+
+                                if (c.walletCredit >= plan.coinCost) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            vm.haptic(H.MEDIUM)
+                                            vm.convertCoinsToPass(plan.id)
+                                        },
+                                        shapes = ButtonDefaults.shapes(),
+                                    ) {
+                                        Text("${plan.coinCost} Coins")
+                                    }
                                 }
                             }
                         }
@@ -198,33 +236,35 @@ fun PlansScreen(
 
             // Recent Payment Requests
             if (ov.requests.isNotEmpty()) {
-                SectionTitle("Recent Payments")
-                ov.requests.forEachIndexed { idx, req ->
-                    GroupItem(idx, ov.requests.size) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("${req.planId} · RM ${"%.2f".format(req.amountMyr)}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
-                                Text(
-                                    "${req.intentCode ?: req.reference} · ${req.createdAt.take(10)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                )
-                            }
-                            val badgeColor = when (req.status) {
-                                "approved" -> Safe
-                                "rejected" -> cs.error
-                                else -> Caution
-                            }
-                            Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.16f)) {
-                                Text(
-                                    req.status.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = badgeColor,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
+                SectionTitle("Recent Payments", modifier = Modifier.reveal(3))
+                Column(Modifier.reveal(4)) {
+                    ov.requests.forEachIndexed { idx, req ->
+                        GroupItem(idx, ov.requests.size) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${req.planId} · RM ${"%.2f".format(req.amountMyr)}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                    Text(
+                                        "${req.intentCode ?: req.reference} · ${req.createdAt.take(10)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                val badgeColor = when (req.status) {
+                                    "approved" -> Safe
+                                    "rejected" -> cs.error
+                                    else -> Caution
+                                }
+                                Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.16f)) {
+                                    Text(
+                                        req.status.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = badgeColor,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -247,7 +287,7 @@ fun PlansScreen(
             )
             Spacer(Modifier.height(14.dp))
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = cs.secondaryContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -261,10 +301,14 @@ fun PlansScreen(
                         color = cs.onSecondaryContainer,
                         modifier = Modifier.weight(1f),
                     )
-                    FilledTonalButton(onClick = {
-                        clipboard.setText(AnnotatedString(intent.code))
-                        vm.showToast("Copied ${intent.code}")
-                    }) {
+                    FilledTonalButton(
+                        onClick = {
+                            vm.haptic(H.SELECTION)
+                            clipboard.setText(AnnotatedString(intent.code))
+                            vm.showToast("Copied ${intent.code}")
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
                         Icon(Sym.ContentCopy, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Copy")

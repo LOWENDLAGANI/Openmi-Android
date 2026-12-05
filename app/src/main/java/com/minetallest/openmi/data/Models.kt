@@ -22,11 +22,12 @@ data class AppSettings(
     val palette: String = "orion",
     val materialYouEnabled: Boolean = false,
     val customPalettes: List<CustomPalette> = emptyList(),
-    val appFont: String = "systemDefault",
+    val appFont: String = "spaceGrotesk",
     val fontScale: Float = 1.0f,
     val disableAnimations: Boolean = false,
+    val hapticEnabled: Boolean = true,
     val compactMode: Boolean = false,
-    val navDock: String = "pill", // pill | labels | bar
+    val navDock: String = "pill", // pill | labels | shapes | vibrant | bar
     val terminalFontSizeSp: Int = 13,
     val terminalKeepAwake: Boolean = true,
     val selectedModel: String = "openmi-default",

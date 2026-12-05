@@ -1,8 +1,16 @@
 package com.minetallest.openmi.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -18,17 +26,42 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
 
 enum class MainTab { CHAT, TERMINAL, WORKSPACE, ABOUT }
 enum class OverlayScreen { NONE, SETTINGS, PLANS, ADMIN }
+enum class H { LIGHT, MEDIUM, HEAVY, SELECTION, SUCCESS, WARNING, ERROR }
+
+private val HAPTICS = mapOf(
+    H.SELECTION to (longArrayOf(0, 30) to intArrayOf(0, 120)),
+    H.LIGHT to (longArrayOf(0, 50) to intArrayOf(0, 110)),
+    H.MEDIUM to (longArrayOf(0, 43) to intArrayOf(0, 180)),
+    H.HEAVY to (longArrayOf(0, 60) to intArrayOf(0, 255)),
+    H.SUCCESS to (longArrayOf(0, 35, 65, 21) to intArrayOf(0, 250, 0, 180)),
+    H.WARNING to (longArrayOf(0, 30, 40, 30) to intArrayOf(0, 255, 0, 255)),
+    H.ERROR to (longArrayOf(0, 27, 45, 50) to intArrayOf(0, 120, 0, 250)),
+)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as OpenmiApp
+    private val vib: Vibrator? by lazy {
+        if (Build.VERSION.SDK_INT >= 31) {
+            app.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+    private val vibExec = Executors.newSingleThreadExecutor { r -> Thread(r, "openmi-haptic").apply { isDaemon = true } }
+    @Volatile
+    private var lastVibAt = 0L
+    private var toastJob: Job? = null
     val store = app.settingsStore
     val paths = app.paths
     val bootstrap = app.bootstrapManager
@@ -113,8 +146,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showToast(msg: String) {
-        viewModelScope.launch { snackbar.showSnackbar(msg) }
+    fun haptic(h: H) {
+        if (!settings.value.hapticEnabled) return
+        val now = SystemClock.elapsedRealtime()
+        if ((h == H.SELECTION || h == H.LIGHT) && now - lastVibAt < 40L) return
+        lastVibAt = now
+        val (t, a) = HAPTICS.getValue(h)
+        val buzz = {
+            runCatching {
+                val v = vib ?: return@runCatching
+                if (Build.VERSION.SDK_INT >= 26) {
+                    v.vibrate(VibrationEffect.createWaveform(t, a, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(t.sum())
+                }
+            }
+            Unit
+        }
+        vibExec.execute(buzz)
+    }
+
+    fun showToast(msg: String, ms: Long = 3200L, action: String? = null, onAction: () -> Unit = {}) {
+        toastJob?.cancel()
+        snackbar.currentSnackbarData?.dismiss()
+        toastJob = viewModelScope.launch {
+            withTimeoutOrNull(ms) {
+                if (snackbar.showSnackbar(msg, action, withDismissAction = action == null, duration = SnackbarDuration.Indefinite) == SnackbarResult.ActionPerformed) {
+                    onAction()
+                }
+            }
+            snackbar.currentSnackbarData?.dismiss()
+        }
     }
 
     fun back(): Boolean {

@@ -1,5 +1,10 @@
 package com.minetallest.openmi.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -41,17 +46,23 @@ fun AdminScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Header
+        // Expressive Header
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Sym.ArrowBack, "Back") }
+            FilledTonalIconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
+                Icon(Sym.ArrowBack, "Back")
+            }
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("Admin Panel", style = MaterialTheme.typography.headlineSmallEmphasized)
                 Text("Supabase live control · Openmi Cloud", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
             }
-            IconButton(onClick = { vm.loadAdminAll() }) {
+            FilledTonalIconButton(
+                onClick = { vm.haptic(H.LIGHT); vm.loadAdminAll() },
+                shapes = IconButtonDefaults.shapes(),
+            ) {
                 if (vm.adminBusy) LoadingIndicator(Modifier.size(22.dp))
                 else Icon(Sym.Refresh, "Refresh")
             }
@@ -60,7 +71,7 @@ fun AdminScreen(
         // Deploy guidance card if `mobile-admin` Edge Function isn't deployed yet
         if (vm.adminBackendMissing) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = cs.errorContainer,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
@@ -75,7 +86,7 @@ fun AdminScreen(
             }
         }
 
-        // Section Pills
+        // Expressive Orion Choice Pills
         Row(
             Modifier
                 .fillMaxWidth()
@@ -84,29 +95,34 @@ fun AdminScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             AdminSection.entries.forEach { tab ->
-                FilterChip(
-                    selected = section == tab,
-                    onClick = { section = tab },
-                    label = { Text(tab.label) },
-                )
+                Choice(on = section == tab, label = tab.label) { section = tab }
             }
         }
 
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            when (section) {
-                AdminSection.OVERVIEW -> AdminOverviewTab(vm)
-                AdminSection.USERS -> AdminUsersTab(vm)
-                AdminSection.PLANS -> AdminPlansTab(vm)
-                AdminSection.AI -> AdminAiTab(vm)
-                AdminSection.NOTICES -> AdminNoticesTab(vm)
+        val fx = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+        val fast = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        AnimatedContent(
+            targetState = section,
+            modifier = Modifier.weight(1f).readableWidth(),
+            transitionSpec = { (fadeIn(fx) + scaleIn(fx, 0.98f)) togetherWith fadeOut(fast) },
+            label = "admin_section",
+        ) { activeSection ->
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (activeSection) {
+                    AdminSection.OVERVIEW -> AdminOverviewTab(vm)
+                    AdminSection.USERS -> AdminUsersTab(vm)
+                    AdminSection.PLANS -> AdminPlansTab(vm)
+                    AdminSection.AI -> AdminAiTab(vm)
+                    AdminSection.NOTICES -> AdminNoticesTab(vm)
+                }
+                Spacer(Modifier.height(24.dp))
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }

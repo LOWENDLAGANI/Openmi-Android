@@ -1,9 +1,11 @@
 package com.minetallest.openmi.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,12 +39,23 @@ fun WorkspaceScreen(
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         // Orion Expressive Top Header
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+            Modifier
+                .fillMaxWidth()
+                .readableWidth()
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .background(cs.primaryContainer, MaterialShapes.Cookie9Sided.toShape()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Sym.FolderFilled, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
+            }
             Column(Modifier.weight(1f)) {
-                Text("Workspace", style = MaterialTheme.typography.headlineMediumEmphasized)
+                Text("Workspace", style = MaterialTheme.typography.headlineSmallEmphasized)
                 Text(
                     currentDir.absolutePath.replace(vm.paths.homeDir.absolutePath, "~"),
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
@@ -51,43 +64,43 @@ fun WorkspaceScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            FilledTonalIconButton(onClick = { showNewFolderDialog = true }) {
+            FilledTonalIconButton(
+                onClick = { vm.haptic(H.SELECTION); showNewFolderDialog = true },
+                shapes = IconButtonDefaults.shapes(),
+            ) {
                 Icon(Sym.Add, "New Folder")
             }
-            FilledTonalIconButton(onClick = { refreshTick++ }) {
+            FilledTonalIconButton(
+                onClick = { vm.haptic(H.LIGHT); refreshTick++ },
+                shapes = IconButtonDefaults.shapes(),
+            ) {
                 Icon(Sym.Refresh, "Refresh")
             }
         }
 
-        // Quick Action Pills
+        // Expressive Quick Action Pills
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier
+                .fillMaxWidth()
+                .readableWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val isHomeRoot = currentDir.canonicalPath == vm.paths.homeDir.canonicalPath
             if (!isHomeRoot && currentDir.parentFile != null) {
-                AssistChip(
-                    onClick = { currentDir = currentDir.parentFile!! },
-                    label = { Text("Up") },
-                    leadingIcon = { Icon(Sym.ArrowBack, null, Modifier.size(16.dp)) },
-                )
+                Choice(on = false, label = "Up", icon = Sym.ArrowBack) {
+                    currentDir = currentDir.parentFile!!
+                }
             }
-            AssistChip(
-                onClick = {
-                    vm.setWorkspaceDir(currentDir)
-                    vm.currentTab = MainTab.CHAT
-                },
-                label = { Text("Use in AI Chat") },
-                leadingIcon = { Icon(Sym.AutoAwesome, null, Modifier.size(16.dp)) },
-            )
-            AssistChip(
-                onClick = {
-                    vm.terminalService.value?.createSession(cwd = currentDir.absolutePath)
-                    vm.currentTab = MainTab.TERMINAL
-                },
-                label = { Text("Open Terminal") },
-                leadingIcon = { Icon(Sym.Terminal, null, Modifier.size(16.dp)) },
-            )
+            Choice(on = true, label = "Use in AI Chat", icon = Sym.AutoAwesome) {
+                vm.setWorkspaceDir(currentDir)
+                vm.currentTab = MainTab.CHAT
+            }
+            Choice(on = false, label = "Open Terminal", icon = Sym.Terminal) {
+                vm.terminalService.value?.createSession(cwd = currentDir.absolutePath)
+                vm.currentTab = MainTab.TERMINAL
+            }
         }
 
         if (entries.isEmpty()) {
@@ -97,7 +110,10 @@ fun WorkspaceScreen(
                 body = "Ask Openmi in Chat to scaffold a project, or create a new folder here.",
                 modifier = Modifier.weight(1f),
                 action = {
-                    FilledTonalButton(onClick = { showNewFolderDialog = true }) {
+                    FilledTonalButton(
+                        onClick = { vm.haptic(H.SELECTION); showNewFolderDialog = true },
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
                         Icon(Sym.Add, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("New Project Folder")
@@ -106,7 +122,7 @@ fun WorkspaceScreen(
             )
         } else {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().readableWidth(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + 20.dp),
             ) {
                 itemsIndexed(entries, key = { _, f -> f.absolutePath }) { idx, file ->
@@ -128,10 +144,20 @@ fun WorkspaceScreen(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TonalIcon(
-                                icon = if (file.isDirectory) Sym.FolderFilled else Sym.Code,
-                                c = if (file.isDirectory) cs.primary else cs.tertiary,
-                            )
+                            val (bg, fg) = tonal(if (file.isDirectory) cs.primary else cs.tertiary)
+                            Box(
+                                Modifier
+                                    .size(40.dp)
+                                    .background(bg, MaterialShapes.Cookie6Sided.toShape()),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    if (file.isDirectory) Sym.FolderFilled else Sym.Code,
+                                    null,
+                                    Modifier.size(20.dp),
+                                    tint = fg,
+                                )
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(file.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -142,16 +168,17 @@ fun WorkspaceScreen(
                                 )
                             }
                             if (file.isDirectory) {
-                                Surface(
-                                    onClick = { vm.setWorkspaceDir(file) },
-                                    shape = CircleShape,
-                                    color = if (s.activeWorkspacePath == file.absolutePath) cs.primaryContainer else cs.surfaceContainer,
+                                val isActive = s.activeWorkspacePath == file.absolutePath
+                                Row(
+                                    Modifier
+                                        .springClick(Pill) { vm.setWorkspaceDir(file) }
+                                        .background(if (isActive) cs.primaryContainer else cs.surfaceContainer)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
                                 ) {
                                     Text(
-                                        if (s.activeWorkspacePath == file.absolutePath) "Active" else "Set Root",
+                                        if (isActive) "Active" else "Set Root",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (s.activeWorkspacePath == file.absolutePath) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        color = if (isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
                                     )
                                 }
                             } else {
@@ -168,19 +195,25 @@ fun WorkspaceScreen(
         var folderName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
-            title = { Text("New Project Folder") },
+            icon = {
+                MorphBlob(listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Sunny), 0, 56.dp, cs.primaryContainer) {
+                    Icon(Sym.FolderFilled, null, Modifier.size(26.dp), tint = cs.onPrimaryContainer)
+                }
+            },
+            title = { Text("New Project Folder", style = MaterialTheme.typography.headlineSmallEmphasized) },
             text = {
                 OutlinedTextField(
                     value = folderName,
                     onValueChange = { folderName = it },
                     label = { Text("Folder name") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(20.dp),
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
+                        vm.haptic(H.SUCCESS)
                         val clean = folderName.trim().replace("/", "_")
                         if (clean.isNotEmpty()) {
                             val dir = File(currentDir, clean).apply { mkdirs() }
@@ -190,6 +223,7 @@ fun WorkspaceScreen(
                         }
                         showNewFolderDialog = false
                     },
+                    shapes = ButtonDefaults.shapes(),
                 ) { Text("Create") }
             },
             dismissButton = {
@@ -202,10 +236,12 @@ fun WorkspaceScreen(
         FileEditorSheet(
             file = file,
             onSaved = {
+                vm.haptic(H.SUCCESS)
                 vm.showToast("Saved ${file.name}")
                 refreshTick++
             },
             onDelete = {
+                vm.haptic(H.WARNING)
                 file.delete()
                 vm.showToast("Deleted ${file.name}")
                 refreshTick++
@@ -232,7 +268,7 @@ private fun FileEditorSheet(
         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         minLines = 10,
         maxLines = 22,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth(),
     )
     Spacer(Modifier.height(14.dp))
@@ -242,9 +278,9 @@ private fun FileEditorSheet(
                 onDelete()
                 close()
             },
-            shape = RoundedCornerShape(16.dp),
+            shapes = ButtonDefaults.shapesFor(56.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            modifier = Modifier.height(52.dp),
+            modifier = Modifier.height(56.dp),
         ) {
             Icon(Sym.DeleteOutline, null, Modifier.size(18.dp))
         }
