@@ -1,0 +1,450 @@
+// Supabase Edge Function: mobile-admin
+// Powers the in-app Admin Panel inside Openmi-Android's About screen while sharing the
+// existing Openmi-cli Supabase database (`app_settings`, `user_credits`, `payment_requests`,
+// `app_announcements`).
+//
+// Authorization:
+//   Requires a valid Supabase user JWT AND at least one of:
+//   1. user.app_metadata.role === "admin" (or user.app_metadata.is_admin === true)
+//   2. user.email listed in env `OPENMI_ADMIN_EMAILS` (comma-separated) or `app_settings.admin_emails`
+//   3. Header `X-Openmi-Admin-Passphrase` matching env `ADMIN_PASSPHRASE` (timing-safe)
+
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, apikey, content-type, x-client-info, x-openmi-admin-passphrase",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
+}
+
+function maskApiKey(key: string): string {
+  const k = (key || "").trim();
+  if (!k) return "";
+  if (k.length <= 8) return "••••";
+  return `${k.slice(0, 4)}••••${k.slice(-4)}`;
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return jsonResponse({ ok: true }, 200);
+  if (req.method !== "POST") return jsonResponse({ error: "method_not_allowed" }, 405);
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  if (!supabaseUrl || !serviceRoleKey) {
+    return jsonResponse({ error: "unconfigured", message: "Missing Supabase service configuration." }, 503);
+  }
+
+  const admin = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const authHeader = req.headers.get("Authorization") ?? "";
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!bearer) return jsonResponse({ error: "unauthorized", message: "Missing bearer token." }, 401);
+
+  const { data: userData, error: userErr } = await admin.auth.getUser(bearer);
+  if (userErr || !userData?.user) {
+    return jsonResponse({ error: "unauthorized", message: "Invalid or expired session." }, 401);
+  }
+  const caller = userData.user;
+  const callerEmail = (caller.email ?? "").trim().toLowerCase();
+
+  let body: Record<string, unknown> = {};
+  try {
+    body = (await req.json()) as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: "invalid_json", message: "Expected JSON body." }, 400);
+  }
+  const action = String(body.action ?? "").trim();
+
+  // Check admin eligibility
+  const envEmails = (Deno.env.get("OPENMI_ADMIN_EMAILS") ?? "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  const expectedPass = (Deno.env.get("ADMIN_PASSPHRASE") ?? "").trim();
+  const providedPass = (req.headers.get("X-Openmi-Admin-Passphrase") ?? "").trim();
+
+  const { data: cfgRow } = await admin.from("app_settings").select("*").eq("id", 1).maybeSingle();
+  const dbAdminEmails = Array.isArray(cfgRow?.admin_emails)
+    ? (cfgRow.admin_emails as string[]).map((e) => e.trim().toLowerCase())
+    : [];
+
+  const isRoleAdmin =
+    String(caller.app_metadata?.role ?? "").toLowerCase() === "admin" ||
+    caller.app_metadata?.is_admin === true;
+  const isEmailAdmin =
+    Boolean(callerEmail) && (envEmails.includes(callerEmail) || dbAdminEmails.includes(callerEmail));
+  const isPassAdmin =
+    Boolean(expectedPass) && Boolean(providedPass) && timingSafeEqual(providedPass, expectedPass);
+
+  const isAdmin = isRoleAdmin || isEmailAdmin || isPassAdmin;
+
+  if (action === "whoami") {
+    return jsonResponse({ is_admin: isAdmin, email: callerEmail });
+  }
+  if (!isAdmin) {
+    return jsonResponse({ error: "forbidden", message: "Administrator access required." }, 403);
+  }
+
+  // ==================== DASHBOARD ====================
+  if (action === "dashboard") {
+    const [{ data: usersPage }, { data: creditRows }, { data: payRows }] = await Promise.all([
+      admin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+      admin.from("user_credits").select("user_id, plan, paid_until, ultra_until, total_tokens_used"),
+      admin
+        .from("payment_requests")
+        .select("id, user_id, plan_id, amount_myr, reference, status, source, intent_code, decision_note, created_at")
+        .order("created_at", { ascending: false })
+        .limit(40),
+    ]);
+
+    const authUsers = usersPage?.users ?? [];
+    const emailById = new Map<string, string>(authUsers.map((u) => [u.id, u.email ?? ""]));
+    const nowMs = Date.now();
+    let activePaid = 0;
+    let activeUltra = 0;
+    let totalTokens = 0;
+    for (const r of creditRows ?? []) {
+      totalTokens += Number(r.total_tokens_used ?? 0);
+      const uMs = r.ultra_until ? Date.parse(r.ultra_until) : 0;
+      const pMs = r.paid_until ? Date.parse(r.paid_until) : 0;
+      if (uMs > nowMs) activeUltra++;
+      else if (pMs > nowMs) activePaid++;
+    }
+
+    let revenue = 0;
+    let pending = 0;
+    const recentPayments = (payRows ?? []).map((p) => {
+      if (p.status === "approved") revenue += Number(p.amount_myr ?? 0);
+      if (p.status === "pending") pending++;
+      return {
+        ...p,
+        user_email: emailById.get(p.user_id) ?? "",
+      };
+    });
+
+    return jsonResponse({
+      total_users: authUsers.length,
+      active_paid_users: activePaid,
+      active_ultra_users: activeUltra,
+      total_tokens_used: totalTokens,
+      total_revenue_myr: Math.round(revenue * 100) / 100,
+      pending_payments: pending,
+      ai_enabled: cfgRow ? cfgRow.ai_enabled !== false : true,
+      recent_payments: recentPayments,
+    });
+  }
+
+  // ==================== USERS ====================
+  if (action === "list_users") {
+    const q = String(body.query ?? "").trim().toLowerCase();
+    const [{ data: usersPage }, { data: creditRows }] = await Promise.all([
+      admin.auth.admin.listUsers({ page: 1, perPage: 200 }),
+      admin
+        .from("user_credits")
+        .select(
+          "user_id, plan, quota_wallet, pass_quota_remaining, pass_quota_total, wallet_credit, total_tokens_used, paid_until, ultra_until",
+        ),
+    ]);
+    const creditMap = new Map((creditRows ?? []).map((r) => [r.user_id, r]));
+    const nowMs = Date.now();
+    const list = (usersPage?.users ?? [])
+      .filter((u) => {
+        if (!q) return true;
+        return (u.email ?? "").toLowerCase().includes(q) || u.id.toLowerCase().includes(q);
+      })
+      .slice(0, 80)
+      .map((u) => {
+        const c = creditMap.get(u.id);
+        const bannedUntil = (u as { banned_until?: string | null }).banned_until;
+        const isBanned = Boolean(bannedUntil && Date.parse(bannedUntil) > nowMs);
+        return {
+          id: u.id,
+          email: u.email ?? "",
+          plan: c?.plan ?? "free",
+          is_banned: isBanned,
+          quota_wallet: Number(c?.quota_wallet ?? 0),
+          pass_quota_remaining: Number(c?.pass_quota_remaining ?? 0),
+          pass_quota_total: Number(c?.pass_quota_total ?? 0),
+          wallet_credit: Number(c?.wallet_credit ?? 0),
+          total_tokens_used: Number(c?.total_tokens_used ?? 0),
+          paid_until: c?.paid_until ?? null,
+          ultra_until: c?.ultra_until ?? null,
+          created_at: u.created_at ?? "",
+        };
+      });
+    return jsonResponse({ users: list });
+  }
+
+  if (action === "ban_user") {
+    const targetId = String(body.user_id ?? "").trim();
+    const banned = Boolean(body.banned);
+    if (!targetId) return jsonResponse({ error: "invalid_user" }, 400);
+    const { error } = await admin.auth.admin.updateUserById(targetId, {
+      ban_duration: banned ? "876000h" : "none",
+    });
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse({ ok: true });
+  }
+
+  if (action === "grant_quota") {
+    const targetId = String(body.user_id ?? "").trim();
+    const delta = Math.trunc(Number(body.units_delta ?? 0));
+    const note = String(body.note ?? "Admin manual token grant").trim();
+    if (!targetId) return jsonResponse({ error: "invalid_user" }, 400);
+    const { data, error } = await admin.rpc("admin_adjust_quota_wallet", {
+      p_user_id: targetId,
+      p_units_delta: delta,
+      p_note: note,
+    });
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse(data ?? { ok: true });
+  }
+
+  if (action === "set_pass") {
+    const targetId = String(body.user_id ?? "").trim();
+    const tier = String(body.tier ?? "paid").trim();
+    const days = Math.max(0, Math.floor(Number(body.days ?? 30)));
+    const bundleUnits = Math.max(0, Math.floor(Number(body.bundle_units ?? 5_000_000)));
+    const note = String(body.note ?? "Admin manual bundle grant").trim();
+    if (!targetId) return jsonResponse({ error: "invalid_user" }, 400);
+    const { data, error } = await admin.rpc("admin_grant_custom_bundle", {
+      p_user_id: targetId,
+      p_tier: tier,
+      p_days: days,
+      p_bundle_units: bundleUnits,
+      p_note: note,
+    });
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse(data ?? { ok: true });
+  }
+
+  // ==================== PAYMENTS REVIEW ====================
+  if (action === "approve_payment" || action === "reject_payment") {
+    const paymentId = String(body.payment_id ?? "").trim();
+    const note = String(body.note ?? "").trim();
+    if (!paymentId) return jsonResponse({ error: "invalid_payment_id" }, 400);
+
+    const { data: reqRow, error: fetchErr } = await admin
+      .from("payment_requests")
+      .select("*")
+      .eq("id", paymentId)
+      .maybeSingle();
+    if (fetchErr || !reqRow) return jsonResponse({ error: "not_found", message: "Payment not found." }, 404);
+
+    if (action === "reject_payment") {
+      const { error } = await admin
+        .from("payment_requests")
+        .update({
+          status: "rejected",
+          decided_by: callerEmail || caller.id,
+          decided_at: new Date().toISOString(),
+          decision_note: note || "Rejected by admin",
+        })
+        .eq("id", paymentId);
+      if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+      return jsonResponse({ ok: true });
+    }
+
+    // Approve & grant bundle corresponding to plan_id
+    const tier = reqRow.plan_id === "ultra-30" ? "ultra" : "paid";
+    const days = reqRow.plan_id === "pass-15" ? 15 : 30;
+    const bundleUnits =
+      reqRow.plan_id === "pass-15"
+        ? Number(cfgRow?.pass_15_quota ?? 2_500_000)
+        : reqRow.plan_id === "ultra-30"
+          ? Number(cfgRow?.ultra_30_quota ?? 15_000_000)
+          : Number(cfgRow?.pass_30_quota ?? 5_000_000);
+
+    await admin.rpc("admin_grant_custom_bundle", {
+      p_user_id: reqRow.user_id,
+      p_tier: tier,
+      p_days: days,
+      p_bundle_units: bundleUnits,
+      p_note: `Approved payment ${reqRow.intent_code || reqRow.reference}`,
+    });
+
+    await admin
+      .from("payment_requests")
+      .update({
+        status: "approved",
+        decided_by: callerEmail || caller.id,
+        decided_at: new Date().toISOString(),
+        decision_note: note || "Approved via Openmi Android Admin",
+      })
+      .eq("id", paymentId);
+
+    return jsonResponse({ ok: true });
+  }
+
+  // ==================== SETTINGS & AI PROVIDERS ====================
+  const sanitizeSettings = (row: Record<string, unknown> | null) => {
+    const r = row ?? {};
+    const rawModels = Array.isArray(r.models) ? (r.models as Record<string, unknown>[]) : [];
+    return {
+      ai_enabled: r.ai_enabled !== false,
+      llm_base_url: String(r.llm_base_url ?? "https://openrouter.ai/api/v1"),
+      llm_api_key_hint: maskApiKey(String(r.llm_api_key ?? "")),
+      llm_default_model: String(r.llm_default_model ?? "openai/gpt-4o-mini"),
+      system_prompt: String(r.system_prompt ?? ""),
+      free_starter_quota: Number(r.free_starter_quota ?? 1_000_000),
+      pass_15_quota: Number(r.pass_15_quota ?? 2_500_000),
+      pass_30_quota: Number(r.pass_30_quota ?? 5_000_000),
+      ultra_30_quota: Number(r.ultra_30_quota ?? 15_000_000),
+      pass_15_coin_cost: Number(r.pass_15_coin_cost ?? 15),
+      pass_30_coin_cost: Number(r.pass_30_coin_cost ?? 29),
+      ultra_30_coin_cost: Number(r.ultra_30_coin_cost ?? 89),
+      coin_quota_units: Number(r.coin_quota_units ?? 250_000),
+      free_max_steps: Number(r.free_max_steps ?? 40),
+      paid_max_steps: Number(r.paid_max_steps ?? 70),
+      payment_link: String(r.payment_link ?? "https://sociabuzz.com/minetallestmc/tribe"),
+      topup_paused: Boolean(r.topup_paused ?? false),
+      models: rawModels.map((m) => ({
+        id: String(m.id ?? ""),
+        label: String(m.label ?? m.id ?? ""),
+        display_name: String(m.display_name ?? ""),
+        description: String(m.description ?? ""),
+        base_url: String(m.base_url ?? ""),
+        api_key: "",
+        api_key_hint: maskApiKey(String(m.api_key ?? "")),
+        context_window: Number(m.context_window ?? 128_000),
+        token_multiplier: Number(m.token_multiplier ?? 1.0),
+        credit_cost: Number(m.credit_cost ?? 3),
+        paid_only: Boolean(m.paid_only ?? false),
+      })),
+    };
+  };
+
+  if (action === "get_settings") {
+    return jsonResponse(sanitizeSettings(cfgRow as Record<string, unknown> | null));
+  }
+
+  if (action === "save_settings") {
+    const existingModels = Array.isArray(cfgRow?.models)
+      ? (cfgRow.models as Record<string, unknown>[])
+      : [];
+    const existingById = new Map(existingModels.map((m) => [String(m.id ?? "").trim(), m]));
+
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof body.ai_enabled === "boolean") patch.ai_enabled = body.ai_enabled;
+    if (typeof body.llm_base_url === "string" && body.llm_base_url.trim()) {
+      patch.llm_base_url = body.llm_base_url.trim().replace(/\/+$/, "");
+    }
+    if (typeof body.llm_api_key === "string" && body.llm_api_key.trim()) {
+      patch.llm_api_key = body.llm_api_key.trim();
+    }
+    if (typeof body.llm_default_model === "string" && body.llm_default_model.trim()) {
+      patch.llm_default_model = body.llm_default_model.trim();
+    }
+    if (typeof body.system_prompt === "string") patch.system_prompt = body.system_prompt;
+    if (typeof body.free_starter_quota === "number") patch.free_starter_quota = Math.max(0, Math.floor(body.free_starter_quota));
+    if (typeof body.pass_15_quota === "number") patch.pass_15_quota = Math.max(0, Math.floor(body.pass_15_quota));
+    if (typeof body.pass_30_quota === "number") patch.pass_30_quota = Math.max(0, Math.floor(body.pass_30_quota));
+    if (typeof body.ultra_30_quota === "number") patch.ultra_30_quota = Math.max(0, Math.floor(body.ultra_30_quota));
+    if (typeof body.pass_15_coin_cost === "number") patch.pass_15_coin_cost = Math.max(1, Math.floor(body.pass_15_coin_cost));
+    if (typeof body.pass_30_coin_cost === "number") patch.pass_30_coin_cost = Math.max(1, Math.floor(body.pass_30_coin_cost));
+    if (typeof body.ultra_30_coin_cost === "number") patch.ultra_30_coin_cost = Math.max(1, Math.floor(body.ultra_30_coin_cost));
+    if (typeof body.coin_quota_units === "number") patch.coin_quota_units = Math.max(1000, Math.floor(body.coin_quota_units));
+    if (typeof body.free_max_steps === "number") patch.free_max_steps = Math.max(1, Math.floor(body.free_max_steps));
+    if (typeof body.paid_max_steps === "number") patch.paid_max_steps = Math.max(1, Math.floor(body.paid_max_steps));
+    if (typeof body.payment_link === "string" && /^https?:\/\//i.test(body.payment_link.trim())) {
+      patch.payment_link = body.payment_link.trim();
+    }
+    if (typeof body.topup_paused === "boolean") patch.topup_paused = body.topup_paused;
+
+    if (Array.isArray(body.models)) {
+      patch.models = (body.models as Record<string, unknown>[])
+        .filter((m) => m && typeof m.id === "string" && m.id.trim())
+        .map((m) => {
+          const id = String(m.id).trim();
+          const prev = existingById.get(id);
+          const incomingKey = typeof m.api_key === "string" ? m.api_key.trim() : "";
+          return {
+            id,
+            label: String(m.label || m.display_name || id).trim(),
+            display_name: String(m.display_name || "").trim(),
+            description: String(m.description || "").trim().slice(0, 140),
+            base_url: typeof m.base_url === "string" ? m.base_url.trim().replace(/\/+$/, "") : "",
+            api_key: incomingKey || String(prev?.api_key ?? ""),
+            context_window: Math.max(1000, Math.floor(Number(m.context_window ?? 128_000))),
+            token_multiplier: Math.max(0, Number(m.token_multiplier ?? 1.0)),
+            credit_cost: Math.max(0, Math.floor(Number(m.credit_cost ?? 3))),
+            paid_only: Boolean(m.paid_only ?? false),
+            fallbacks: Array.isArray(prev?.fallbacks) ? prev.fallbacks : [],
+          };
+        });
+    }
+
+    const { data: saved, error } = await admin
+      .from("app_settings")
+      .update(patch)
+      .eq("id", 1)
+      .select("*")
+      .single();
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse(sanitizeSettings(saved as Record<string, unknown>));
+  }
+
+  // ==================== ANNOUNCEMENTS ====================
+  if (action === "list_announcements") {
+    const { data, error } = await admin
+      .from("app_announcements")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(30);
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse({ announcements: data ?? [] });
+  }
+
+  if (action === "save_announcement") {
+    const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : null;
+    const row = {
+      title: String(body.title ?? "").trim(),
+      body: String(body.body ?? "").trim(),
+      severity: ["info", "warning", "critical"].includes(String(body.severity))
+        ? String(body.severity)
+        : "info",
+      is_active: body.is_active !== false,
+      updated_at: new Date().toISOString(),
+    };
+    const q = id
+      ? admin.from("app_announcements").update(row).eq("id", id).select("*").single()
+      : admin.from("app_announcements").insert(row).select("*").single();
+    const { data, error } = await q;
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse({ announcement: data });
+  }
+
+  if (action === "delete_announcement") {
+    const id = String(body.id ?? "").trim();
+    if (!id) return jsonResponse({ error: "invalid_id" }, 400);
+    const { error } = await admin.from("app_announcements").delete().eq("id", id);
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse({ ok: true });
+  }
+
+  return jsonResponse({ error: "unknown_action", message: `Unknown action '${action}'.` }, 400);
+});

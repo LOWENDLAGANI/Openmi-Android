@@ -1,0 +1,550 @@
+package com.minetallest.openmi.data
+
+import android.net.Uri
+import com.minetallest.openmi.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+class ApiException(val statusCode: Int, val errorCode: String, override val message: String) : Exception(message)
+
+/**
+ * HTTP & SSE client wired directly to the live Openmi-cli Supabase backend
+ * (`https://umjlmqeghfrfpduhkits.supabase.co` by default, configurable in Settings).
+ */
+class OpenmiApi(private val settingsProvider: () -> AppSettings) {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+    }
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(150, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    val baseUrl: String
+        get() = settingsProvider().customSupabaseUrl.trim().removeSuffix("/")
+            .ifBlank { BuildConfig.SUPABASE_URL.trim().removeSuffix("/") }
+
+    val apiKey: String
+        get() = settingsProvider().customSupabaseKey.trim()
+            .ifBlank { BuildConfig.SUPABASE_KEY.trim() }
+
+    // ==================== Supabase Auth ====================
+
+    suspend fun signInWithPassword(email: String, password: String): AuthSession = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("email", email.trim())
+            put("password", password)
+        }.toString()
+        val req = Request.Builder()
+            .url("$baseUrl/auth/v1/token?grant_type=password")
+            .header("apikey", apiKey)
+            .header("Content-Type", "application/json")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        val obj = executeJson(req).jsonObject
+        parseAuthSession(obj)
+    }
+
+    suspend fun signUpWithPassword(email: String, password: String): Result<AuthSession?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject {
+                put("email", email.trim())
+                put("password", password)
+            }.toString()
+            val req = Request.Builder()
+                .url("$baseUrl/auth/v1/signup")
+                .header("apikey", apiKey)
+                .header("Content-Type", "application/json")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            val obj = executeJson(req).jsonObject
+            // If email confirmation is required, access_token is absent until confirmed
+            if (obj["access_token"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) null
+            else parseAuthSession(obj)
+        }
+    }
+
+    suspend fun refreshSession(refreshToken: String): AuthSession = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("refresh_token", refreshToken)
+        }.toString()
+        val req = Request.Builder()
+            .url("$baseUrl/auth/v1/token?grant_type=refresh_token")
+            .header("apikey", apiKey)
+            .header("Content-Type", "application/json")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        val obj = executeJson(req).jsonObject
+        parseAuthSession(obj)
+    }
+
+    suspend fun fetchCurrentUser(accessToken: String): AuthSession = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/auth/v1/user")
+            .header("apikey", apiKey)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        val userObj = executeJson(req).jsonObject
+        val appMeta = userObj["app_metadata"]?.jsonObject
+        val role = appMeta?.get("role")?.jsonPrimitive?.contentOrNull ?: "user"
+        val userMeta = userObj["user_metadata"]?.jsonObject
+        val displayName = userMeta?.get("full_name")?.jsonPrimitive?.contentOrNull
+            ?: userMeta?.get("name")?.jsonPrimitive?.contentOrNull
+            ?: userMeta?.get("user_name")?.jsonPrimitive?.contentOrNull
+            ?: ""
+        AuthSession(
+            accessToken = accessToken,
+            userId = userObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            email = userObj["email"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            displayName = displayName,
+            role = role,
+            isAdmin = role.equals("admin", ignoreCase = true) || appMeta?.get("is_admin")?.jsonPrimitive?.booleanOrNull == true,
+        )
+    }
+
+    fun buildOAuthAuthorizeUrl(provider: String, redirectTo: String = "openmi://auth-callback"): String {
+        return Uri.parse("$baseUrl/auth/v1/authorize")
+            .buildUpon()
+            .appendQueryParameter("provider", provider)
+            .appendQueryParameter("redirect_to", redirectTo)
+            .build()
+            .toString()
+    }
+
+    suspend fun handleOAuthCallback(uri: Uri): AuthSession? {
+        // Supabase implicit grant returns tokens in URL fragment (#access_token=...&refresh_token=...)
+        val fragment = uri.fragment.orEmpty()
+        val query = uri.encodedQuery.orEmpty()
+        val params = parseQueryPairs(fragment.ifBlank { query })
+        val accessToken = params["access_token"]
+        val refreshToken = params["refresh_token"].orEmpty()
+        val expiresIn = params["expires_in"]?.toLongOrNull() ?: 3600L
+        if (!accessToken.isNullOrBlank()) {
+            val user = fetchCurrentUser(accessToken)
+            return user.copy(
+                refreshToken = refreshToken,
+                expiresAtEpochSec = (System.currentTimeMillis() / 1000L) + expiresIn,
+            )
+        }
+        return null
+    }
+
+    // ==================== Openmi-cli Edge Functions ====================
+
+    suspend fun fetchCredits(accessToken: String): CreditStatus = withContext(Dispatchers.IO) {
+        val req = authedRequest("$baseUrl/functions/v1/credits", accessToken).get().build()
+        json.decodeFromJsonElement(CreditStatus.serializer(), executeJson(req))
+    }
+
+    suspend fun convertCoinsToPass(accessToken: String, planId: String): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject { put("plan_id", planId) }.toString()
+        val req = authedRequest("$baseUrl/functions/v1/credits", accessToken)
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        executeJson(req).jsonObject
+    }
+
+    suspend fun convertCoinsToQuota(accessToken: String, coins: Int): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", "convert_quota")
+            put("coins", coins)
+        }.toString()
+        val req = authedRequest("$baseUrl/functions/v1/credits", accessToken)
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        executeJson(req).jsonObject
+    }
+
+    suspend fun fetchModels(accessToken: String): List<ModelInfo> = withContext(Dispatchers.IO) {
+        val req = authedRequest("$baseUrl/functions/v1/models", accessToken).get().build()
+        val elem = executeJson(req)
+        val arr = when {
+            elem is JsonArray -> elem
+            elem is JsonObject && elem["models"] is JsonArray -> elem["models"]!!.jsonArray
+            else -> JsonArray(emptyList())
+        }
+        arr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() }
+    }
+
+    suspend fun fetchPayments(accessToken: String): PaymentsOverview = withContext(Dispatchers.IO) {
+        val req = authedRequest("$baseUrl/functions/v1/payments", accessToken).get().build()
+        json.decodeFromJsonElement(PaymentsOverview.serializer(), executeJson(req))
+    }
+
+    suspend fun createPaymentIntent(accessToken: String, planId: String): PaymentIntentInfo = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", "create_intent")
+            put("plan_id", planId)
+        }.toString()
+        val req = authedRequest("$baseUrl/functions/v1/payments", accessToken)
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        val obj = executeJson(req).jsonObject
+        val intentElem = obj["intent"] ?: obj
+        json.decodeFromJsonElement(PaymentIntentInfo.serializer(), intentElem)
+    }
+
+    suspend fun fetchProviders(accessToken: String): List<UserProviderInfo> = withContext(Dispatchers.IO) {
+        val req = authedRequest("$baseUrl/functions/v1/providers", accessToken).get().build()
+        val obj = executeJson(req).jsonObject
+        val arr = obj["providers"]?.jsonArray ?: return@withContext emptyList()
+        arr.mapNotNull { runCatching { json.decodeFromJsonElement(UserProviderInfo.serializer(), it) }.getOrNull() }
+    }
+
+    suspend fun createProvider(
+        accessToken: String,
+        name: String,
+        preset: String,
+        baseUrlStr: String,
+        providerApiKey: String,
+        models: List<String>,
+    ): UserProviderInfo = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("name", name)
+            put("preset", preset)
+            put("base_url", baseUrlStr)
+            put("api_key", providerApiKey)
+            putJsonArray("models") { models.forEach { add(it) } }
+        }.toString()
+        val req = authedRequest("$baseUrl/functions/v1/providers", accessToken)
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        val obj = executeJson(req).jsonObject
+        val prov = obj["provider"] ?: obj
+        json.decodeFromJsonElement(UserProviderInfo.serializer(), prov)
+    }
+
+    suspend fun deleteProvider(accessToken: String, providerId: String) = withContext(Dispatchers.IO) {
+        val req = authedRequest("$baseUrl/functions/v1/providers?id=${Uri.encode(providerId)}", accessToken)
+            .delete()
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun fetchAnnouncements(accessToken: String): List<Announcement> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedRequest(
+                "$baseUrl/rest/v1/app_announcements?is_active=eq.true&order=created_at.desc&limit=5",
+                accessToken,
+            ).get().build()
+            val arr = executeJson(req).jsonArray
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement(Announcement.serializer(), it) }.getOrNull() }
+        }.getOrDefault(emptyList())
+    }
+
+    // ==================== Streaming AI Chat (/functions/v1/chat) ====================
+
+    suspend fun streamChat(
+        accessToken: String,
+        model: String,
+        messages: List<JsonObject>,
+        onEvent: suspend (ChatStreamEvent) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("model", model)
+            putJsonArray("messages") { messages.forEach { add(it) } }
+        }.toString()
+
+        val req = authedRequest("$baseUrl/functions/v1/chat", accessToken)
+            .header("Accept", "text/event-stream")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+
+        val call = http.newCall(req)
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errText = resp.body.string()
+                val errObj = runCatching { json.parseToJsonElement(errText).jsonObject }.getOrNull()
+                val code = errObj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
+                val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull
+                    ?: errText.take(300).ifBlank { "Request failed (${resp.code})" }
+                throw ApiException(resp.code, code, msg)
+            }
+
+            val reader = BufferedReader(InputStreamReader(resp.body.byteStream(), Charsets.UTF_8))
+            var line: String?
+            while (currentCoroutineContext().isActive) {
+                line = reader.readLine() ?: break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val dataStr = trimmed.removePrefix("data:").trim()
+                if (dataStr.isEmpty() || dataStr == "[DONE]") continue
+                val event = parseSseEvent(dataStr) ?: continue
+                onEvent(event)
+                if (event is ChatStreamEvent.Done || event is ChatStreamEvent.Error) break
+            }
+        }
+    }
+
+    fun parseSseEvent(dataStr: String): ChatStreamEvent? {
+        val obj = runCatching { json.parseToJsonElement(dataStr).jsonObject }.getOrNull() ?: return null
+        return when (obj["type"]?.jsonPrimitive?.contentOrNull) {
+            "thinking_delta" -> ChatStreamEvent.ThinkingDelta(obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            "text_delta" -> ChatStreamEvent.TextDelta(obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            "tool_call" -> {
+                val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: "call_${System.nanoTime()}"
+                val toolName = obj["tool_name"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["name"]?.jsonPrimitive?.contentOrNull
+                    ?: return null
+                val argsElem = obj["arguments"]
+                val argsObj = when (argsElem) {
+                    is JsonObject -> argsElem
+                    is JsonPrimitive -> runCatching { json.parseToJsonElement(argsElem.content).jsonObject }.getOrDefault(JsonObject(emptyMap()))
+                    else -> JsonObject(emptyMap())
+                }
+                ChatStreamEvent.ToolCall(callId, toolName, argsObj)
+            }
+            "done" -> ChatStreamEvent.Done(obj["finish_reason"]?.jsonPrimitive?.contentOrNull)
+            "error" -> ChatStreamEvent.Error(
+                code = obj["code"]?.jsonPrimitive?.contentOrNull ?: "error",
+                message = obj["message"]?.jsonPrimitive?.contentOrNull ?: "Unknown stream error",
+            )
+            else -> null
+        }
+    }
+
+    // ==================== In-App Admin Panel (/functions/v1/mobile-admin) ====================
+
+    private fun adminRequest(accessToken: String, passphrase: String, payload: JsonObject): Request {
+        val builder = authedRequest("$baseUrl/functions/v1/mobile-admin", accessToken)
+        if (passphrase.isNotBlank()) {
+            builder.header("X-Openmi-Admin-Passphrase", passphrase.trim())
+        }
+        return builder.post(payload.toString().toRequestBody(jsonMedia)).build()
+    }
+
+    suspend fun adminCheckAccess(accessToken: String, passphrase: String): Boolean = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject { put("action", "whoami") }
+        val res = runCatching { executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject }.getOrNull()
+        res?.get("is_admin")?.jsonPrimitive?.booleanOrNull == true
+    }
+
+    suspend fun adminDashboard(accessToken: String, passphrase: String): AdminDashboardStats = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject { put("action", "dashboard") }
+        json.decodeFromJsonElement(AdminDashboardStats.serializer(), executeJson(adminRequest(accessToken, passphrase, payload)))
+    }
+
+    suspend fun adminSearchUsers(accessToken: String, passphrase: String, query: String): List<AdminUserRow> = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "list_users")
+            put("query", query.trim())
+        }
+        val obj = executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject
+        val arr = obj["users"]?.jsonArray ?: return@withContext emptyList()
+        arr.mapNotNull { runCatching { json.decodeFromJsonElement(AdminUserRow.serializer(), it) }.getOrNull() }
+    }
+
+    suspend fun adminSetBan(accessToken: String, passphrase: String, targetUserId: String, banned: Boolean) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "ban_user")
+            put("user_id", targetUserId)
+            put("banned", banned)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminGrantQuota(accessToken: String, passphrase: String, targetUserId: String, unitsDelta: Long, note: String) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "grant_quota")
+            put("user_id", targetUserId)
+            put("units_delta", unitsDelta)
+            put("note", note)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminGrantPass(
+        accessToken: String,
+        passphrase: String,
+        targetUserId: String,
+        tier: String, // paid | ultra | revoke
+        days: Int,
+        bundleUnits: Long,
+        note: String,
+    ) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "set_pass")
+            put("user_id", targetUserId)
+            put("tier", tier)
+            put("days", days)
+            put("bundle_units", bundleUnits)
+            put("note", note)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminDecidePayment(accessToken: String, passphrase: String, paymentId: String, approve: Boolean, note: String) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", if (approve) "approve_payment" else "reject_payment")
+            put("payment_id", paymentId)
+            put("note", note)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminGetSettings(accessToken: String, passphrase: String): AdminAppSettings = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject { put("action", "get_settings") }
+        json.decodeFromJsonElement(AdminAppSettings.serializer(), executeJson(adminRequest(accessToken, passphrase, payload)))
+    }
+
+    suspend fun adminSaveSettings(
+        accessToken: String,
+        passphrase: String,
+        settings: AdminAppSettings,
+        newGlobalApiKey: String? = null,
+    ): AdminAppSettings = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "save_settings")
+            put("ai_enabled", settings.aiEnabled)
+            put("llm_base_url", settings.llmBaseUrl)
+            if (!newGlobalApiKey.isNullOrBlank()) put("llm_api_key", newGlobalApiKey.trim())
+            put("llm_default_model", settings.llmDefaultModel)
+            put("system_prompt", settings.systemPrompt)
+            put("free_starter_quota", settings.freeStarterQuota)
+            put("pass_15_quota", settings.pass15Quota)
+            put("pass_30_quota", settings.pass30Quota)
+            put("ultra_30_quota", settings.ultra30Quota)
+            put("pass_15_coin_cost", settings.pass15CoinCost)
+            put("pass_30_coin_cost", settings.pass30CoinCost)
+            put("ultra_30_coin_cost", settings.ultra30CoinCost)
+            put("coin_quota_units", settings.coinQuotaUnits)
+            put("free_max_steps", settings.freeMaxSteps)
+            put("paid_max_steps", settings.paidMaxSteps)
+            put("payment_link", settings.paymentLink)
+            put("topup_paused", settings.topupPaused)
+            putJsonArray("models") {
+                settings.models.forEach { m ->
+                    addJsonObject {
+                        put("id", m.id)
+                        put("label", m.label.ifBlank { m.id })
+                        put("display_name", m.displayName)
+                        put("description", m.description)
+                        put("base_url", m.baseUrl)
+                        if (m.apiKey.isNotBlank()) put("api_key", m.apiKey)
+                        put("context_window", m.contextWindow)
+                        put("token_multiplier", m.tokenMultiplier)
+                        put("credit_cost", m.creditCost)
+                        put("paid_only", m.paidOnly)
+                    }
+                }
+            }
+        }
+        json.decodeFromJsonElement(AdminAppSettings.serializer(), executeJson(adminRequest(accessToken, passphrase, payload)))
+    }
+
+    suspend fun adminListAnnouncements(accessToken: String, passphrase: String): List<Announcement> = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject { put("action", "list_announcements") }
+        val obj = executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject
+        val arr = obj["announcements"]?.jsonArray ?: return@withContext emptyList()
+        arr.mapNotNull { runCatching { json.decodeFromJsonElement(Announcement.serializer(), it) }.getOrNull() }
+    }
+
+    suspend fun adminSaveAnnouncement(
+        accessToken: String,
+        passphrase: String,
+        id: String?,
+        title: String,
+        body: String,
+        severity: String,
+        isActive: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "save_announcement")
+            if (!id.isNullOrBlank()) put("id", id)
+            put("title", title)
+            put("body", body)
+            put("severity", severity)
+            put("is_active", isActive)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminDeleteAnnouncement(accessToken: String, passphrase: String, id: String) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "delete_announcement")
+            put("id", id)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    // ==================== Internal Helpers ====================
+
+    private fun authedRequest(url: String, accessToken: String): Request.Builder =
+        Request.Builder()
+            .url(url)
+            .header("apikey", apiKey)
+            .header("Authorization", "Bearer $accessToken")
+
+    private fun executeJson(req: Request): JsonElement {
+        http.newCall(req).execute().use { resp ->
+            val raw = resp.body.string()
+            if (!resp.isSuccessful) {
+                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                val code = obj?.get("error")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("error_code")?.jsonPrimitive?.contentOrNull
+                    ?: "http_${resp.code}"
+                val msg = obj?.get("message")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("msg")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("error_description")?.jsonPrimitive?.contentOrNull
+                    ?: raw.take(300).ifBlank { "HTTP ${resp.code}" }
+                throw ApiException(resp.code, code, msg)
+            }
+            if (raw.isBlank()) return JsonObject(emptyMap())
+            return json.parseToJsonElement(raw)
+        }
+    }
+
+    private fun parseAuthSession(obj: JsonObject): AuthSession {
+        val access = obj["access_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val refresh = obj["refresh_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val expiresAt = obj["expires_at"]?.jsonPrimitive?.longOrNull
+            ?: ((System.currentTimeMillis() / 1000L) + (obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L))
+        val user = obj["user"]?.jsonObject
+        val appMeta = user?.get("app_metadata")?.jsonObject
+        val userMeta = user?.get("user_metadata")?.jsonObject
+        val role = appMeta?.get("role")?.jsonPrimitive?.contentOrNull ?: "user"
+        val displayName = userMeta?.get("full_name")?.jsonPrimitive?.contentOrNull
+            ?: userMeta?.get("name")?.jsonPrimitive?.contentOrNull
+            ?: userMeta?.get("user_name")?.jsonPrimitive?.contentOrNull
+            ?: ""
+        return AuthSession(
+            accessToken = access,
+            refreshToken = refresh,
+            expiresAtEpochSec = expiresAt,
+            userId = user?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty(),
+            email = user?.get("email")?.jsonPrimitive?.contentOrNull.orEmpty(),
+            displayName = displayName,
+            role = role,
+            isAdmin = role.equals("admin", ignoreCase = true) || appMeta?.get("is_admin")?.jsonPrimitive?.booleanOrNull == true,
+        )
+    }
+
+    private fun parseQueryPairs(raw: String): Map<String, String> =
+        raw.split('&')
+            .mapNotNull { part ->
+                val idx = part.indexOf('=')
+                if (idx <= 0) null
+                else Uri.decode(part.substring(0, idx)) to Uri.decode(part.substring(idx + 1))
+            }
+            .toMap()
+}

@@ -1,0 +1,72 @@
+name: Build Custom Termux Bootstrap (com.minetallest.openmi)
+
+on:
+  workflow_dispatch:
+    inputs:
+      architectures:
+        description: "Comma-separated Termux architectures (aarch64,arm)"
+        required: false
+        default: "aarch64"
+      extra_packages:
+        description: "Extra packages bundled into the Openmi Termux bootstrap"
+        required: false
+        default: "git,curl,wget,openssh,python,nodejs-lts,jq,ripgrep,nano,tar,zip,unzip,proot"
+
+permissions:
+  contents: write
+
+jobs:
+  build-bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Checkout termux-packages (bootstrap builder branch)
+        uses: actions/checkout@v4
+        with:
+          repository: termux/termux-packages
+          path: termux-packages
+          fetch-depth: 1
+
+      - name: Configure custom package name (com.minetallest.openmi)
+        working-directory: termux-packages
+        run: |
+          sed -i 's/TERMUX_APP_PACKAGE="com.termux"/TERMUX_APP_PACKAGE="com.minetallest.openmi"/g' scripts/properties.sh
+          sed -i 's/com\.termux/com.minetallest.openmi/g' packages/termux-tools/build.sh || true
+          grep -n "TERMUX_APP_PACKAGE" scripts/properties.sh
+
+      - name: Build Openmi Termux bootstrap archives
+        working-directory: termux-packages
+        run: |
+          ARCHS="${{ github.event.inputs.architectures || 'aarch64' }}"
+          EXTRA="${{ github.event.inputs.extra_packages || 'git,curl,wget,openssh,python,nodejs-lts,jq,ripgrep,nano,tar,zip,unzip,proot' }}"
+          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh \
+            --architectures "$ARCHS" \
+            --add "$EXTRA" \
+            -f
+
+      - name: Generate SHA256 checksums
+        working-directory: termux-packages
+        run: |
+          mkdir -p ../bootstrap-out
+          cp -v bootstrap-*.zip ../bootstrap-out/
+          cd ../bootstrap-out
+          sha256sum bootstrap-*.zip > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish to bootstrap-latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: bootstrap-latest
+          name: "Openmi Custom Termux Bootstrap (com.minetallest.openmi)"
+          body: |
+            Custom Termux Linux bootstrap compiled specifically for `com.minetallest.openmi`.
+            Openmi-Android automatically downloads the matching architecture archive on first launch (or CI bundles it into APKs).
+          files: |
+            bootstrap-out/bootstrap-*.zip
+            bootstrap-out/SHA256SUMS.txt
+          make_latest: false

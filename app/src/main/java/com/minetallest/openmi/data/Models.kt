@@ -1,0 +1,326 @@
+package com.minetallest.openmi.data
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+@Serializable
+data class CustomPalette(
+    val id: String,
+    val name: String,
+    val primary: Int,
+    val secondary: Int? = null,
+    val tertiary: Int? = null,
+    val style: String = "balanced",
+)
+
+@Serializable
+data class AppSettings(
+    val theme: String = "dark", // system | light | dusk | dark | oled
+    val isOled: Boolean = false,
+    val palette: String = "orion",
+    val materialYouEnabled: Boolean = false,
+    val customPalettes: List<CustomPalette> = emptyList(),
+    val appFont: String = "systemDefault",
+    val fontScale: Float = 1.0f,
+    val disableAnimations: Boolean = false,
+    val compactMode: Boolean = false,
+    val navDock: String = "pill", // pill | labels | bar
+    val terminalFontSizeSp: Int = 13,
+    val terminalKeepAwake: Boolean = true,
+    val selectedModel: String = "openmi-default",
+    val activeWorkspacePath: String = "",
+    val dismissedAnnouncementIds: Set<String> = emptySet(),
+    val customSupabaseUrl: String = "",
+    val customSupabaseKey: String = "",
+)
+
+@Serializable
+data class AuthSession(
+    @SerialName("access_token") val accessToken: String = "",
+    @SerialName("refresh_token") val refreshToken: String = "",
+    @SerialName("expires_at") val expiresAtEpochSec: Long = 0L,
+    val userId: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val role: String = "user",
+    val isAdmin: Boolean = false,
+) {
+    val isSignedIn: Boolean get() = accessToken.isNotBlank() && userId.isNotBlank()
+}
+
+@Serializable
+data class CreditStatus(
+    val plan: String = "free",
+    @SerialName("is_ultra") val isUltra: Boolean = false,
+    @SerialName("is_paid") val isPaid: Boolean = false,
+    @SerialName("has_paid") val hasPaid: Boolean = false,
+    @SerialName("ultra_until") val ultraUntil: String? = null,
+    @SerialName("paid_until") val paidUntil: String? = null,
+    val balance: Long = 0,
+    @SerialName("wallet_credit") val walletCredit: Long = 0,
+    @SerialName("daily_tokens_used") val dailyTokensUsed: Long = 0,
+    @SerialName("daily_token_limit") val dailyTokenLimit: Long = 0,
+    @SerialName("free_starter_quota") val freeStarterQuota: Long = 1_000_000,
+    @SerialName("starter_quota_granted") val starterQuotaGranted: Boolean = false,
+    @SerialName("pass_quota_remaining") val passQuotaRemaining: Long = 0,
+    @SerialName("pass_quota_total") val passQuotaTotal: Long = 0,
+    @SerialName("quota_wallet") val quotaWallet: Long = 0,
+    @SerialName("debt_units") val debtUnits: Long = 0,
+    @SerialName("payg_mode") val paygMode: Boolean = true,
+    @SerialName("coin_quota_units") val coinQuotaUnits: Long = 250_000,
+    @SerialName("pass_15_quota") val pass15Quota: Long = 2_500_000,
+    @SerialName("pass_30_quota") val pass30Quota: Long = 5_000_000,
+    @SerialName("ultra_30_quota") val ultra30Quota: Long = 15_000_000,
+    @SerialName("total_tokens_used") val totalTokensUsed: Long = 0,
+    @SerialName("pass_15_coin_cost") val pass15CoinCost: Int = 15,
+    @SerialName("pass_30_coin_cost") val pass30CoinCost: Int = 29,
+    @SerialName("ultra_30_coin_cost") val ultra30CoinCost: Int = 89,
+    @SerialName("ai_enabled") val aiEnabled: Boolean = true,
+    @SerialName("payment_link") val paymentLink: String = "https://sociabuzz.com/minetallestmc/tribe",
+    @SerialName("pay_url") val payUrl: String = "https://www.openmi.space/pay",
+    @SerialName("topup_paused") val topupPaused: Boolean = false,
+) {
+    /** Total immediately spendable units (active expiring pass bundle + non-expiring starter/wallet). */
+    val totalAvailableUnits: Long
+        get() = (passQuotaRemaining.coerceAtLeast(0L) + quotaWallet.coerceAtLeast(0L) - debtUnits.coerceAtLeast(0L))
+            .coerceAtLeast(0L)
+}
+
+@Serializable
+data class ModelInfo(
+    val id: String,
+    val label: String,
+    @SerialName("context_window") val contextWindow: Int = 128_000,
+    @SerialName("token_multiplier") val tokenMultiplier: Double = 1.0,
+    @SerialName("credit_cost") val creditCost: Int = 3,
+    @SerialName("paid_only") val paidOnly: Boolean = false,
+    @SerialName("display_name") val displayName: String? = null,
+    val description: String? = null,
+    @SerialName("is_byok") val isByok: Boolean = false,
+    @SerialName("provider_name") val providerName: String? = null,
+) {
+    val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: label.ifBlank { id }
+}
+
+@Serializable
+data class PlanInfo(
+    val id: String,
+    val name: String,
+    @SerialName("price_myr") val priceMyr: Double = 0.0,
+    val days: Int = 30,
+    @SerialName("bundle_units") val bundleUnits: Long = 5_000_000,
+    @SerialName("coin_cost") val coinCost: Int = 29,
+)
+
+@Serializable
+data class PaymentIntentInfo(
+    val id: String = "",
+    val code: String = "",
+    @SerialName("plan_id") val planId: String = "",
+    @SerialName("expires_at") val expiresAt: String? = null,
+)
+
+@Serializable
+data class PaymentRequestInfo(
+    val id: String = "",
+    @SerialName("plan_id") val planId: String = "",
+    @SerialName("amount_myr") val amountMyr: Double = 0.0,
+    val reference: String = "",
+    val status: String = "pending",
+    @SerialName("credit_granted") val creditGranted: Long = 0,
+    val source: String? = null,
+    @SerialName("intent_code") val intentCode: String? = null,
+    @SerialName("decision_note") val decisionNote: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class PaymentsOverview(
+    val plans: List<PlanInfo> = emptyList(),
+    @SerialName("payment_link") val paymentLink: String = "https://sociabuzz.com/minetallestmc/tribe",
+    @SerialName("topup_paused") val topupPaused: Boolean = false,
+    @SerialName("free_starter_quota") val freeStarterQuota: Long = 1_000_000,
+    @SerialName("coin_quota_units") val coinQuotaUnits: Long = 250_000,
+    val requests: List<PaymentRequestInfo> = emptyList(),
+)
+
+@Serializable
+data class UserProviderInfo(
+    val id: String = "",
+    val name: String = "",
+    val preset: String = "custom",
+    @SerialName("base_url") val baseUrl: String = "",
+    @SerialName("api_key_hint") val apiKeyHint: String = "",
+    val models: List<String> = emptyList(),
+)
+
+@Serializable
+data class Announcement(
+    val id: String,
+    val title: String,
+    val body: String,
+    val severity: String = "info", // info | warning | critical
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+// ==================== Chat & Tool Execution Models ====================
+
+@Serializable
+data class ToolExecutionItem(
+    val callId: String,
+    val toolName: String,
+    val summary: String,
+    val inputPreview: String = "",
+    val output: String = "",
+    val exitCode: Int? = null,
+    val isRunning: Boolean = true,
+    val durationMs: Long = 0L,
+)
+
+@Serializable
+data class ChatMessage(
+    val id: String,
+    val role: String, // user | assistant | system
+    val content: String = "",
+    val thinking: String = "",
+    val tools: List<ToolExecutionItem> = emptyList(),
+    val isStreaming: Boolean = false,
+    val error: String? = null,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class ChatConversation(
+    val id: String,
+    val title: String = "New Chat",
+    val modelId: String = "openmi-default",
+    val workspacePath: String = "",
+    val messages: List<ChatMessage> = emptyList(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class TodoItem(
+    val id: String,
+    val content: String,
+    val status: String = "pending", // pending | in_progress | completed
+)
+
+sealed interface ChatStreamEvent {
+    data class ThinkingDelta(val text: String) : ChatStreamEvent
+    data class TextDelta(val text: String) : ChatStreamEvent
+    data class ToolCall(val callId: String, val toolName: String, val arguments: JsonObject) : ChatStreamEvent
+    data class Done(val finishReason: String?) : ChatStreamEvent
+    data class Error(val code: String, val message: String) : ChatStreamEvent
+}
+
+// ==================== Admin Panel Models ====================
+
+@Serializable
+data class AdminDashboardStats(
+    @SerialName("total_users") val totalUsers: Int = 0,
+    @SerialName("active_paid_users") val activePaidUsers: Int = 0,
+    @SerialName("active_ultra_users") val activeUltraUsers: Int = 0,
+    @SerialName("total_tokens_used") val totalTokensUsed: Long = 0,
+    @SerialName("total_revenue_myr") val totalRevenueMyr: Double = 0.0,
+    @SerialName("pending_payments") val pendingPayments: Int = 0,
+    @SerialName("ai_enabled") val aiEnabled: Boolean = true,
+    @SerialName("recent_payments") val recentPayments: List<AdminPaymentRow> = emptyList(),
+)
+
+@Serializable
+data class AdminPaymentRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("user_email") val userEmail: String = "",
+    @SerialName("plan_id") val planId: String = "",
+    @SerialName("amount_myr") val amountMyr: Double = 0.0,
+    val reference: String = "",
+    val status: String = "pending",
+    val source: String = "",
+    @SerialName("intent_code") val intentCode: String = "",
+    @SerialName("decision_note") val decisionNote: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class AdminUserRow(
+    val id: String,
+    val email: String = "",
+    val plan: String = "free",
+    @SerialName("is_banned") val isBanned: Boolean = false,
+    @SerialName("quota_wallet") val quotaWallet: Long = 0,
+    @SerialName("pass_quota_remaining") val passQuotaRemaining: Long = 0,
+    @SerialName("pass_quota_total") val passQuotaTotal: Long = 0,
+    @SerialName("wallet_credit") val walletCredit: Long = 0,
+    @SerialName("total_tokens_used") val totalTokensUsed: Long = 0,
+    @SerialName("paid_until") val paidUntil: String? = null,
+    @SerialName("ultra_until") val ultraUntil: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class AdminModelEntry(
+    val id: String,
+    val label: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    val description: String = "",
+    @SerialName("base_url") val baseUrl: String = "",
+    @SerialName("api_key") val apiKey: String = "",
+    @SerialName("api_key_hint") val apiKeyHint: String = "",
+    @SerialName("context_window") val contextWindow: Int = 128_000,
+    @SerialName("token_multiplier") val tokenMultiplier: Double = 1.0,
+    @SerialName("credit_cost") val creditCost: Int = 3,
+    @SerialName("paid_only") val paidOnly: Boolean = false,
+)
+
+@Serializable
+data class AdminAppSettings(
+    @SerialName("ai_enabled") val aiEnabled: Boolean = true,
+    @SerialName("llm_base_url") val llmBaseUrl: String = "https://openrouter.ai/api/v1",
+    @SerialName("llm_api_key_hint") val llmApiKeyHint: String = "",
+    @SerialName("llm_default_model") val llmDefaultModel: String = "openai/gpt-4o-mini",
+    @SerialName("system_prompt") val systemPrompt: String = "",
+    @SerialName("free_starter_quota") val freeStarterQuota: Long = 1_000_000,
+    @SerialName("pass_15_quota") val pass15Quota: Long = 2_500_000,
+    @SerialName("pass_30_quota") val pass30Quota: Long = 5_000_000,
+    @SerialName("ultra_30_quota") val ultra30Quota: Long = 15_000_000,
+    @SerialName("pass_15_coin_cost") val pass15CoinCost: Int = 15,
+    @SerialName("pass_30_coin_cost") val pass30CoinCost: Int = 29,
+    @SerialName("ultra_30_coin_cost") val ultra30CoinCost: Int = 89,
+    @SerialName("coin_quota_units") val coinQuotaUnits: Long = 250_000,
+    @SerialName("free_max_steps") val freeMaxSteps: Int = 40,
+    @SerialName("paid_max_steps") val paidMaxSteps: Int = 70,
+    @SerialName("payment_link") val paymentLink: String = "https://sociabuzz.com/minetallestmc/tribe",
+    @SerialName("topup_paused") val topupPaused: Boolean = false,
+    val models: List<AdminModelEntry> = emptyList(),
+)
+
+/** Helper to format large token counts cleanly (e.g. 1,000,000 -> "1.0M", 250,000 -> "250K"). */
+fun formatTokens(units: Long): String {
+    val abs = kotlin.math.abs(units)
+    val sign = if (units < 0) "-" else ""
+    return when {
+        abs >= 1_000_000L -> {
+            val m = abs / 1_000_000.0
+            if (m >= 10.0) "$sign${"%.1f".format(m)}M" else "$sign${"%.2f".format(m)}M"
+        }
+        abs >= 1_000L -> "$sign${"%.1f".format(abs / 1_000.0)}K"
+        else -> "$sign$abs"
+    }
+}
+
+/** Provider presets for easy configuration in Admin Panel and user BYOK settings. */
+val AI_PROVIDER_PRESETS: List<Pair<String, String>> = listOf(
+    "OpenRouter" to "https://openrouter.ai/api/v1",
+    "OpenAI" to "https://api.openai.com/api/v1",
+    "Google Gemini (OpenAI compat)" to "https://generativelanguage.googleapis.com/v1beta/openai",
+    "Anthropic (OpenAI compat)" to "https://api.anthropic.com/v1",
+    "DeepSeek" to "https://api.deepseek.com/v1",
+    "Groq" to "https://api.groq.com/openai/v1",
+    "Together AI" to "https://api.together.xyz/v1",
+    "Custom OpenAI-Compatible" to "",
+)

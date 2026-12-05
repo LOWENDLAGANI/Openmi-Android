@@ -1,0 +1,103 @@
+package com.minetallest.openmi
+
+import com.minetallest.openmi.agent.OpenmiToolExecutor
+import com.minetallest.openmi.data.AppSettings
+import com.minetallest.openmi.data.ChatStreamEvent
+import com.minetallest.openmi.data.CreditStatus
+import com.minetallest.openmi.data.CustomPalette
+import com.minetallest.openmi.data.OpenmiApi
+import com.minetallest.openmi.data.formatTokens
+import com.minetallest.openmi.termux.OpenmiShellEngine
+import com.minetallest.openmi.ui.PALETTES
+import com.minetallest.openmi.ui.customScheme
+import com.minetallest.openmi.ui.palette
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OpenmiCoreTest {
+
+    @Test
+    fun `formatTokens formats millions, thousands, and small numbers cleanly`() {
+        assertEquals("1.00M", formatTokens(1_000_000L))
+        assertEquals("5.00M", formatTokens(5_000_000L))
+        assertEquals("15.0M", formatTokens(15_000_000L))
+        assertEquals("250.0K", formatTokens(250_000L))
+        assertEquals("42", formatTokens(42L))
+    }
+
+    @Test
+    fun `CreditStatus totalAvailableUnits combines pass bundle and non-expiring wallet minus debt`() {
+        val status = CreditStatus(
+            passQuotaRemaining = 5_000_000L,
+            quotaWallet = 1_000_000L,
+            debtUnits = 50_000L,
+        )
+        assertEquals(5_950_000L, status.totalAvailableUnits)
+    }
+
+    @Test
+    fun `OpenmiApi parses Openmi-cli SSE events accurately`() {
+        val api = OpenmiApi { AppSettings() }
+
+        val delta = api.parseSseEvent("""{"type":"text_delta","text":"Hello"}""")
+        assertTrue(delta is ChatStreamEvent.TextDelta)
+        assertEquals("Hello", (delta as ChatStreamEvent.TextDelta).text)
+
+        val think = api.parseSseEvent("""{"type":"thinking_delta","text":"Checking files"}""")
+        assertTrue(think is ChatStreamEvent.ThinkingDelta)
+        assertEquals("Checking files", (think as ChatStreamEvent.ThinkingDelta).text)
+
+        val tc = api.parseSseEvent(
+            """{"type":"tool_call","call_id":"call_1","tool_name":"run_command","arguments":{"command":"ls -la"}}""",
+        )
+        assertTrue(tc is ChatStreamEvent.ToolCall)
+        val toolCall = tc as ChatStreamEvent.ToolCall
+        assertEquals("call_1", toolCall.callId)
+        assertEquals("run_command", toolCall.toolName)
+        assertEquals("ls -la", toolCall.arguments["command"]?.jsonPrimitive?.content)
+
+        val done = api.parseSseEvent("""{"type":"done","finish_reason":"stop"}""")
+        assertTrue(done is ChatStreamEvent.Done)
+
+        val err = api.parseSseEvent("""{"type":"error","code":"rate_limited","message":"Slow down"}""")
+        assertTrue(err is ChatStreamEvent.Error)
+        assertEquals("rate_limited", (err as ChatStreamEvent.Error).code)
+    }
+
+    @Test
+    fun `OpenmiShellEngine caps oversized output preserving head and tail`() {
+        val big = "A".repeat(10_000) + "B".repeat(10_000)
+        val capped = OpenmiShellEngine.capOutput(big, maxChars = 1_000)
+        assertTrue(capped.length < 1_100)
+        assertTrue(capped.startsWith("AAAA"))
+        assertTrue(capped.endsWith("BBBB"))
+        assertTrue(capped.contains("truncated"))
+    }
+
+    @Test
+    fun `OpenmiToolExecutor globToRegex matches nested and wildcard paths`() {
+        val ktRegex = OpenmiToolExecutor.globToRegex("**/*.kt")
+        assertTrue(ktRegex.matches("app/src/Main.kt"))
+        assertFalse(ktRegex.matches("app/src/Main.java"))
+
+        val singleRegex = OpenmiToolExecutor.globToRegex("*.ts")
+        assertTrue(singleRegex.matches("index.ts"))
+        assertFalse(singleRegex.matches("dir/index.ts"))
+    }
+
+    @Test
+    fun `Orion palettes and OKLCH custom palette builder generate all 4 theme modes`() {
+        assertEquals(14, PALETTES.size)
+        val custom = CustomPalette(id = "test_c", name = "Neon", primary = 0xFF0EA5E9.toInt(), style = "vivid")
+        val built = customScheme(custom)
+        assertNotNull(built.scheme("light"))
+        assertNotNull(built.scheme("dusk"))
+        assertNotNull(built.scheme("dark"))
+        assertNotNull(built.scheme("oled"))
+        assertEquals("test_c", palette("test_c", listOf(custom)).id)
+    }
+}
