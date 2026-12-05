@@ -8,9 +8,9 @@ on:
         required: false
         default: "aarch64"
       extra_packages:
-        description: "Extra packages bundled into the Openmi Termux bootstrap"
+        description: "Extra packages bundled into the Openmi Termux bootstrap (leave blank for base)"
         required: false
-        default: "git,curl,wget,openssh,python,nodejs-lts,jq,ripgrep,nano,tar,zip,unzip,proot"
+        default: "git,curl,nano,jq,zip,unzip"
 
 permissions:
   contents: write
@@ -18,14 +18,14 @@ permissions:
 jobs:
   build-bootstrap:
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 340
     steps:
       - name: Free disk space on runner
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
           df -h
 
-      - name: Checkout termux-packages (bootstrap builder branch)
+      - name: Checkout termux-packages
         uses: actions/checkout@v4
         with:
           repository: termux/termux-packages
@@ -35,19 +35,21 @@ jobs:
       - name: Configure custom package name (com.minetallest.openmi)
         working-directory: termux-packages
         run: |
+          sed -i 's/TERMUX_APP__PACKAGE_NAME="com.termux"/TERMUX_APP__PACKAGE_NAME="com.minetallest.openmi"/g' scripts/properties.sh
           sed -i 's/TERMUX_APP_PACKAGE="com.termux"/TERMUX_APP_PACKAGE="com.minetallest.openmi"/g' scripts/properties.sh
-          sed -i 's/com\.termux/com.minetallest.openmi/g' packages/termux-tools/build.sh || true
-          grep -n "TERMUX_APP_PACKAGE" scripts/properties.sh
+          grep -n "TERMUX_APP__PACKAGE_NAME=" scripts/properties.sh
 
       - name: Build Openmi Termux bootstrap archives
         working-directory: termux-packages
         run: |
           ARCHS="${{ github.event.inputs.architectures || 'aarch64' }}"
-          EXTRA="${{ github.event.inputs.extra_packages || 'git,curl,wget,openssh,python,nodejs-lts,jq,ripgrep,nano,tar,zip,unzip,proot' }}"
-          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh \
-            --architectures "$ARCHS" \
-            --add "$EXTRA" \
-            -f
+          EXTRA="${{ github.event.inputs.extra_packages }}"
+          ARGS=(--architectures "$ARCHS")
+          if [ -n "$EXTRA" ]; then
+            ARGS+=(--add "$EXTRA")
+          fi
+          # Note: do NOT pass -f (upstream build-bootstraps.sh has an unset var bug under -f on fresh containers)
+          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh "${ARGS[@]}"
 
       - name: Generate SHA256 checksums
         working-directory: termux-packages
