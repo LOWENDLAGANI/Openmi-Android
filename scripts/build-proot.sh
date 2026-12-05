@@ -108,6 +108,7 @@ EOF
 
   (
     cd "${proot_src}/src"
+    sed -i '1i #include <string.h>' extension/ashmem_memfd/ashmem_memfd.c
     make -j"$(nproc)" \
       CC="$CC" \
       LD="$CC" \
@@ -116,7 +117,7 @@ EOF
       OBJDUMP="$OBJDUMP" \
       PROOT_UNBUNDLE_LOADER="/system/bin/true" \
       CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -DARG_MAX=131072 -DVERSION=\\\"${PROOT_VERSION}\\\" -I. -I${prefix}/include" \
-      CFLAGS="-Wall -O2 -fPIE -Wno-unused-parameter -Wno-unused-function" \
+      CFLAGS="-Wall -O2 -fPIE -Wno-unused-parameter -Wno-unused-function -Wno-implicit-function-declaration" \
       LDFLAGS="-L${prefix}/lib -ltalloc -pie -Wl,-z,noexecstack" \
       proot loader/loader
   )
