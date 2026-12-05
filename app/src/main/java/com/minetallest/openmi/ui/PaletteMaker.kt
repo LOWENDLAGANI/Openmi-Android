@@ -1,4 +1,4 @@
-// Adapted from Orion-Store (GPL-3.0) OKLCH Palette Maker for Openmi
+// Openmi OKLCH Palette Maker
 package com.minetallest.openmi.ui
 
 import androidx.compose.foundation.background

@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
 import com.minetallest.openmi.data.formatTokens
+import kotlinx.coroutines.launch
 
 private data class NavDest(
     val tab: MainTab,
@@ -148,6 +151,8 @@ private fun MainShell(
     val s = LocalSettings.current
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(vm.currentTab) { vm.navShown = true }
 
@@ -163,121 +168,131 @@ private fun MainShell(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxSize()) {
-            if (wide) {
-                NavigationRail(
-                    containerColor = if (s.isOled) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxHeight(),
-                ) {
-                    Spacer(Modifier.height(16.dp))
-                    MAIN_DESTS.forEach { d ->
-                        val selected = vm.currentTab == d.tab
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = !wide && vm.currentTab == MainTab.CHAT && vm.overlay == OverlayScreen.NONE,
+        drawerContent = {
+            OpenmiNavDrawer(
+                vm = vm,
+                onClose = { scope.launch { drawerState.close() } },
+            )
+        },
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxSize()) {
+                if (wide) {
+                    NavigationRail(
+                        containerColor = if (s.isOled) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxHeight(),
+                    ) {
+                        Spacer(Modifier.height(16.dp))
+                        MAIN_DESTS.forEach { d ->
+                            val selected = vm.currentTab == d.tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { vm.haptic(H.SELECTION); vm.currentTab = d.tab },
+                                icon = { NavIcon(d, selected) },
+                                label = { Text(d.label, maxLines = 1) },
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
                         NavigationRailItem(
-                            selected = selected,
-                            onClick = { vm.haptic(H.SELECTION); vm.currentTab = d.tab },
-                            icon = { NavIcon(d, selected) },
-                            label = { Text(d.label, maxLines = 1) },
+                            selected = false,
+                            onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
+                            icon = { Icon(Sym.AccountBalanceWallet, "Plans") },
+                            label = { Text("Tokens") },
                         )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.SETTINGS },
+                            icon = { Icon(Sym.Settings, "Settings") },
+                            label = { Text("Settings") },
+                        )
+                        Spacer(Modifier.height(12.dp))
                     }
-                    Spacer(Modifier.weight(1f))
-                    NavigationRailItem(
-                        selected = false,
-                        onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
-                        icon = { Icon(Sym.AccountBalanceWallet, "Plans") },
-                        label = { Text("Tokens") },
-                    )
-                    NavigationRailItem(
-                        selected = false,
-                        onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.SETTINGS },
-                        icon = { Icon(Sym.Settings, "Settings") },
-                        label = { Text("Settings") },
-                    )
-                    Spacer(Modifier.height(12.dp))
                 }
-            }
 
-            Box(Modifier.weight(1f).fillMaxHeight().nestedScroll(hideOnScroll)) {
-                val isInputHeavyTab = vm.currentTab == MainTab.CHAT || vm.currentTab == MainTab.TERMINAL
-                val bottomDockReserve = if (!wide && !isInputHeavyTab) 96.dp else 0.dp
-                val saved = rememberSaveableStateHolder()
-                val fx = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-                val fast = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                Box(Modifier.weight(1f).fillMaxHeight().nestedScroll(hideOnScroll)) {
+                    val isTerminalTab = vm.currentTab == MainTab.TERMINAL
+                    val showFloatingDock = !wide && vm.currentTab != MainTab.CHAT && !isTerminalTab
+                    val bottomDockReserve = if (showFloatingDock) 96.dp else 0.dp
+                    val saved = rememberSaveableStateHolder()
+                    val fx = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+                    val fast = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
-                Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        AnimatedContent(
-                            targetState = vm.currentTab,
-                            modifier = Modifier.fillMaxSize(),
-                            transitionSpec = { (fadeIn(fx) + scaleIn(fx, 0.98f)) togetherWith fadeOut(fast) },
-                            label = "tab_content",
-                        ) { tab ->
-                            saved.SaveableStateProvider(tab.name) {
-                                when (tab) {
-                                    MainTab.CHAT -> ChatScreen(vm = vm)
-                                    MainTab.TERMINAL -> TerminalScreen(vm = vm)
-                                    MainTab.WORKSPACE -> WorkspaceScreen(vm = vm, bottomPadding = bottomDockReserve)
-                                    MainTab.ABOUT -> AboutScreen(
-                                        vm = vm,
-                                        bottomPadding = bottomDockReserve,
-                                        onLaunchCustomTab = onLaunchCustomTab,
-                                    )
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            AnimatedContent(
+                                targetState = vm.currentTab,
+                                modifier = Modifier.fillMaxSize(),
+                                transitionSpec = { (fadeIn(fx) + scaleIn(fx, 0.98f)) togetherWith fadeOut(fast) },
+                                label = "tab_content",
+                            ) { tab ->
+                                saved.SaveableStateProvider(tab.name) {
+                                    when (tab) {
+                                        MainTab.CHAT -> ChatScreen(
+                                            vm = vm,
+                                            onOpenMenu = { scope.launch { drawerState.open() } },
+                                        )
+                                        MainTab.TERMINAL -> TerminalScreen(vm = vm)
+                                        MainTab.WORKSPACE -> WorkspaceScreen(vm = vm, bottomPadding = bottomDockReserve)
+                                        MainTab.ABOUT -> AboutScreen(
+                                            vm = vm,
+                                            bottomPadding = bottomDockReserve,
+                                            onLaunchCustomTab = onLaunchCustomTab,
+                                        )
+                                    }
                                 }
+                            }
+                        }
+
+                        // On Terminal, keep the dock below keys and tuck away when the keyboard opens.
+                        // Chat uses a clean full-height layout without a bottom nav dock.
+                        AnimatedVisibility(
+                            visible = !wide && isTerminalTab && !imeVisible,
+                            enter = expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(fast),
+                            exit = shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(fast),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0A0B0F)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                OpenmiFloatingDock(
+                                    current = vm.currentTab,
+                                    shown = true,
+                                    dockStyle = s.navDock,
+                                    isOled = s.isOled,
+                                    onSelect = {
+                                        vm.haptic(H.SELECTION)
+                                        vm.currentTab = it
+                                    },
+                                    inline = true,
+                                )
                             }
                         }
                     }
 
-                    // On Chat & Terminal, render the exact same Orion Expressive Dock below the composer/keys,
-                    // and smoothly tuck it away whenever the soft keyboard opens so typing has full space.
-                    AnimatedVisibility(
-                        visible = !wide && isInputHeavyTab && !imeVisible,
-                        enter = expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(fast),
-                        exit = shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(fast),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (vm.currentTab == MainTab.TERMINAL) Color(0xFF0A0B0F)
-                                    else if (s.isOled) Color.Black
-                                    else MaterialTheme.colorScheme.surface,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            OrionFloatingDock(
-                                current = vm.currentTab,
-                                shown = true,
-                                dockStyle = s.navDock,
-                                isOled = s.isOled,
-                                onSelect = {
-                                    vm.haptic(H.SELECTION)
-                                    vm.currentTab = it
-                                },
-                                inline = true,
-                            )
-                        }
+                    // Floating Expressive Dock hovering over Workspace & About with hide-on-scroll
+                    if (showFloatingDock) {
+                        OpenmiFloatingDock(
+                            current = vm.currentTab,
+                            shown = vm.navShown,
+                            dockStyle = s.navDock,
+                            isOled = s.isOled,
+                            onSelect = {
+                                vm.haptic(H.SELECTION)
+                                vm.currentTab = it
+                            },
+                            inline = false,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
                     }
                 }
-
-                // Floating Expressive Orion Dock hovering over Workspace & About with hide-on-scroll
-                if (!wide && !isInputHeavyTab) {
-                    OrionFloatingDock(
-                        current = vm.currentTab,
-                        shown = vm.navShown,
-                        dockStyle = s.navDock,
-                        isOled = s.isOled,
-                        onSelect = {
-                            vm.haptic(H.SELECTION)
-                            vm.currentTab = it
-                        },
-                        inline = false,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
             }
-        }
 
-        // Directional Orion-Store Overlay Screens (Settings slides from right, Plans & Admin rise from bottom)
+        // Directional Overlay Screens (Settings slides from right, Plans & Admin rise from bottom)
         val spOffset = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
         val fx = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
@@ -314,10 +329,158 @@ private fun MainShell(
                 AdminScreen(vm = vm, onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE })
             }
         }
+        }
     }
 }
 
-/** Spring-popping nav icon (0.7 -> 1.0 fastSpatialSpec on select), straight from Orion-Store. */
+@Composable
+private fun OpenmiNavDrawer(
+    vm: MainViewModel,
+    onClose: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val s = LocalSettings.current
+    val convs by vm.conversations.collectAsState()
+
+    ModalDrawerSheet(
+        modifier = Modifier.widthIn(max = 300.dp),
+        drawerContainerColor = if (s.isOled) Color.Black else cs.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Openmi",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    onClick = {
+                        vm.haptic(H.LIGHT)
+                        onClose()
+                        vm.overlay = OverlayScreen.PLANS
+                    },
+                    shape = Pill,
+                    color = cs.primaryContainer,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Sym.Bolt, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(14.dp))
+                        Text(
+                            formatTokens(vm.credits.totalAvailableUnits),
+                            style = MaterialTheme.typography.labelMediumEmphasized,
+                            color = cs.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            CtaButton(
+                text = "New Chat",
+                icon = Sym.Add,
+                tonal = true,
+                onClick = {
+                    vm.createNewConversation()
+                    vm.currentTab = MainTab.CHAT
+                    onClose()
+                },
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            val quickLinks = listOf(
+                Triple(Sym.Terminal, "Terminal") { vm.currentTab = MainTab.TERMINAL },
+                Triple(Sym.Folder, "Files") { vm.currentTab = MainTab.WORKSPACE },
+                Triple(Sym.Settings, "Settings") { vm.overlay = OverlayScreen.SETTINGS },
+                Triple(Sym.Info, "About") { vm.currentTab = MainTab.ABOUT },
+            )
+            quickLinks.forEach { (icon, label, action) ->
+                NavigationDrawerItem(
+                    label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                    selected = false,
+                    onClick = {
+                        vm.haptic(H.SELECTION)
+                        onClose()
+                        action()
+                    },
+                    icon = { Icon(icon, null, Modifier.size(20.dp)) },
+                    modifier = Modifier.height(44.dp),
+                )
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 10.dp), color = cs.outlineVariant.copy(alpha = 0.4f))
+
+            Text(
+                "Chats",
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(convs, key = { it.id }) { conv ->
+                    val selected = conv.id == vm.activeConversationId
+                    Surface(
+                        onClick = {
+                            vm.haptic(H.SELECTION)
+                            vm.selectConversation(conv.id)
+                            vm.currentTab = MainTab.CHAT
+                            onClose()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) cs.secondaryContainer else Color.Transparent,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                conv.title.ifBlank { "New Chat" },
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (selected) cs.onSecondaryContainer else cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { vm.haptic(H.LIGHT); vm.deleteConversation(conv.id) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    Sym.DeleteOutline,
+                                    "Delete",
+                                    tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Spring-popping nav icon (0.7 -> 1.0 fastSpatialSpec on select). */
 @Composable
 private fun NavIcon(dest: NavDest, on: Boolean) {
     val calm = LocalSettings.current.disableAnimations
@@ -337,7 +500,7 @@ private fun NavIcon(dest: NavDest, on: Boolean) {
 }
 
 /**
- * Full Orion-Store Floating Expressive Dock supporting all 5 styles:
+ * Openmi Floating Expressive Dock supporting all 5 styles:
  * - "pill": Floating pill with expanding label & animated tonal indicator
  * - "labels": Rounded 28dp floating dock with pill icon indicator + emphasized label
  * - "shapes": Each tab morphs from Circle into its signature MaterialShapes polygon (Cookie9, Clover4, Sunny, Flower)
@@ -345,7 +508,7 @@ private fun NavIcon(dest: NavDest, on: Boolean) {
  * - "bar": Classic full-width Material 3 NavigationBar
  */
 @Composable
-private fun OrionFloatingDock(
+private fun OpenmiFloatingDock(
     current: MainTab,
     shown: Boolean,
     dockStyle: String,
@@ -512,10 +675,10 @@ private fun OrionFloatingDock(
 private fun HistorySheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet(onDismiss) {
     val convs by vm.conversations.collectAsState()
     val close = LocalSheetClose.current
-    SheetTitle("Conversations", Sym.History, "${convs.size} saved on device")
+    SheetTitle("Chats", Sym.History)
     Spacer(Modifier.height(12.dp))
     CtaButton(
-        text = "New Conversation",
+        text = "New Chat",
         icon = Sym.Add,
         tonal = true,
         onClick = {
@@ -525,7 +688,7 @@ private fun HistorySheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet
     )
     Spacer(Modifier.height(12.dp))
     if (convs.isEmpty()) {
-        EmptyState(Sym.Chat, "No conversations yet")
+        EmptyState(Sym.Chat, "No chats yet")
     } else {
         convs.forEachIndexed { idx, conv ->
             val selected = conv.id == vm.activeConversationId
@@ -545,7 +708,7 @@ private fun HistorySheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "${conv.messages.size} messages · ${conv.modelId}",
+                            "${conv.messages.size} msgs",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -563,7 +726,7 @@ private fun HistorySheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet
 private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet(onDismiss) {
     val s = LocalSettings.current
     val close = LocalSheetClose.current
-    SheetTitle("Select AI Model", Sym.Psychology, "Served securely via Openmi backend")
+    SheetTitle("Models", Sym.AutoAwesome)
     Spacer(Modifier.height(12.dp))
     vm.models.forEachIndexed { idx, m ->
         val selected = s.selectedModel == m.id
@@ -596,7 +759,7 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
                         }
                     }
                     Text(
-                        "${m.id} · ${m.tokenMultiplier}x · ${formatTokens(m.contextWindow.toLong())} ctx",
+                        "${m.tokenMultiplier}x · ${formatTokens(m.contextWindow.toLong())}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -609,7 +772,7 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
     }
     Spacer(Modifier.height(12.dp))
     CtaButton(
-        text = "Manage Custom / BYOK Providers",
+        text = "BYOK Providers",
         icon = Sym.Key,
         tonal = true,
         onClick = {
@@ -628,7 +791,7 @@ private fun ByokProvidersSheet(vm: MainViewModel, onDismiss: () -> Unit) = Openm
     var apiKey by remember { mutableStateOf("") }
     var modelsCsv by remember { mutableStateOf("openai/gpt-4o-mini") }
 
-    SheetTitle("Custom & BYOK Providers", Sym.Key, "Add OpenRouter, Gemini, OpenAI, Anthropic, or custom endpoints")
+    SheetTitle("Providers", Sym.Key)
     Spacer(Modifier.height(12.dp))
 
     if (vm.userProviders.isNotEmpty()) {
@@ -648,8 +811,6 @@ private fun ByokProvidersSheet(vm: MainViewModel, onDismiss: () -> Unit) = Openm
         Spacer(Modifier.height(14.dp))
     }
 
-    Text("Preset", style = MaterialTheme.typography.labelLargeEmphasized, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Spacer(Modifier.height(6.dp))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AI_PROVIDER_PRESETS.forEach { (label, url) ->
             val key = label.lowercase().substringBefore(' ')
@@ -664,16 +825,16 @@ private fun ByokProvidersSheet(vm: MainViewModel, onDismiss: () -> Unit) = Openm
         }
     }
     Spacer(Modifier.height(10.dp))
-    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Provider Name") }, singleLine = true, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth())
     Spacer(Modifier.height(8.dp))
-    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL (OpenAI-compatible /v1)") }, singleLine = true, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth())
     Spacer(Modifier.height(8.dp))
-    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key (encrypted server-side)") }, singleLine = true, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key") }, singleLine = true, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth())
     Spacer(Modifier.height(8.dp))
-    OutlinedTextField(value = modelsCsv, onValueChange = { modelsCsv = it }, label = { Text("Models (comma-separated)") }, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = modelsCsv, onValueChange = { modelsCsv = it }, label = { Text("Models") }, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth())
     Spacer(Modifier.height(14.dp))
     CtaButton(
-        text = "Save Provider",
+        text = "Save",
         icon = Sym.Save,
         enabled = name.isNotBlank() && baseUrl.isNotBlank() && apiKey.isNotBlank(),
         onClick = {

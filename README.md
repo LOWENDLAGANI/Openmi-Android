@@ -1,6 +1,6 @@
 # Openmi Android (`com.minetallest.openmi`)
 
-Native Android AI coding assistant with **Orion-Store's Material 3 Expressive UI**, **embedded Termux Linux** (always-auto-run AI command execution), and live **Supabase** integration connected directly to the **Openmi Cloud** backend.
+Native Android AI coding assistant with **Material 3 Expressive UI**, **embedded Termux Linux** (always-auto-run AI command execution), and live **Supabase** integration connected directly to the **Openmi Cloud** backend.
 
 Licensed under **GNU GPL-3.0**.
 
@@ -8,8 +8,8 @@ Licensed under **GNU GPL-3.0**.
 
 ## Features
 
-- **Material 3 Expressive UI (Orion-Store feel)**:
-  - 14 tuned Orion palettes + OKLCH **Palette Maker** + Material You dynamic color
+- **Material 3 Expressive UI**:
+  - 14 tuned Openmi palettes + OKLCH **Palette Maker** + Material You dynamic color
   - **Light, Dusk, Dark, and pure OLED** modes
   - Expressive spring motion (`MotionScheme.expressive()`), press-squash cards, segmented groups (`20dp` outer / `4dp` inner / `2dp` gap), floating pill dock, wavy progress indicators, and Material Symbols
 - **Autonomous AI Coding Assistant (Always Auto-Run)**:
@@ -78,5 +78,4 @@ supabase secrets set OPENMI_ADMIN_EMAILS="you@example.com"
 ## Credits & License
 
 - **GPL-3.0** — See [LICENSE](LICENSE).
-- UI design language, 14 color palettes, OKLCH Palette Maker, and Material Symbols adapted from [RookieEnough/Orion-Store](https://github.com/RookieEnough/Orion-Store) (GPL-3.0).
 - Embedded terminal emulator (`:terminal-emulator`) and terminal view (`:terminal-view`) from [termux/termux-app](https://github.com/termux/termux-app) (GPL-3.0).

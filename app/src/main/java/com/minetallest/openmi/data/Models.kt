@@ -19,7 +19,7 @@ data class CustomPalette(
 data class AppSettings(
     val theme: String = "dark", // system | light | dusk | dark | oled
     val isOled: Boolean = false,
-    val palette: String = "orion",
+    val palette: String = "openmi",
     val materialYouEnabled: Boolean = false,
     val customPalettes: List<CustomPalette> = emptyList(),
     val appFont: String = "spaceGrotesk",

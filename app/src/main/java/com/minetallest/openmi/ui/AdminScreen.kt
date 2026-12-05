@@ -86,7 +86,7 @@ fun AdminScreen(
             }
         }
 
-        // Expressive Orion Choice Pills
+        // Expressive Choice Pills
         Row(
             Modifier
                 .fillMaxWidth()

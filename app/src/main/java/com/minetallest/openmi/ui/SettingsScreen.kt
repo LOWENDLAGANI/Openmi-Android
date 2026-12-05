@@ -47,7 +47,7 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Pixel / Orion Expressive Top Bar
+        // Expressive Top Bar
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -61,7 +61,7 @@ fun SettingsScreen(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("Settings", style = MaterialTheme.typography.headlineSmallEmphasized)
-                Text("Pixel Material 3 Expressive · Orion Engine", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text("Openmi Material 3 Expressive", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
             }
         }
 
@@ -73,21 +73,21 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // ==================== Visual Theme Picker (Orion Mini-Phone Previews + Circular Reveal) ====================
+            // ==================== Visual Theme Picker ====================
             Column(Modifier.reveal(0)) {
                 SectionTitle("Theme", subtitle = "Tap any look to sweep it across the screen")
                 ThemePicker(vm, s)
             }
 
-            // ==================== Visual Palette Picker (Orion Split-Color Swatches + Cookie9 Morph + Circular Reveal) ====================
+            // ==================== Visual Palette Picker ====================
             Column(Modifier.reveal(1)) {
-                SectionTitle("Palette", subtitle = "14 tuned Orion schemes + OKLCH Palette Maker")
+                SectionTitle("Palette", subtitle = "14 Openmi schemes + OKLCH Palette Maker")
                 PalettePicker(vm, s)
             }
 
-            // ==================== Visual Dock Style Picker (All 5 Orion Floating Docks) ====================
+            // ==================== Visual Dock Style Picker ====================
             Column(Modifier.reveal(2)) {
-                SectionTitle("Navigation Dock", subtitle = "Pick your floating Pixel / M3E dock style")
+                SectionTitle("Navigation Dock", subtitle = "Pick your floating dock style")
                 DockStylePicker(vm, s)
             }
 
@@ -270,7 +270,7 @@ fun SettingsScreen(
     }
 }
 
-/** Orion-Store ThemePicker: 5 real-scheme mini phone previews that sweep a circular reveal across the screen. */
+/** Openmi ThemePicker: 5 real-scheme mini phone previews that sweep a circular reveal across the screen. */
 @Composable
 private fun ThemePicker(vm: MainViewModel, s: AppSettings) {
     val cs = MaterialTheme.colorScheme
@@ -356,7 +356,7 @@ private fun ThemePicker(vm: MainViewModel, s: AppSettings) {
     }
 }
 
-/** Orion-Store PalettePicker: split-color swatches that morph into Cookie9Sided when active + circular reveal. */
+/** Openmi PalettePicker: split-color swatches that morph into Cookie9Sided when active + circular reveal. */
 @Composable
 private fun PalettePicker(vm: MainViewModel, s: AppSettings) {
     val cs = MaterialTheme.colorScheme
@@ -437,7 +437,7 @@ private fun PalettePicker(vm: MainViewModel, s: AppSettings) {
     }
 }
 
-/** Visual live mini-preview picker for all 5 Orion Expressive dock styles. */
+/** Visual live mini-preview picker for all 5 Openmi Expressive dock styles. */
 @Composable
 private fun DockStylePicker(vm: MainViewModel, s: AppSettings) {
     val cs = MaterialTheme.colorScheme

@@ -10,7 +10,7 @@ class Palette(val id: String, val label: String, val light: ColorScheme, val dar
     fun scheme(theme: String) = when (theme) { "light" -> light; "dusk" -> dusk; "oled" -> oled; else -> dark }
 }
 
-private val OrionLight = lightColorScheme(
+private val OpenmiLight = lightColorScheme(
     primary = Color(0xFF4C4ECD), onPrimary = Color(0xFFFBF7FF), primaryContainer = Color(0xFF7478F8), onPrimaryContainer = Color(0xFF000000),
      inversePrimary = Color(0xFF8083FF), secondary = Color(0xFF5C5D78), onSecondary = Color(0xFFFBF7FF), secondaryContainer = Color(0xFFE1E0FF),
      onSecondaryContainer = Color(0xFF4F4F6A), tertiary = Color(0xFF456900), onTertiary = Color(0xFFEFFFD1), tertiaryContainer = Color(0xFFCCFE82),
@@ -24,7 +24,7 @@ private val OrionLight = lightColorScheme(
      secondaryFixed = Color(0xFFE1E0FF), secondaryFixedDim = Color(0xFFD3D1F2), onSecondaryFixed = Color(0xFF3D3D57), onSecondaryFixedVariant = Color(0xFF595974),
      tertiaryFixed = Color(0xFFCCFE82), tertiaryFixedDim = Color(0xFFBFEF76), onTertiaryFixed = Color(0xFF324E00), onTertiaryFixedVariant = Color(0xFF486D00),
 )
-private val OrionDark = darkColorScheme(
+private val OpenmiDark = darkColorScheme(
     primary = Color(0xFFC0C1FF), onPrimary = Color(0xFF2A29AD), primaryContainer = Color(0xFF3F40C0), onPrimaryContainer = Color(0xFFE2E0FF),
      inversePrimary = Color(0xFF4C4ECD), secondary = Color(0xFFC5C4E3), onSecondary = Color(0xFF3D3E58), secondaryContainer = Color(0xFF393953),
      onSecondaryContainer = Color(0xFFBDBCDC), tertiary = Color(0xFFF1FFD4), onTertiary = Color(0xFF456900), tertiaryContainer = Color(0xFFCAFB80),
@@ -38,10 +38,10 @@ private val OrionDark = darkColorScheme(
      secondaryFixed = Color(0xFFE1E0FF), secondaryFixedDim = Color(0xFFD3D1F2), onSecondaryFixed = Color(0xFF3D3D57), onSecondaryFixedVariant = Color(0xFF595974),
      tertiaryFixed = Color(0xFFCCFE82), tertiaryFixedDim = Color(0xFFBFEF76), onTertiaryFixed = Color(0xFF324E00), onTertiaryFixedVariant = Color(0xFF486D00),
 )
-private val Orion = Palette("orion", "Orion", OrionLight, OrionDark,
-    OrionDark.copy(background = Color(0xFF1E1E2E), surface = Color(0xFF1E1E2E), surfaceDim = Color(0xFF1E1E2E), surfaceBright = Color(0xFF4A4A5B), surfaceContainerLowest = Color(0xFF161625), surfaceContainerLow = Color(0xFF242434),
+private val Openmi = Palette("openmi", "Openmi", OpenmiLight, OpenmiDark,
+    OpenmiDark.copy(background = Color(0xFF1E1E2E), surface = Color(0xFF1E1E2E), surfaceDim = Color(0xFF1E1E2E), surfaceBright = Color(0xFF4A4A5B), surfaceContainerLowest = Color(0xFF161625), surfaceContainerLow = Color(0xFF242434),
         surfaceContainer = Color(0xFF2A2B3B), surfaceContainerHigh = Color(0xFF333344), surfaceContainerHighest = Color(0xFF3C3C4D), surfaceVariant = Color(0xFF3C3C4D), onSurfaceVariant = Color(0xFFBAB9D5), outlineVariant = Color(0xFF4E4E66)),
-    OrionDark.copy(background = Color.Black, surface = Color.Black, surfaceDim = Color.Black, surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF0E0E12),
+    OpenmiDark.copy(background = Color.Black, surface = Color.Black, surfaceDim = Color.Black, surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF0E0E12),
         surfaceContainer = Color(0xFF151519), surfaceContainerHigh = Color(0xFF1B1B20), surfaceContainerHighest = Color(0xFF242328), surfaceVariant = Color(0xFF242328), surfaceBright = Color(0xFF303035)),
 )
 
@@ -500,4 +500,4 @@ private val Cocoa = Palette("cocoa", "Cocoa", CocoaLight, CocoaDark,
         surfaceContainer = Color(0xFF1B1411), surfaceContainerHigh = Color(0xFF211A17), surfaceContainerHighest = Color(0xFF2A221F), surfaceVariant = Color(0xFF2A221F), surfaceBright = Color(0xFF372F2B)),
 )
 
-val PALETTES = listOf(Orion, Ocean, Forest, Sunset, Rose, Mono, Grape, Mint, Ember, Amber, Cyber, Midnight, Lime, Cocoa)
+val PALETTES = listOf(Openmi, Ocean, Forest, Sunset, Rose, Mono, Grape, Mint, Ember, Amber, Cyber, Midnight, Lime, Cocoa)

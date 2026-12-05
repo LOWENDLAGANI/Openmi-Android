@@ -90,7 +90,7 @@ class OpenmiCoreTest {
     }
 
     @Test
-    fun `Orion palettes and OKLCH custom palette builder generate all 4 theme modes`() {
+    fun `Openmi palettes and OKLCH custom palette builder generate all 4 theme modes`() {
         assertEquals(14, PALETTES.size)
         val custom = CustomPalette(id = "test_c", name = "Neon", primary = 0xFF0EA5E9.toInt(), style = "vivid")
         val built = customScheme(custom)

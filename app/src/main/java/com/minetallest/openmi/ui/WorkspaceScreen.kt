@@ -37,7 +37,7 @@ fun WorkspaceScreen(
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        // Orion Expressive Top Header
+        // Expressive Top Header
         Row(
             Modifier
                 .fillMaxWidth()

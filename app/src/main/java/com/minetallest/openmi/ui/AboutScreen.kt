@@ -64,7 +64,7 @@ fun AboutScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Orion-Store 3D Flippable Hero Coin with spinning SoftBurst halo + orbiting tonal badges
+        // 3D Flippable Hero Coin with spinning SoftBurst halo + orbiting tonal badges
         Column(
             Modifier.fillMaxWidth().reveal(0),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -108,7 +108,7 @@ fun AboutScreen(
             )
         }
 
-        // Animated Token & Plan Hero Card (Orion Fuel-the-Code style)
+        // Animated Token & Plan Hero Card
         val c = vm.credits
         val (bg, fg) = tonal(cs.primary)
         var shown by remember { mutableStateOf(false) }
@@ -186,17 +186,16 @@ fun AboutScreen(
             }
         }
 
-        // Orion-Style Morphing Shape Tiles for Open Source & Links
+        // Morphing Shape Tiles for Open Source & Links
         Column(Modifier.fillMaxWidth().reveal(2)) {
             SectionTitle("Open Source & Links", subtitle = "Press any tile to feel its shape morph")
             val links = listOf(
                 Triple(Sym.BrandGitHub, "Openmi", Color(0xFF6366F1)) to "https://github.com/LOWENDLAGANI/Openmi-Android",
-                Triple(Sym.Palette, "Orion", Color(0xFFA855F7)) to "https://github.com/RookieEnough/Orion-Store",
                 Triple(Sym.Terminal, "Termux", Safe) to "https://github.com/termux/termux-app",
                 Triple(Sym.Public, "Cloud", Color(0xFF06B6D4)) to "https://www.openmi.space",
             )
             val tileShapes = remember {
-                listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Clover4Leaf, MaterialShapes.Sunny, MaterialShapes.Pentagon)
+                listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Sunny, MaterialShapes.Pentagon)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 links.forEachIndexed { i, (spec, url) ->
@@ -232,7 +231,7 @@ fun AboutScreen(
                 i = idx++, n = totalRows,
                 icon = Sym.Settings, iconColor = cs.primary,
                 title = "Appearance & Terminal Settings",
-                subtitle = "14 Orion palettes, Palette Maker, 5 docks, fonts & Termux",
+                subtitle = "14 palettes, Palette Maker, 5 docks, fonts & Termux",
                 onClick = { vm.overlay = OverlayScreen.SETTINGS },
             )
             SettingRow(
@@ -307,7 +306,7 @@ fun AboutScreen(
     }
 }
 
-/** Orion-Store DevCoin-inspired 3D flippable Cookie12Sided coin with spinning SoftBurst halo and orbiting badges. */
+/** 3D flippable Cookie12Sided coin with spinning SoftBurst halo and orbiting badges. */
 @Composable
 private fun OpenmiHeroCoin(
     flipped: Boolean,

@@ -1,4 +1,4 @@
-// Adapted from Orion-Store (GPL-3.0) Material 3 Expressive theme system for Openmi
+// Openmi Material 3 Expressive theme system
 package com.minetallest.openmi.ui
 
 import android.app.Activity

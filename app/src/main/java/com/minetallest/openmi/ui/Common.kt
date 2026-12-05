@@ -1,4 +1,4 @@
-// Adapted from Orion-Store (GPL-3.0) Material 3 Expressive design system components for Openmi
+// Openmi Material 3 Expressive design system components
 package com.minetallest.openmi.ui
 
 import android.app.Activity
@@ -88,7 +88,7 @@ fun Modifier.readableWidth() = adaptiveContentWidth()
 
 val Pill = CircleShape
 
-/** Orion-style press-squash tactile click modifier with expressive spatial spring + haptic tick. */
+/** Expressive press-squash tactile click modifier with expressive spatial spring + haptic tick. */
 @Composable
 fun Modifier.springClick(
     shape: Shape = RoundedCornerShape(20.dp),
@@ -122,7 +122,7 @@ fun Modifier.springClick(
         )
 }
 
-/** Orion-style rise-and-fade staggered entrance (plays once per item, survives lazy recycling). */
+/** Expressive rise-and-fade staggered entrance (plays once per item, survives lazy recycling). */
 @Composable
 fun Modifier.reveal(index: Int = 0): Modifier {
     if (index > 8 || LocalSettings.current.disableAnimations) return this
@@ -558,7 +558,7 @@ fun SettingRow(
     }
 }
 
-/** Orion-style expressive snackbar card with MorphBlob icon badge. */
+/** Expressive snackbar card with MorphBlob icon badge. */
 @Composable
 fun OpenmiSnackbar(data: SnackbarData) {
     val cs = MaterialTheme.colorScheme
@@ -596,7 +596,7 @@ fun OpenmiSnackbar(data: SnackbarData) {
     }
 }
 
-// region ThemeReveal circular sweep (straight from Orion-Store)
+// region ThemeReveal circular sweep
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
