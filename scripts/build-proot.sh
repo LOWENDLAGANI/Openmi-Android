@@ -97,7 +97,7 @@ EOF
       --cross-compile \
       --cross-answers=cross-answers.txt
     make -j"$(nproc)"
-    "$AR" rcu "${prefix}/lib/libtalloc.a" bin/default/talloc*.o
+    "$AR" rcu "${prefix}/lib/libtalloc.a" bin/default/talloc*.o bin/default/lib/replace/replace*.o
     cp talloc.h "${prefix}/include/talloc.h"
   )
 
@@ -109,14 +109,14 @@ EOF
   (
     cd "${proot_src}/src"
     sed -i '1i #include <string.h>' extension/ashmem_memfd/ashmem_memfd.c
+    PROOT_UNBUNDLE_LOADER="/system/bin/true" \
     make -j"$(nproc)" \
       CC="$CC" \
       LD="$CC" \
       STRIP="$STRIP" \
       OBJCOPY="$OBJCOPY" \
       OBJDUMP="$OBJDUMP" \
-      PROOT_UNBUNDLE_LOADER="/system/bin/true" \
-      CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -DARG_MAX=131072 -DVERSION=\\\"${PROOT_VERSION}\\\" -I. -I${prefix}/include" \
+      CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -DARG_MAX=131072 -DVERSION=\\\"${PROOT_VERSION}\\\" -DPROOT_UNBUNDLE_LOADER=\\\"/system/bin/true\\\" -I. -I${prefix}/include" \
       CFLAGS="-Wall -O2 -fPIE -Wno-unused-parameter -Wno-unused-function -Wno-implicit-function-declaration" \
       LDFLAGS="-L${prefix}/lib -ltalloc -pie -Wl,-z,noexecstack" \
       proot loader/loader
