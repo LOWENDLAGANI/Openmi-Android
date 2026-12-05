@@ -37,7 +37,10 @@ jobs:
         run: |
           sed -i 's/TERMUX_APP__PACKAGE_NAME="com.termux"/TERMUX_APP__PACKAGE_NAME="com.minetallest.openmi"/g' scripts/properties.sh
           sed -i 's/TERMUX_APP_PACKAGE="com.termux"/TERMUX_APP_PACKAGE="com.minetallest.openmi"/g' scripts/properties.sh
+          # nano-editor.org frequently times out from GitHub runners; use official GNU mirror instead
+          sed -i 's|https://nano-editor.org/dist/latest/|https://ftp.gnu.org/gnu/nano/|g' packages/nano/build.sh
           grep -n "TERMUX_APP__PACKAGE_NAME=" scripts/properties.sh
+          grep -n "TERMUX_PKG_SRCURL=" packages/nano/build.sh
 
       - name: Build Openmi Termux bootstrap archives
         working-directory: termux-packages
