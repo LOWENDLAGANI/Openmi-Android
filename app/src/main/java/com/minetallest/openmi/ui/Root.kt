@@ -85,15 +85,25 @@ fun OpenmiRoot(
 
                             val fx = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
                             val fast = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                            val needsLinuxSetup = session.isSignedIn &&
+                                ((!s.linuxSetupCompleted && !vm.paths.isBootstrapInstalled) || vm.showLinuxSetup)
+                            val rootStage = when {
+                                !session.isSignedIn -> 0
+                                needsLinuxSetup -> 1
+                                else -> 2
+                            }
                             AnimatedContent(
-                                targetState = session.isSignedIn,
+                                targetState = rootStage,
                                 transitionSpec = { (fadeIn(fx) + scaleIn(fx, 0.96f)) togetherWith fadeOut(fast) },
                                 label = "auth_gate",
-                            ) { signedIn ->
-                                if (!signedIn) {
-                                    AuthScreen(vm = vm, onLaunchCustomTab = onLaunchCustomTab)
-                                } else {
-                                    MainShell(vm = vm, onLaunchCustomTab = onLaunchCustomTab)
+                            ) { stage ->
+                                when (stage) {
+                                    0 -> AuthScreen(vm = vm, onLaunchCustomTab = onLaunchCustomTab)
+                                    1 -> LinuxSetupScreen(
+                                        vm = vm,
+                                        canDismiss = s.linuxSetupCompleted || vm.paths.isBootstrapInstalled,
+                                    )
+                                    else -> MainShell(vm = vm, onLaunchCustomTab = onLaunchCustomTab)
                                 }
                             }
 

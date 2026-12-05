@@ -52,12 +52,9 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
     ): ShellCommandResult = withContext(Dispatchers.IO) {
         paths.ensureBaseDirs()
         val workDir = (cwd?.takeIf { it.isDirectory } ?: paths.projectsDir).apply { mkdirs() }
-        val shell = paths.commandShellPath
         val started = System.currentTimeMillis()
-        val pb = ProcessBuilder(shell, "-c", command).apply {
-            directory(workDir)
+        val pb = buildShellProcessBuilder(command, workDir).apply {
             redirectErrorStream(true)
-            environment().putAll(paths.buildEnvironmentMap())
         }
 
         val proc = pb.start()
@@ -104,11 +101,8 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
     fun startBackgroundCommand(command: String, cwd: File? = null): String {
         paths.ensureBaseDirs()
         val workDir = (cwd?.takeIf { it.isDirectory } ?: paths.projectsDir).apply { mkdirs() }
-        val shell = paths.commandShellPath
-        val pb = ProcessBuilder(shell, "-c", command).apply {
-            directory(workDir)
+        val pb = buildShellProcessBuilder(command, workDir).apply {
             redirectErrorStream(true)
-            environment().putAll(paths.buildEnvironmentMap())
         }
         val proc = pb.start()
         val taskId = "bg_${UUID.randomUUID().toString().take(8)}"
@@ -153,6 +147,20 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
             appendLine("command: ${info.command}")
             appendLine("--- output ---")
             append(log.ifBlank { "(no output yet)" })
+        }
+    }
+
+    private fun buildShellProcessBuilder(command: String, workDir: File): ProcessBuilder {
+        return if (paths.isLinuxRootfsInstalled) {
+            ProcessBuilder(paths.buildProotProcessCommand(listOf("-c", command), workDir)).apply {
+                directory(workDir)
+                environment().putAll(paths.buildProotEnvMap())
+            }
+        } else {
+            ProcessBuilder(paths.commandShellPath, "-c", command).apply {
+                directory(workDir)
+                environment().putAll(paths.buildEnvironmentMap())
+            }
         }
     }
 

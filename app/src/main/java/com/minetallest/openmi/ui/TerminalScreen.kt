@@ -136,14 +136,13 @@ fun TerminalScreen(vm: MainViewModel) {
             }
         }
 
-        // First-Run Bootstrap Banner or Installer
+        // On-Device Linux Setup Banner
         when (val st = bootstrapState) {
-            is BootstrapState.NotInstalled, is BootstrapState.Downloading, is BootstrapState.Extracting, is BootstrapState.Error -> {
+            is BootstrapState.NotInstalled, is BootstrapState.Downloading, is BootstrapState.Extracting, is BootstrapState.Configuring, is BootstrapState.Error -> {
                 BootstrapInstallerCard(
                     state = st,
                     arch = vm.paths.termuxArch,
-                    hasBundled = vm.bootstrap.hasBundledBootstrap(),
-                    onInstall = { vm.haptic(H.MEDIUM); vm.installBootstrap() },
+                    onInstall = { vm.haptic(H.MEDIUM); vm.openLinuxSetup() },
                     onUseFallback = { vm.haptic(H.LIGHT); vm.useFallbackShell() },
                 )
             }
@@ -257,7 +256,6 @@ private fun ExtraKeyButton(label: String, active: Boolean = false, onClick: () -
 private fun BootstrapInstallerCard(
     state: BootstrapState,
     arch: String,
-    hasBundled: Boolean,
     onInstall: () -> Unit,
     onUseFallback: () -> Unit,
 ) {
@@ -276,13 +274,14 @@ private fun BootstrapInstallerCard(
                     Icon(Sym.Terminal, null, tint = cs.onPrimaryContainer)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("Embedded Termux ($arch)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                    Text("On-Device Linux ($arch)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                     Text(
                         when (state) {
                             is BootstrapState.Downloading -> state.message
                             is BootstrapState.Extracting -> state.message
+                            is BootstrapState.Configuring -> state.message
                             is BootstrapState.Error -> state.message
-                            else -> if (hasBundled) "Ready to unpack bundled Linux environment (com.minetallest.openmi)" else "Download Openmi's custom Termux Linux bootstrap for full bash, git, python & node"
+                            else -> "Download Alpine (~3.5 MB) or Ubuntu (~28 MB) to run bash, git, python, node & apk/apt on-device"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state is BootstrapState.Error) cs.error else cs.onSurfaceVariant,
@@ -303,12 +302,15 @@ private fun BootstrapInstallerCard(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                is BootstrapState.Configuring -> {
+                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 else -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onInstall, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f)) {
                             Icon(Sym.Download, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (hasBundled) "Unpack Termux" else "Install Bootstrap")
+                            Text("Set Up Linux")
                         }
                         FilledTonalButton(onClick = onUseFallback, shapes = ButtonDefaults.shapes()) {
                             Text("System sh")

@@ -35,19 +35,35 @@ class OpenmiToolExecutor(
         .build()
 
     fun buildRuntimeSystemContext(workspaceDir: File): String {
-        val shellType = if (paths.isBootstrapInstalled) "Termux bash (${paths.commandShellPath})" else "Android sh (/system/bin/sh)"
+        val isLinux = paths.isLinuxRootfsInstalled
+        val distroId = paths.installedDistroId
+        val distroLabel = when (distroId) {
+            "alpine" -> "Alpine Linux 3.21 (apk add <pkg>)"
+            "ubuntu" -> "Ubuntu 24.04 LTS (apt-get update && apt-get install -y <pkg>)"
+            "termux" -> "Embedded Termux Linux"
+            else -> if (isLinux) "On-Device Linux (PRoot)" else "Android sh (/system/bin/sh)"
+        }
+        val shellType = when {
+            isLinux -> "$distroLabel via PRoot (${paths.guestShellPath})"
+            paths.isLegacyTermuxInstalled -> "Termux bash (${paths.commandShellPath})"
+            else -> "Android sh (/system/bin/sh)"
+        }
         val memory = paths.memoryFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
         return buildString {
             appendLine("## Runtime Environment")
-            appendLine("- Host: Openmi Android (native app with embedded Termux Linux)")
+            appendLine("- Host: Openmi Android (native app with on-device Linux)")
             appendLine("- Package: com.minetallest.openmi")
-            appendLine("- Shell: $shellType")
-            appendLine("- Prefix: ${paths.prefixDir.absolutePath}")
-            appendLine("- Home: ${paths.homeDir.absolutePath}")
-            appendLine("- Workspace Root: ${workspaceDir.absolutePath}")
-            appendLine("- TMPDIR: ${paths.tmpDir.absolutePath}")
+            appendLine("- Linux Runtime: $shellType")
+            if (isLinux) {
+                appendLine("- Guest Workspace Path (inside run_command): ${paths.mapHostDirToGuest(workspaceDir)}")
+                appendLine("- Host Workspace Root (for file tools): ${workspaceDir.absolutePath}")
+                appendLine("- Package Manager: ${if (distroId == "ubuntu") "apt-get install -y <pkg> (run as fake root)" else "apk add <pkg> (run as fake root)"}")
+            } else {
+                appendLine("- Workspace Root: ${workspaceDir.absolutePath}")
+                appendLine("- TMPDIR: ${paths.tmpDir.absolutePath}")
+            }
             appendLine("- Permission Mode: always-auto-run (all shell commands execute immediately without prompts)")
-            appendLine("- Notes: No sudo; use \$TMPDIR instead of /tmp; prefer Termux packages and workspace paths.")
+            appendLine("- Notes: Use relative paths inside the workspace; install missing CLI tools via the Linux package manager when needed.")
             if (memory.isNotBlank()) {
                 appendLine()
                 appendLine("## Saved Project Memory")

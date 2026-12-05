@@ -5,17 +5,30 @@ import android.os.Build
 import java.io.File
 
 /**
- * Canonical filesystem paths and environment variables for Openmi's embedded Termux runtime
- * built for package `com.minetallest.openmi`.
+ * Canonical filesystem paths, PRoot command builders, and environment variables for
+ * Openmi's on-device Linux runtime (official Alpine/Ubuntu rootfs via bundled `libproot.so`,
+ * with fallback support for legacy Termux prefix or Android `/system/bin/sh`).
  */
 class OpenmiPaths(context: Context) {
     val filesDir: File = context.filesDir
+    val nativeLibDir: File = File(context.applicationInfo.nativeLibraryDir)
+
+    // Bundled PRoot binaries extracted by Android from jniLibs/<abi>/
+    val prootBin: File = File(nativeLibDir, "libproot.so")
+    val prootLoaderBin: File = File(nativeLibDir, "libproot-loader.so")
+
+    // On-device official Linux rootfs (Alpine / Ubuntu)
+    val rootfsDir: File = File(filesDir, "rootfs")
+    val stagingRootfsDir: File = File(filesDir, "rootfs-staging")
+    val distroMarkerFile: File = File(rootfsDir, ".openmi_distro")
+
+    // Legacy Termux prefix paths (kept for backwards compatibility)
     val prefixDir: File = File(filesDir, "usr")
     val stagingPrefixDir: File = File(filesDir, "usr-staging")
     val binDir: File = File(prefixDir, "bin")
     val libDir: File = File(prefixDir, "lib")
     val etcDir: File = File(prefixDir, "etc")
-    val tmpDir: File = File(prefixDir, "tmp")
+    val tmpDir: File = File(filesDir, "tmp")
     val homeDir: File = File(filesDir, "home")
     val projectsDir: File = File(homeDir, "projects")
     val memoryFile: File = File(homeDir, ".openmi_memory.md")
@@ -30,11 +43,42 @@ class OpenmiPaths(context: Context) {
         tmpDir.mkdirs()
     }
 
-    val isBootstrapInstalled: Boolean
+    val hasProot: Boolean
+        get() = prootBin.exists() && prootBin.canExecute()
+
+    val isLinuxRootfsInstalled: Boolean
+        get() = hasProot && (
+            File(rootfsDir, "bin/sh").exists() ||
+                File(rootfsDir, "usr/bin/sh").exists() ||
+                File(rootfsDir, "bin/busybox").exists()
+            )
+
+    val isLegacyTermuxInstalled: Boolean
         get() = (bashFile.exists() && bashFile.canExecute()) || (shFile.exists() && shFile.canExecute())
+
+    val isBootstrapInstalled: Boolean
+        get() = isLinuxRootfsInstalled || isLegacyTermuxInstalled
+
+    val installedDistroId: String
+        get() = when {
+            isLinuxRootfsInstalled -> runCatching { distroMarkerFile.readText().trim() }
+                .getOrDefault("")
+                .ifBlank { "linux" }
+            isLegacyTermuxInstalled -> "termux"
+            else -> ""
+        }
+
+    /** Shell path inside the Linux rootfs (prefers bash if installed, else /bin/sh). */
+    val guestShellPath: String
+        get() = when {
+            File(rootfsDir, "bin/bash").exists() -> "/bin/bash"
+            File(rootfsDir, "usr/bin/bash").exists() -> "/usr/bin/bash"
+            else -> "/bin/sh"
+        }
 
     val interactiveShellPath: String
         get() = when {
+            isLinuxRootfsInstalled -> prootBin.absolutePath
             loginFile.exists() && loginFile.canExecute() -> loginFile.absolutePath
             bashFile.exists() && bashFile.canExecute() -> bashFile.absolutePath
             shFile.exists() && shFile.canExecute() -> shFile.absolutePath
@@ -43,12 +87,13 @@ class OpenmiPaths(context: Context) {
 
     val commandShellPath: String
         get() = when {
+            isLinuxRootfsInstalled -> guestShellPath
             bashFile.exists() && bashFile.canExecute() -> bashFile.absolutePath
             shFile.exists() && shFile.canExecute() -> shFile.absolutePath
             else -> "/system/bin/sh"
         }
 
-    /** Maps Android primary ABI to Termux bootstrap arch name (`aarch64` or `arm`). */
+    /** Maps Android primary ABI to Termux/Alpine arch name (`aarch64`, `arm`, `x86_64`, `i686`). */
     val termuxArch: String
         get() {
             for (abi in Build.SUPPORTED_ABIS) {
@@ -62,7 +107,96 @@ class OpenmiPaths(context: Context) {
             return "aarch64"
         }
 
+    val alpineArch: String
+        get() = when (termuxArch) {
+            "aarch64" -> "aarch64"
+            "arm" -> "armv7"
+            "x86_64" -> "x86_64"
+            "i686" -> "x86"
+            else -> "aarch64"
+        }
+
+    val ubuntuArch: String
+        get() = when (termuxArch) {
+            "aarch64" -> "arm64"
+            "arm" -> "armhf"
+            "x86_64" -> "amd64"
+            else -> "arm64"
+        }
+
+    /** Maps a host path under [projectsDir] or [homeDir] to its guest path inside PRoot. */
+    fun mapHostDirToGuest(hostDir: File?): String {
+        if (hostDir == null) return "/workspace"
+        val hostPath = runCatching { hostDir.canonicalPath }.getOrDefault(hostDir.absolutePath)
+        val projPath = runCatching { projectsDir.canonicalPath }.getOrDefault(projectsDir.absolutePath)
+        val homePath = runCatching { homeDir.canonicalPath }.getOrDefault(homeDir.absolutePath)
+        return when {
+            hostPath == projPath -> "/workspace"
+            hostPath.startsWith("$projPath/") -> "/workspace/${hostPath.removePrefix("$projPath/")}"
+            hostPath == homePath -> "/home/openmi"
+            hostPath.startsWith("$homePath/") -> "/home/openmi/${hostPath.removePrefix("$homePath/")}"
+            else -> "/workspace"
+        }
+    }
+
+    /**
+     * Builds the PRoot argument list (excluding executable itself) to run a command or interactive
+     * login shell inside [rootfsDir].
+     */
+    fun buildProotArgs(shellArgs: List<String>, workspaceDir: File? = null): List<String> {
+        ensureBaseDirs()
+        val guestWorkDir = mapHostDirToGuest(workspaceDir)
+        val args = mutableListOf(
+            "--link2symlink",
+            "-0",
+            "-r", rootfsDir.absolutePath,
+            "-b", "/dev",
+            "-b", "/proc",
+            "-b", "/sys",
+            "-b", "${projectsDir.absolutePath}:/workspace",
+            "-b", "${homeDir.absolutePath}:/home/openmi",
+            "-b", "${tmpDir.absolutePath}:/tmp",
+            "-w", guestWorkDir,
+            "/usr/bin/env", "-i",
+            "HOME=/root",
+            "USER=root",
+            "TERM=xterm-256color",
+            "COLORTERM=truecolor",
+            "LANG=C.UTF-8",
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "TMPDIR=/tmp",
+            "OPENMI_ANDROID=1",
+            "OPENMI_WORKSPACE=/workspace",
+            guestShellPath,
+        )
+        args.addAll(shellArgs)
+        return args
+    }
+
+    /** Full argv (`[libproot.so, ...args]`) for [ProcessBuilder]. */
+    fun buildProotProcessCommand(shellArgs: List<String>, workspaceDir: File? = null): List<String> =
+        listOf(prootBin.absolutePath) + buildProotArgs(shellArgs, workspaceDir)
+
+    /** Host environment variables required by PRoot itself. */
+    fun buildProotEnvMap(): Map<String, String> {
+        ensureBaseDirs()
+        val env = LinkedHashMap<String, String>()
+        env["PROOT_TMP_DIR"] = tmpDir.absolutePath
+        if (prootLoaderBin.exists()) {
+            env["PROOT_LOADER"] = prootLoaderBin.absolutePath
+        }
+        // Avoids seccomp/ptrace crashes on restricted Android vendor kernels
+        env["PROOT_NO_SECCOMP"] = "1"
+        env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        env["HOME"] = homeDir.absolutePath
+        env["TMPDIR"] = tmpDir.absolutePath
+        env["LD_LIBRARY_PATH"] = nativeLibDir.absolutePath
+        return env
+    }
+
     fun buildEnvironmentMap(): Map<String, String> {
+        if (isLinuxRootfsInstalled) return buildProotEnvMap()
         ensureBaseDirs()
         val env = LinkedHashMap<String, String>()
         val existingPath = System.getenv("PATH") ?: "/system/bin:/system/xbin"

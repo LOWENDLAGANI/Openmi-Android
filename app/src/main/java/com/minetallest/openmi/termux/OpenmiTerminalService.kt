@@ -131,11 +131,18 @@ class OpenmiTerminalService : Service() {
 
     fun createSession(cwd: String? = null, initialCommand: String? = null): TerminalSession {
         paths.ensureBaseDirs()
-        val workDir = cwd?.takeIf { java.io.File(it).isDirectory } ?: paths.projectsDir.absolutePath
-        val shell = paths.interactiveShellPath
+        val workDirFile = cwd?.let { java.io.File(it) }?.takeIf { it.isDirectory } ?: paths.projectsDir
+        val workDir = workDirFile.absolutePath
         val env = paths.buildEnvironmentArray()
-        val args = if (shell.endsWith("/bash")) arrayOf("-l") else emptyArray()
-        val session = TerminalSession(shell, workDir, args, env, 2000, sessionClient)
+        val (executable, args) = if (paths.isLinuxRootfsInstalled) {
+            val prootArgs = paths.buildProotArgs(listOf("-l"), workDirFile).toTypedArray()
+            paths.prootBin.absolutePath to prootArgs
+        } else {
+            val shell = paths.interactiveShellPath
+            val shellArgs = if (shell.endsWith("/bash")) arrayOf("-l") else emptyArray()
+            shell to shellArgs
+        }
+        val session = TerminalSession(executable, workDir, args, env, 2000, sessionClient)
         session.mSessionName = "Shell ${_sessions.value.size + 1}"
         val updated = _sessions.value + session
         _sessions.value = updated

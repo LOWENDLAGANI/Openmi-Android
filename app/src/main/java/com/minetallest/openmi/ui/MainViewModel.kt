@@ -19,6 +19,7 @@ import androidx.lifecycle.viewModelScope
 import com.minetallest.openmi.OpenmiApp
 import com.minetallest.openmi.data.*
 import com.minetallest.openmi.termux.BootstrapState
+import com.minetallest.openmi.termux.LinuxDistro
 import com.minetallest.openmi.termux.OpenmiTerminalService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -84,6 +85,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showHistorySheet by mutableStateOf(false)
     var showModelSheet by mutableStateOf(false)
     var showByokSheet by mutableStateOf(false)
+    var showLinuxSetup by mutableStateOf(false)
 
     // Auth UI state
     var authBusy by mutableStateOf(false)
@@ -200,21 +202,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _terminalService.value = null
     }
 
-    // ==================== Bootstrap ====================
+    // ==================== On-Device Linux Setup ====================
 
     fun installBootstrap(customUrl: String? = null) {
+        installLinux(LinuxDistro.ALPINE, customUrl = customUrl, installDevPack = true)
+    }
+
+    fun installLinux(
+        distro: LinuxDistro,
+        customUrl: String? = null,
+        installDevPack: Boolean = true,
+    ) {
         viewModelScope.launch {
-            val res = bootstrap.installBootstrap(customUrl)
+            val res = bootstrap.installLinux(
+                distro = distro,
+                customUrl = customUrl,
+                installDevPack = installDevPack,
+                shellEngine = shellEngine,
+            )
             res.onSuccess {
-                showToast("Openmi Termux environment installed")
+                store.updateSettings {
+                    it.copy(
+                        linuxSetupCompleted = true,
+                        installedLinuxDistro = distro.id,
+                    )
+                }
+                showLinuxSetup = false
+                haptic(H.SUCCESS)
+                showToast("${distro.displayName} is ready")
                 _terminalService.value?.let { svc ->
                     svc.closeAllSessions()
                     svc.createSession(cwd = activeWorkspaceDir().absolutePath)
                 }
             }.onFailure { err ->
-                showToast(err.message ?: "Bootstrap install failed")
+                haptic(H.ERROR)
+                showToast(err.message ?: "Linux setup failed")
             }
         }
+    }
+
+    fun skipLinuxSetup() {
+        store.updateSettings { it.copy(linuxSetupCompleted = true) }
+        showLinuxSetup = false
+        bootstrap.useFallbackShell()
+        _terminalService.value?.ensureDefaultSession()
+    }
+
+    fun openLinuxSetup() {
+        showLinuxSetup = true
     }
 
     fun useFallbackShell() {
@@ -225,7 +260,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetBootstrap() {
         viewModelScope.launch {
             bootstrap.resetBootstrap()
-            showToast("Bootstrap reset. Reinstall when ready.")
+            store.updateSettings { it.copy(installedLinuxDistro = "") }
+            showToast("Linux environment removed. Reinstall anytime.")
         }
     }
 

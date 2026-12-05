@@ -226,15 +226,15 @@ fun SettingsScreen(
                 SettingRow(
                     i = 1, n = 3,
                     icon = Sym.Download, iconColor = cs.primary,
-                    title = "Install / Update Termux Bootstrap",
-                    subtitle = "Arch: ${vm.paths.termuxArch} · ${if (vm.paths.isBootstrapInstalled) "Installed" else "Not installed"}",
-                    onClick = { vm.installBootstrap() },
+                    title = "Set Up / Switch On-Device Linux",
+                    subtitle = "Arch: ${vm.paths.termuxArch} · ${if (vm.paths.isBootstrapInstalled) "Installed (${vm.paths.installedDistroId.ifBlank { "linux" }})" else "Not installed"}",
+                    onClick = { vm.openLinuxSetup() },
                 )
                 SettingRow(
                     i = 2, n = 3,
                     icon = Sym.RestartAlt, iconColor = cs.error,
-                    title = "Reset Termux Prefix",
-                    subtitle = "Wipes \$PREFIX (/usr) while keeping \$HOME/projects",
+                    title = "Reset Linux Environment",
+                    subtitle = "Removes downloaded Linux rootfs while keeping your workspace projects",
                     onClick = { vm.resetBootstrap() },
                 )
             }

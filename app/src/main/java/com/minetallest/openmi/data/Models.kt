@@ -35,6 +35,8 @@ data class AppSettings(
     val dismissedAnnouncementIds: Set<String> = emptySet(),
     val customSupabaseUrl: String = "",
     val customSupabaseKey: String = "",
+    val linuxSetupCompleted: Boolean = false,
+    val installedLinuxDistro: String = "",
 )
 
 @Serializable
