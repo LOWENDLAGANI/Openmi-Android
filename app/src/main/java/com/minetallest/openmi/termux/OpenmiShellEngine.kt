@@ -23,7 +23,9 @@ data class BackgroundTaskInfo(
     val process: Process,
     val logBuffer: StringBuffer,
     val startedAtMs: Long,
+    val maxDurationMs: Long = OpenmiShellEngine.DEFAULT_BG_TIMEOUT_MS,
     @Volatile var finished: Boolean = false,
+    @Volatile var timedOut: Boolean = false,
     @Volatile var exitCode: Int? = null,
 )
 
@@ -40,14 +42,15 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
     private var activeForegroundProcess: Process? = null
 
     fun cancelActiveCommand() {
-        runCatching { activeForegroundProcess?.destroyForcibly() }
+        val proc = activeForegroundProcess
         activeForegroundProcess = null
+        if (proc != null) terminateProcess(proc)
     }
 
     suspend fun runCommand(
         command: String,
         cwd: File? = null,
-        timeoutMs: Long = 120_000L,
+        timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         onOutputChunk: ((String) -> Unit)? = null,
     ): ShellCommandResult = withContext(Dispatchers.IO) {
         paths.ensureBaseDirs()
@@ -59,6 +62,8 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
 
         val proc = pb.start()
         activeForegroundProcess = proc
+        // Close stdin immediately so non-interactive AI commands waiting for input receive EOF instead of hanging
+        runCatching { proc.outputStream.close() }
 
         val outputBuilder = StringBuilder()
         val readerThread = thread(start = true, isDaemon = true) {
@@ -79,44 +84,57 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
             }
         }
 
-        val clampedTimeout = timeoutMs.coerceIn(2_000L, 600_000L)
+        val clampedTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
         val exited = proc.waitFor(clampedTimeout, TimeUnit.MILLISECONDS)
         if (!exited) {
-            runCatching { proc.destroyForcibly() }
+            terminateProcess(proc)
+            onOutputChunk?.invoke("\n[Command timed out after ${clampedTimeout / 1000}s]")
         }
         readerThread.join(1500)
         if (activeForegroundProcess === proc) activeForegroundProcess = null
 
-        val exitCode = if (exited) proc.exitValue() else 124
+        val exitCode = if (exited) proc.exitValue() else EXIT_CODE_TIMEOUT
         val raw = synchronized(outputBuilder) { outputBuilder.toString() }
         val capped = capOutput(raw, MAX_OUTPUT_BYTES)
+        val timeoutNotice = "[Command timed out after ${clampedTimeout / 1000}s]"
         ShellCommandResult(
             exitCode = exitCode,
-            output = if (!exited) "$capped\n[Timed out after ${clampedTimeout}ms]" else capped,
+            output = if (!exited) {
+                if (capped.isBlank()) timeoutNotice else "$capped\n$timeoutNotice"
+            } else {
+                capped
+            },
             timedOut = !exited,
             durationMs = System.currentTimeMillis() - started,
         )
     }
 
-    fun startBackgroundCommand(command: String, cwd: File? = null): String {
+    fun startBackgroundCommand(
+        command: String,
+        cwd: File? = null,
+        maxDurationMs: Long = DEFAULT_BG_TIMEOUT_MS,
+    ): String {
         paths.ensureBaseDirs()
         val workDir = (cwd?.takeIf { it.isDirectory } ?: paths.projectsDir).apply { mkdirs() }
         val pb = buildShellProcessBuilder(command, workDir).apply {
             redirectErrorStream(true)
         }
         val proc = pb.start()
+        runCatching { proc.outputStream.close() }
         val taskId = "bg_${UUID.randomUUID().toString().take(8)}"
         val buffer = StringBuffer()
+        val clampedMaxMs = maxDurationMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
         val info = BackgroundTaskInfo(
             taskId = taskId,
             command = command,
             process = proc,
             logBuffer = buffer,
             startedAtMs = System.currentTimeMillis(),
+            maxDurationMs = clampedMaxMs,
         )
         backgroundTasks[taskId] = info
 
-        thread(start = true, isDaemon = true) {
+        val readerThread = thread(start = true, isDaemon = true) {
             runCatching {
                 BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                     val buf = CharArray(2048)
@@ -127,7 +145,21 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
                         }
                     }
                 }
-                info.exitCode = proc.waitFor()
+            }
+        }
+
+        thread(start = true, isDaemon = true) {
+            runCatching {
+                val exited = proc.waitFor(clampedMaxMs, TimeUnit.MILLISECONDS)
+                if (!exited) {
+                    info.timedOut = true
+                    terminateProcess(proc)
+                    buffer.append("\n[Background task timed out after ${clampedMaxMs / 1000}s]")
+                    info.exitCode = EXIT_CODE_TIMEOUT
+                } else {
+                    info.exitCode = proc.exitValue()
+                }
+                readerThread.join(1000)
             }.onFailure {
                 info.exitCode = -1
             }
@@ -138,7 +170,11 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
 
     fun readBackgroundTask(taskId: String): String {
         val info = backgroundTasks[taskId] ?: return "Error: No background task found with id '$taskId'."
-        val status = if (info.finished) "exited (code ${info.exitCode})" else "running"
+        val status = when {
+            info.timedOut -> "timed out after ${info.maxDurationMs / 1000}s (code ${info.exitCode ?: EXIT_CODE_TIMEOUT})"
+            info.finished -> "exited (code ${info.exitCode})"
+            else -> "running (timeout ${info.maxDurationMs / 1000}s)"
+        }
         val elapsedSec = (System.currentTimeMillis() - info.startedAtMs) / 1000L
         val log = capOutput(info.logBuffer.toString(), MAX_OUTPUT_BYTES)
         return buildString {
@@ -148,6 +184,15 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
             appendLine("--- output ---")
             append(log.ifBlank { "(no output yet)" })
         }
+    }
+
+    private fun terminateProcess(proc: Process) {
+        runCatching { proc.destroy() }
+        runCatching { proc.waitFor(150, TimeUnit.MILLISECONDS) }
+        runCatching { proc.destroyForcibly() }
+        runCatching { proc.outputStream.close() }
+        runCatching { proc.inputStream.close() }
+        runCatching { proc.errorStream.close() }
     }
 
     private fun buildShellProcessBuilder(command: String, workDir: File): ProcessBuilder {
@@ -167,6 +212,22 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
     companion object {
         private const val MAX_BUFFER_CHARS = 128 * 1024
         const val MAX_OUTPUT_BYTES = 16 * 1024
+        const val MIN_TIMEOUT_MS = 2_000L
+        const val MAX_TIMEOUT_MS = 600_000L
+        const val DEFAULT_COMMAND_TIMEOUT_MS = 30_000L
+        const val DEFAULT_BG_TIMEOUT_MS = 300_000L
+        const val EXIT_CODE_TIMEOUT = 124
+
+        /**
+         * Resolves the effective timeout for an AI device command:
+         * respects the user's configured timeout as the maximum ceiling while allowing
+         * shorter per-command timeouts requested by the AI.
+         */
+        fun resolveCommandTimeoutMs(requestedMs: Long?, userDefaultSec: Int): Long {
+            val userCeilingMs = (userDefaultSec.coerceIn(5, 300)) * 1000L
+            if (requestedMs == null || requestedMs <= 0L) return userCeilingMs
+            return minOf(requestedMs, userCeilingMs).coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+        }
 
         /** Keeps head + tail when output exceeds [maxChars], matching Openmi-cli's 16 KB cap. */
         fun capOutput(text: String, maxChars: Int = MAX_OUTPUT_BYTES): String {

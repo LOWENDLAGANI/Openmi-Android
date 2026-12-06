@@ -39,6 +39,7 @@ data class AppSettings(
     val installedLinuxDistro: String = "",
     val autoCheckUpdates: Boolean = true,
     val autoDownloadOnWifi: Boolean = true,
+    val commandTimeoutSec: Int = 30,
 )
 
 @Serializable
@@ -183,6 +184,8 @@ data class ToolExecutionItem(
     val exitCode: Int? = null,
     val isRunning: Boolean = true,
     val durationMs: Long = 0L,
+    val timedOut: Boolean = false,
+    val timeoutSec: Int = 0,
 )
 
 @Serializable

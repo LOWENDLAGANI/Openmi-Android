@@ -1,5 +1,6 @@
 package com.minetallest.openmi.agent
 
+import com.minetallest.openmi.data.AppSettings
 import com.minetallest.openmi.data.TodoItem
 import com.minetallest.openmi.termux.OpenmiPaths
 import com.minetallest.openmi.termux.OpenmiShellEngine
@@ -15,6 +16,7 @@ data class ToolExecutionOutput(
     val resultText: String,
     val exitCode: Int? = null,
     val updatedTodos: List<TodoItem>? = null,
+    val timedOut: Boolean = false,
 )
 
 /**
@@ -27,6 +29,7 @@ data class ToolExecutionOutput(
 class OpenmiToolExecutor(
     private val paths: OpenmiPaths,
     private val shellEngine: OpenmiShellEngine,
+    private val settingsProvider: () -> AppSettings = { AppSettings() },
 ) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -48,6 +51,7 @@ class OpenmiToolExecutor(
             paths.isLegacyTermuxInstalled -> "Termux bash (${paths.commandShellPath})"
             else -> "Android sh (/system/bin/sh)"
         }
+        val timeoutSec = settingsProvider().commandTimeoutSec.coerceIn(5, 300)
         val memory = paths.memoryFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
         return buildString {
             appendLine("## Runtime Environment")
@@ -63,6 +67,7 @@ class OpenmiToolExecutor(
                 appendLine("- TMPDIR: ${paths.tmpDir.absolutePath}")
             }
             appendLine("- Permission Mode: always-auto-run (all shell commands execute immediately without prompts)")
+            appendLine("- Command Timeout: ${timeoutSec}s per run_command (commands exceeding this limit are terminated; use run_in_background=true for long-running servers or watchers)")
             appendLine("- Notes: Use relative paths inside the workspace; install missing CLI tools via the Linux package manager when needed.")
             if (memory.isNotBlank()) {
                 appendLine()
@@ -128,20 +133,26 @@ class OpenmiToolExecutor(
     ): ToolExecutionOutput {
         val command = args.str("command").trim()
         if (command.isBlank()) return ToolExecutionOutput("Error: command is required.", exitCode = 1)
+        val userTimeoutSec = settingsProvider().commandTimeoutSec.coerceIn(5, 300)
+        val requestedMs = args["timeout_ms"]?.jsonPrimitive?.longOrNull
+        val effectiveTimeoutMs = OpenmiShellEngine.resolveCommandTimeoutMs(requestedMs, userTimeoutSec)
         val inBg = args["run_in_background"]?.jsonPrimitive?.booleanOrNull == true
         if (inBg) {
-            val taskId = shellEngine.startBackgroundCommand(command, workspaceDir)
-            val msg = "Started background command.\ntask_id: $taskId\nUse read_task_output with task_id=\"$taskId\" to inspect logs."
+            val bgMaxMs = maxOf(effectiveTimeoutMs * 3L, 180_000L).coerceAtMost(OpenmiShellEngine.MAX_TIMEOUT_MS)
+            val taskId = shellEngine.startBackgroundCommand(command, workspaceDir, bgMaxMs)
+            val msg = "Started background command (auto-timeout ${bgMaxMs / 1000}s).\ntask_id: $taskId\nUse read_task_output with task_id=\"$taskId\" to inspect logs."
             onLiveOutput(msg)
             return ToolExecutionOutput(msg, exitCode = 0)
         }
-        val timeoutMs = args["timeout_ms"]?.jsonPrimitive?.longOrNull ?: 120_000L
-        val res = shellEngine.runCommand(command, workspaceDir, timeoutMs, onLiveOutput)
+        val res = shellEngine.runCommand(command, workspaceDir, effectiveTimeoutMs, onLiveOutput)
         val out = buildString {
             appendLine("exit_code: ${res.exitCode}")
+            if (res.timedOut) {
+                appendLine("timed_out: true (limit ${effectiveTimeoutMs / 1000}s)")
+            }
             if (res.output.isNotBlank()) append(res.output) else append("(no output)")
         }
-        return ToolExecutionOutput(out, exitCode = res.exitCode)
+        return ToolExecutionOutput(out, exitCode = res.exitCode, timedOut = res.timedOut)
     }
 
     private fun execReadFile(args: JsonObject, workspaceDir: File): ToolExecutionOutput {

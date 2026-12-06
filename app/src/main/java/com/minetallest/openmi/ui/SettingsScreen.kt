@@ -292,8 +292,61 @@ fun SettingsScreen(
             // ==================== Embedded Linux & Android Storage ====================
             Column(Modifier.reveal(5)) {
                 SectionTitle("Linux & Android Storage", subtitle = "Package com.minetallest.openmi")
+
+                // AI Command Timeout selector
+                Surface(
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                ) {
+                    Column(Modifier.padding(vertical = 12.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TonalIcon(Sym.Timer, Caution, size = 36.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "AI Command Timeout",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                                Text(
+                                    "Auto-stop AI device commands exceeding ${s.commandTimeoutSec}s",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                            Surface(shape = Pill, color = cs.primaryContainer) {
+                                Text(
+                                    "${s.commandTimeoutSec}s",
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                    color = cs.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(15, 30, 60, 120, 300).forEach { sec ->
+                                val label = if (sec >= 60 && sec % 60 == 0) "${sec / 60}m" else "${sec}s"
+                                Choice(on = s.commandTimeoutSec == sec, label = label) {
+                                    vm.updateSettings { it.copy(commandTimeoutSec = sec) }
+                                    vm.showToast("AI command timeout: $label")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 SettingRow(
-                    i = 0, n = 5,
+                    i = 1, n = 6,
                     icon = Sym.Bolt, iconColor = Safe,
                     title = "Keep CPU Awake (WakeLock)",
                     subtitle = "Prevent Android from sleeping long builds & servers",
@@ -305,28 +358,28 @@ fun SettingsScreen(
                     },
                 )
                 SettingRow(
-                    i = 1, n = 5,
+                    i = 2, n = 6,
                     icon = Sym.Download, iconColor = cs.primary,
                     title = "Set Up / Switch On-Device Linux",
                     subtitle = "Arch: ${vm.paths.termuxArch} · ${if (vm.paths.isBootstrapInstalled) "Installed (${vm.paths.installedDistroId.ifBlank { "linux" }})" else "Not installed"}",
                     onClick = { vm.openLinuxSetup() },
                 )
                 SettingRow(
-                    i = 2, n = 5,
+                    i = 3, n = 6,
                     icon = Sym.Backup, iconColor = cs.secondary,
                     title = "Backup Workspace to ZIP",
                     subtitle = "Export ${vm.activeWorkspaceDir().name} to Android Downloads / Drive",
                     onClick = { android.pickZipToExport(vm.activeWorkspaceDir()) },
                 )
                 SettingRow(
-                    i = 3, n = 5,
+                    i = 4, n = 6,
                     icon = Sym.Restore, iconColor = cs.tertiary,
                     title = "Restore Workspace from ZIP",
                     subtitle = "Unpack a previously exported ZIP backup into ${vm.activeWorkspaceDir().name}",
                     onClick = { android.pickZipToRestore(vm.activeWorkspaceDir()) },
                 )
                 SettingRow(
-                    i = 4, n = 5,
+                    i = 5, n = 6,
                     icon = Sym.RestartAlt, iconColor = cs.error,
                     title = "Reset Linux Environment",
                     subtitle = "Removes downloaded Linux rootfs while keeping your workspace projects",

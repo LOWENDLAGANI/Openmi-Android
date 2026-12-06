@@ -79,6 +79,16 @@ class OpenmiCoreTest {
     }
 
     @Test
+    fun `OpenmiShellEngine resolves AI command timeouts within user ceiling`() {
+        assertEquals(30, AppSettings().commandTimeoutSec)
+        assertEquals(30_000L, OpenmiShellEngine.resolveCommandTimeoutMs(null, 30))
+        assertEquals(10_000L, OpenmiShellEngine.resolveCommandTimeoutMs(10_000L, 30))
+        assertEquals(30_000L, OpenmiShellEngine.resolveCommandTimeoutMs(120_000L, 30))
+        assertEquals(OpenmiShellEngine.MIN_TIMEOUT_MS, OpenmiShellEngine.resolveCommandTimeoutMs(500L, 30))
+        assertEquals(300_000L, OpenmiShellEngine.resolveCommandTimeoutMs(null, 999))
+    }
+
+    @Test
     fun `OpenmiToolExecutor globToRegex matches nested and wildcard paths`() {
         val ktRegex = OpenmiToolExecutor.globToRegex("**/*.kt")
         assertTrue(ktRegex.matches("app/src/Main.kt"))

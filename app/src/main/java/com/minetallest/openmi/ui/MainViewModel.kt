@@ -823,12 +823,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Always auto-run every tool call directly in embedded Termux!
             for (tc in pendingTools) {
                 val (summary, inputPreview) = toolExecutor.summarizeCall(tc.toolName, tc.arguments)
+                val cmdTimeoutSec = if (tc.toolName == "run_command") {
+                    settings.value.commandTimeoutSec.coerceIn(5, 300)
+                } else 0
                 val item = ToolExecutionItem(
                     callId = tc.callId,
                     toolName = tc.toolName,
                     summary = summary,
                     inputPreview = inputPreview,
                     isRunning = true,
+                    timeoutSec = cmdTimeoutSec,
                 )
                 updateAssistantMessage(convId, assistantMsgId) { m ->
                     m.copy(tools = m.tools + item)
@@ -859,6 +863,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     exitCode = execOut.exitCode,
                                     isRunning = false,
                                     durationMs = duration,
+                                    timedOut = execOut.timedOut,
                                 )
                             } else t
                         },

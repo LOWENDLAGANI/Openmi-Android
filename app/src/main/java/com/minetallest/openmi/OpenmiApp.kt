@@ -31,7 +31,7 @@ class OpenmiApp : Application() {
         paths = OpenmiPaths(this).apply { ensureBaseDirs() }
         bootstrapManager = OpenmiBootstrapManager(this, paths)
         shellEngine = OpenmiShellEngine(paths)
-        toolExecutor = OpenmiToolExecutor(paths, shellEngine)
+        toolExecutor = OpenmiToolExecutor(paths, shellEngine) { settingsStore.settings.value }
         api = OpenmiApi { settingsStore.settings.value }
         updater = OpenmiUpdater(this)
     }
