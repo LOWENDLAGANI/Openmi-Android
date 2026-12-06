@@ -20,8 +20,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.data.AppSettings
+import com.minetallest.openmi.update.UpdateState
 import kotlin.math.roundToInt
 
 private val DOCK_STYLES = listOf(
@@ -35,33 +38,53 @@ private val DOCK_STYLES = listOf(
 @Composable
 fun SettingsScreen(
     vm: MainViewModel,
-    onBack: () -> Unit,
+    android: AndroidBridge,
+    bottomPadding: Dp = 0.dp,
 ) {
     val cs = MaterialTheme.colorScheme
     val s by vm.settings.collectAsState()
     val session by vm.session.collectAsState()
+    val updateState by vm.updateState.collectAsState()
 
     Column(
         Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .statusBarsPadding(),
     ) {
-        // Expressive Top Bar
+        // Expressive Top Header
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier
+                .fillMaxWidth()
+                .readableWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            FilledTonalIconButton(
-                onClick = onBack,
-                shapes = IconButtonDefaults.shapes(),
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .background(cs.primaryContainer, MaterialShapes.Cookie9Sided.toShape()),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Sym.ArrowBack, "Back")
+                Icon(Sym.SettingsFilled, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
             }
-            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("Settings", style = MaterialTheme.typography.headlineSmallEmphasized)
-                Text("Openmi Material 3 Expressive", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text(
+                    "Openmi v${BuildConfig.VERSION_NAME} · Material 3 Expressive",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            FilledTonalIconButton(
+                onClick = { vm.haptic(H.SELECTION); vm.checkForUpdates(manual = true) },
+                shapes = IconButtonDefaults.shapes(),
+            ) {
+                if (updateState is UpdateState.Checking) {
+                    LoadingIndicator(Modifier.size(20.dp))
+                } else {
+                    Icon(Sym.SystemUpdate, "Check Updates")
+                }
             }
         }
 
@@ -73,26 +96,83 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // ==================== Visual Theme Picker ====================
+            // ==================== App Updates (Always Visible!) ====================
             Column(Modifier.reveal(0)) {
+                SectionTitle("App Updates", subtitle = "GitHub Releases · Installed v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                UpdateBannerCard(
+                    state = updateState,
+                    onDownload = { vm.downloadUpdate(it) },
+                    onInstall = { android.installApk(it) },
+                    onOpenDetails = { vm.showUpdateSheet = true },
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+                SettingRow(
+                    i = 0, n = 3,
+                    icon = Sym.SystemUpdate, iconColor = Safe,
+                    title = "Check for Updates",
+                    subtitle = when (val st = updateState) {
+                        is UpdateState.Checking -> "Checking GitHub Releases…"
+                        is UpdateState.UpToDate -> "Up to date (v${st.checkedVersion})"
+                        is UpdateState.Available -> "New release ${st.release.versionTag} available"
+                        is UpdateState.Downloading -> "Downloading ${st.release.versionTag} (${(st.progress * 100).toInt()}%)"
+                        is UpdateState.ReadyToInstall -> "${st.release.versionTag} ready to install"
+                        is UpdateState.Error -> "Last check failed: ${st.message}"
+                        else -> "Tap to check github.com/${BuildConfig.GITHUB_REPO}"
+                    },
+                    onClick = {
+                        when (val st = updateState) {
+                            is UpdateState.ReadyToInstall -> android.installApk(st.apkFile)
+                            is UpdateState.Available -> vm.showUpdateSheet = true
+                            else -> vm.checkForUpdates(manual = true)
+                        }
+                    },
+                )
+                SettingRow(
+                    i = 1, n = 3,
+                    icon = Sym.Autorenew, iconColor = cs.primary,
+                    title = "Auto-check on Launch",
+                    subtitle = "Automatically check GitHub Releases when Openmi starts",
+                    trailing = {
+                        PixelSwitch(
+                            checked = s.autoCheckUpdates,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(autoCheckUpdates = on) } },
+                        )
+                    },
+                )
+                SettingRow(
+                    i = 2, n = 3,
+                    icon = Sym.Wifi, iconColor = cs.secondary,
+                    title = "Auto-download on Wi-Fi",
+                    subtitle = "Download verified updates in the background on unmetered Wi-Fi",
+                    trailing = {
+                        PixelSwitch(
+                            checked = s.autoDownloadOnWifi,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(autoDownloadOnWifi = on) } },
+                        )
+                    },
+                )
+            }
+
+            // ==================== Visual Theme Picker ====================
+            Column(Modifier.reveal(1)) {
                 SectionTitle("Theme", subtitle = "Tap any look to sweep it across the screen")
                 ThemePicker(vm, s)
             }
 
             // ==================== Visual Palette Picker ====================
-            Column(Modifier.reveal(1)) {
+            Column(Modifier.reveal(2)) {
                 SectionTitle("Palette", subtitle = "14 Openmi schemes + OKLCH Palette Maker")
                 PalettePicker(vm, s)
             }
 
             // ==================== Visual Dock Style Picker ====================
-            Column(Modifier.reveal(2)) {
-                SectionTitle("Navigation Dock", subtitle = "Pick your floating dock style")
+            Column(Modifier.reveal(3)) {
+                SectionTitle("Navigation Dock", subtitle = "Pick your persistent floating dock style")
                 DockStylePicker(vm, s)
             }
 
             // ==================== Typography & Motion ====================
-            Column(Modifier.reveal(3)) {
+            Column(Modifier.reveal(4)) {
                 SectionTitle("Typography & Motion", subtitle = "Google Fonts, scale, springs & tactile haptics")
 
                 // Font family picker chips
@@ -103,7 +183,7 @@ fun SettingsScreen(
                 ) {
                     Column(Modifier.padding(vertical = 12.dp)) {
                         Text(
-                            "App Font · ${OPENMI_FONTS.firstOrNull { it.first == s.appFont }?.second ?: "Space Grotesk"}",
+                            "App Font · ${OPENMI_FONTS.firstOrNull { it.first == s.appFont }?.second ?: "Outfit"}",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         )
@@ -169,7 +249,7 @@ fun SettingsScreen(
                         i = idx++, n = toggleCount,
                         icon = Sym.Palette, iconColor = cs.primary,
                         title = "Material You (Dynamic Color)",
-                        subtitle = "Follow Google Pixel wallpaper colors (Android 12+)",
+                        subtitle = "Follow Google Pixel / Android wallpaper colors (Android 12+)",
                         trailing = {
                             PixelSwitch(
                                 checked = s.materialYouEnabled,
@@ -208,11 +288,11 @@ fun SettingsScreen(
                 )
             }
 
-            // ==================== Embedded Termux ====================
-            Column(Modifier.reveal(4)) {
-                SectionTitle("Embedded Termux", subtitle = "Package com.minetallest.openmi")
+            // ==================== Embedded Linux & Android Storage ====================
+            Column(Modifier.reveal(5)) {
+                SectionTitle("Linux & Android Storage", subtitle = "Package com.minetallest.openmi")
                 SettingRow(
-                    i = 0, n = 3,
+                    i = 0, n = 5,
                     icon = Sym.Bolt, iconColor = Safe,
                     title = "Keep CPU Awake (WakeLock)",
                     subtitle = "Prevent Android from sleeping long builds & servers",
@@ -224,14 +304,28 @@ fun SettingsScreen(
                     },
                 )
                 SettingRow(
-                    i = 1, n = 3,
+                    i = 1, n = 5,
                     icon = Sym.Download, iconColor = cs.primary,
                     title = "Set Up / Switch On-Device Linux",
                     subtitle = "Arch: ${vm.paths.termuxArch} · ${if (vm.paths.isBootstrapInstalled) "Installed (${vm.paths.installedDistroId.ifBlank { "linux" }})" else "Not installed"}",
                     onClick = { vm.openLinuxSetup() },
                 )
                 SettingRow(
-                    i = 2, n = 3,
+                    i = 2, n = 5,
+                    icon = Sym.Backup, iconColor = cs.secondary,
+                    title = "Backup Workspace to ZIP",
+                    subtitle = "Export ${vm.activeWorkspaceDir().name} to Android Downloads / Drive",
+                    onClick = { android.pickZipToExport(vm.activeWorkspaceDir()) },
+                )
+                SettingRow(
+                    i = 3, n = 5,
+                    icon = Sym.Restore, iconColor = cs.tertiary,
+                    title = "Restore Workspace from ZIP",
+                    subtitle = "Unpack a previously exported ZIP backup into ${vm.activeWorkspaceDir().name}",
+                    onClick = { android.pickZipToRestore(vm.activeWorkspaceDir()) },
+                )
+                SettingRow(
+                    i = 4, n = 5,
                     icon = Sym.RestartAlt, iconColor = cs.error,
                     title = "Reset Linux Environment",
                     subtitle = "Removes downloaded Linux rootfs while keeping your workspace projects",
@@ -239,25 +333,46 @@ fun SettingsScreen(
                 )
             }
 
-            // ==================== AI & Account ====================
-            Column(Modifier.reveal(5)) {
-                SectionTitle("AI & Account")
+            // ==================== AI, Account, About & Admin ====================
+            Column(Modifier.reveal(6)) {
+                SectionTitle("AI, Account & Admin")
                 SettingRow(
-                    i = 0, n = 3,
+                    i = 0, n = 5,
                     icon = Sym.Key, iconColor = cs.tertiary,
                     title = "Custom & BYOK AI Providers",
                     subtitle = "${vm.userProviders.size} saved provider(s)",
                     onClick = { vm.showByokSheet = true },
                 )
                 SettingRow(
-                    i = 1, n = 3,
+                    i = 1, n = 5,
                     icon = Sym.AccountBalanceWallet, iconColor = Safe,
                     title = "Tokens & SociaBuzz Bundles",
                     subtitle = "Plan: ${vm.credits.plan.uppercase()} · Manage bundles",
                     onClick = { vm.overlay = OverlayScreen.PLANS },
                 )
                 SettingRow(
-                    i = 2, n = 3,
+                    i = 2, n = 5,
+                    icon = Sym.AdminPanelSettings, iconColor = cs.primary,
+                    title = "Admin Portal",
+                    subtitle = if (vm.hasAdminAccess) "Unlocked · Manage users, plans, AI providers & notices" else "Open About & Admin Portal",
+                    onClick = {
+                        if (vm.hasAdminAccess) {
+                            vm.loadAdminAll()
+                            vm.overlay = OverlayScreen.ADMIN
+                        } else {
+                            vm.overlay = OverlayScreen.ABOUT
+                        }
+                    },
+                )
+                SettingRow(
+                    i = 3, n = 5,
+                    icon = Sym.Info, iconColor = cs.secondary,
+                    title = "About Openmi",
+                    subtitle = "v${BuildConfig.VERSION_NAME} · Open Source (GPL-3.0) & Links",
+                    onClick = { vm.overlay = OverlayScreen.ABOUT },
+                )
+                SettingRow(
+                    i = 4, n = 5,
                     icon = Sym.Person, iconColor = cs.error,
                     title = "Sign Out",
                     subtitle = session.email.ifBlank { session.userId },
@@ -265,7 +380,7 @@ fun SettingsScreen(
                 )
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(bottomPadding + 28.dp))
         }
     }
 }

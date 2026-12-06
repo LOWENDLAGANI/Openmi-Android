@@ -105,10 +105,15 @@ class OpenmiTerminalService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            closeAllSessions()
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                closeAllSessions()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_NEW_SHELL -> {
+                createSession()
+            }
         }
         return START_STICKY
     }
@@ -230,6 +235,8 @@ class OpenmiTerminalService : Service() {
         val openPi = PendingIntent.getActivity(this, 0, openIntent, piFlags)
         val stopIntent = Intent(this, OpenmiTerminalService::class.java).apply { action = ACTION_STOP }
         val stopPi = PendingIntent.getService(this, 1, stopIntent, piFlags)
+        val newShellIntent = Intent(this, OpenmiTerminalService::class.java).apply { action = ACTION_NEW_SHELL }
+        val newShellPi = PendingIntent.getService(this, 2, newShellIntent, piFlags)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -238,11 +245,12 @@ class OpenmiTerminalService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("Openmi Terminal")
-            .setContentText(if (sessionCount <= 1) "1 active Linux session" else "$sessionCount active Linux sessions")
+            .setContentTitle("Openmi Linux")
+            .setContentText(if (sessionCount <= 1) "1 active shell session" else "$sessionCount active shell sessions")
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentIntent(openPi)
             .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "New Shell", newShellPi).build())
             .addAction(Notification.Action.Builder(null, "Exit", stopPi).build())
             .build()
     }
@@ -252,5 +260,6 @@ class OpenmiTerminalService : Service() {
         private const val CHANNEL_ID = "openmi_terminal_channel"
         private const val NOTIFICATION_ID = 4201
         private const val ACTION_STOP = "com.minetallest.openmi.action.STOP_TERMINAL"
+        private const val ACTION_NEW_SHELL = "com.minetallest.openmi.action.NEW_SHELL"
     }
 }

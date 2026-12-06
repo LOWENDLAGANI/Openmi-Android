@@ -100,4 +100,19 @@ class OpenmiCoreTest {
         assertNotNull(built.scheme("oled"))
         assertEquals("test_c", palette("test_c", listOf(custom)).id)
     }
+
+    @Test
+    fun `OpenmiUpdater compares semantic versions and prefers signed release APK`() {
+        assertTrue(com.minetallest.openmi.update.OpenmiUpdater.isNewerVersion("v1.2.1", "1.2.0"))
+        assertTrue(com.minetallest.openmi.update.OpenmiUpdater.isNewerVersion("2.0.0", "1.9.9"))
+        assertFalse(com.minetallest.openmi.update.OpenmiUpdater.isNewerVersion("v1.2.0", "1.2.0"))
+        assertFalse(com.minetallest.openmi.update.OpenmiUpdater.isNewerVersion("v1.1.9", "1.2.0"))
+
+        val assets = listOf(
+            com.minetallest.openmi.update.GitHubReleaseAsset(name = "app-debug.apk", browserDownloadUrl = "https://example.com/debug.apk"),
+            com.minetallest.openmi.update.GitHubReleaseAsset(name = "app-release.apk", browserDownloadUrl = "https://example.com/release.apk"),
+        )
+        val picked = com.minetallest.openmi.update.OpenmiUpdater.pickReleaseApk(assets)
+        assertEquals("app-release.apk", picked?.name)
+    }
 }

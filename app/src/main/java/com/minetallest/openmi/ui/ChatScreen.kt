@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.minetallest.openmi.data.Announcement
@@ -41,6 +42,7 @@ import com.minetallest.openmi.data.ChatMessage
 import com.minetallest.openmi.data.ToolExecutionItem
 import com.minetallest.openmi.data.formatTokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 
 private val WAITING_LINES = listOf(
@@ -52,7 +54,8 @@ private val WAITING_LINES = listOf(
 @Composable
 fun ChatScreen(
     vm: MainViewModel,
-    onOpenMenu: () -> Unit = { vm.showHistorySheet = true },
+    android: AndroidBridge,
+    bottomPadding: Dp = 0.dp,
 ) {
     val cs = MaterialTheme.colorScheme
     val s by vm.settings.collectAsState()
@@ -62,18 +65,42 @@ fun ChatScreen(
     }
     val messages = activeConv?.messages.orEmpty()
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var input by rememberSaveable { mutableStateOf("") }
-    var showQuickTools by remember { mutableStateOf(false) }
-    var showPlusMenu by remember { mutableStateOf(false) }
     val seenIds = remember(activeConv?.id) { mutableSetOf<String>() }
+
+    // Consume shared text / "Ask Openmi" / Home quick prompt drafts
+    LaunchedEffect(vm.pendingChatDraft) {
+        if (vm.pendingChatDraft.isNotBlank()) {
+            input = if (input.isBlank()) vm.pendingChatDraft else "$input\n${vm.pendingChatDraft}"
+            vm.pendingChatDraft = ""
+        }
+    }
 
     val activeNotices = remember(vm.announcements, s.dismissedAnnouncementIds) {
         vm.announcements.filter { it.isActive && it.id !in s.dismissedAnnouncementIds }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, messages.lastOrNull()?.tools?.size) {
-        if (messages.isNotEmpty()) {
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+
+    // Smoothly animate on new message; follow streaming chunks without restarting spring animation per token
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && isNearBottom) {
             runCatching { listState.animateScrollToItem(messages.lastIndex) }
+        }
+    }
+    LaunchedEffect(messages.lastOrNull()?.content?.length, messages.lastOrNull()?.tools?.size) {
+        if (messages.isNotEmpty() && isNearBottom && vm.isAgentRunning) {
+            runCatching { listState.scrollToItem(messages.lastIndex) }
         }
     }
 
@@ -90,68 +117,113 @@ fun ChatScreen(
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding(),
+            .imePadding()
+            .padding(bottom = bottomPadding),
     ) {
-        // Minimal Top Bar: Menu + Title | Status/Credits Pill + New Chat
+        // Google Expressive Top Bar: Emblem + Title | Tokens Pill + Search + New Chat
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(
-                onClick = { vm.haptic(H.SELECTION); onOpenMenu() },
-                modifier = Modifier.size(40.dp),
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .background(cs.primaryContainer, MaterialShapes.Cookie9Sided.toShape()),
+                contentAlignment = Alignment.Center,
             ) {
-                MenuGlyph(tint = cs.onSurface)
+                Icon(Sym.AutoAwesome, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(19.dp))
             }
 
-            Text(
-                text = activeConv?.title?.takeIf { it.isNotBlank() && messages.isNotEmpty() } ?: "New Chat",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp,
-                ),
-                color = cs.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = activeConv?.title?.takeIf { it.isNotBlank() && messages.isNotEmpty() } ?: "New Chat",
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = File(vm.activeWorkspaceDir().absolutePath).name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
-            // Compact status / balance pill
+            // Compact balance pill
             Surface(
                 onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
                 shape = Pill,
-                color = cs.surfaceContainerHigh.copy(alpha = 0.85f),
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.3f)),
+                color = cs.surfaceContainerHigh,
             ) {
                 Row(
-                    Modifier.padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Box(
                         Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(if (vm.isAgentRunning) cs.tertiary else cs.primary),
+                            .background(if (vm.isAgentRunning) cs.tertiary else Safe),
                     )
-                    Icon(Sym.Bolt, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                    Icon(Sym.Bolt, null, tint = cs.primary, modifier = Modifier.size(14.dp))
                     Text(
                         formatTokens(vm.credits.totalAvailableUnits),
                         style = MaterialTheme.typography.labelMediumEmphasized,
                         color = cs.onSurface,
                     )
-                    Icon(Sym.ArrowDropDown, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
             }
 
-            IconButton(
-                onClick = { vm.haptic(H.LIGHT); vm.createNewConversation() },
-                modifier = Modifier.size(40.dp),
+            FilledTonalIconButton(
+                onClick = { vm.haptic(H.SELECTION); vm.showHistorySheet = true },
+                shapes = IconButtonDefaults.shapes(),
+                modifier = Modifier.size(38.dp),
             ) {
-                Icon(Sym.EditNote, "New Chat", tint = cs.onSurface, modifier = Modifier.size(22.dp))
+                Icon(Sym.History, "All Chats", modifier = Modifier.size(19.dp))
+            }
+
+            FilledTonalIconButton(
+                onClick = { vm.haptic(H.LIGHT); vm.createNewConversation() },
+                shapes = IconButtonDefaults.shapes(),
+                modifier = Modifier.size(38.dp),
+            ) {
+                Icon(Sym.Add, "New Chat", modifier = Modifier.size(20.dp))
+            }
+        }
+
+        // Visible Conversation Switcher Pill Strip (Nothing hidden in a drawer!)
+        if (convs.size > 1) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                convs.take(8).forEach { conv ->
+                    val selected = conv.id == activeConv?.id
+                    Surface(
+                        onClick = { vm.haptic(H.SELECTION); vm.selectConversation(conv.id) },
+                        shape = Pill,
+                        color = if (selected) cs.secondaryContainer else cs.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            conv.title.ifBlank { "New Chat" },
+                            style = if (selected) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                            color = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 150.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -198,7 +270,7 @@ fun ChatScreen(
             }
         }
 
-        // Center Canvas: Minimal Empty State or Message Feed + Floating Quick-Tools Button
+        // Center Canvas: Clean Empty State or Smooth Message Feed + Scroll-to-Bottom Pill
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
                 ChatEmptyHero(isRefreshing = vm.isRefreshingAccount)
@@ -228,136 +300,45 @@ fun ChatScreen(
                 }
             }
 
-            // Floating right-edge quick-tools circle button
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 10.dp, end = 14.dp),
+            // Floating Scroll-to-Bottom Pill when scrolled up
+            androidx.compose.animation.AnimatedVisibility(
+                visible = messages.isNotEmpty() && !isNearBottom,
+                enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp),
             ) {
-                Surface(
-                    onClick = { vm.haptic(H.SELECTION); showQuickTools = true },
+                SmallFloatingActionButton(
+                    onClick = {
+                        vm.haptic(H.LIGHT)
+                        scope.launch {
+                            if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+                        }
+                    },
                     shape = CircleShape,
-                    color = cs.surfaceContainerHigh.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.size(44.dp),
+                    containerColor = cs.secondaryContainer,
+                    contentColor = cs.onSecondaryContainer,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Sym.GridView, "Tools", tint = cs.primary, modifier = Modifier.size(20.dp))
-                    }
-                }
-
-                DropdownMenu(
-                    expanded = showQuickTools,
-                    onDismissRequest = { showQuickTools = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Files") },
-                        leadingIcon = { Icon(Sym.Folder, null, Modifier.size(18.dp)) },
-                        onClick = { showQuickTools = false; vm.currentTab = MainTab.WORKSPACE },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Terminal") },
-                        leadingIcon = { Icon(Sym.Terminal, null, Modifier.size(18.dp)) },
-                        onClick = { showQuickTools = false; vm.currentTab = MainTab.TERMINAL },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("History") },
-                        leadingIcon = { Icon(Sym.History, null, Modifier.size(18.dp)) },
-                        onClick = { showQuickTools = false; vm.showHistorySheet = true },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Plans") },
-                        leadingIcon = { Icon(Sym.Bolt, null, Modifier.size(18.dp)) },
-                        onClick = { showQuickTools = false; vm.overlay = OverlayScreen.PLANS },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Settings") },
-                        leadingIcon = { Icon(Sym.Settings, null, Modifier.size(18.dp)) },
-                        onClick = { showQuickTools = false; vm.overlay = OverlayScreen.SETTINGS },
-                    )
+                    Icon(Sym.ArrowDownward, "Latest", modifier = Modifier.size(18.dp))
                 }
             }
         }
 
-        // Bottom Area: Compact Action Row + Unified Rounded Composer Card
+        // Bottom Area: Unified Google Expressive Rounded Composer Card
         Column(
             Modifier
                 .readableWidth()
                 .padding(horizontal = 12.dp)
-                .padding(bottom = 10.dp),
+                .padding(bottom = 8.dp),
         ) {
-            // Subtle workspace indicator on left, Files & Run pills on right
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    Modifier
-                        .springClick(Pill) { vm.currentTab = MainTab.WORKSPACE }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(Sym.FolderOpen, null, tint = cs.primary, modifier = Modifier.size(15.dp))
-                    Text(
-                        File(vm.activeWorkspaceDir().absolutePath).name,
-                        style = MaterialTheme.typography.labelMediumEmphasized,
-                        color = cs.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                Surface(
-                    onClick = { vm.haptic(H.SELECTION); vm.currentTab = MainTab.WORKSPACE },
-                    shape = Pill,
-                    color = cs.surfaceContainerHigh.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.28f)),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Sym.Visibility, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
-                        Text("Files", style = MaterialTheme.typography.labelMedium, color = cs.onSurface)
-                    }
-                }
-
-                Surface(
-                    onClick = { vm.haptic(H.SELECTION); vm.currentTab = MainTab.TERMINAL },
-                    shape = Pill,
-                    color = cs.surfaceContainerHigh.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.28f)),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Sym.Terminal, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
-                        Text("Run", style = MaterialTheme.typography.labelMedium, color = cs.onSurface)
-                    }
-                }
-            }
-
-            // Unified Composer Card
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = cs.surfaceContainerLow,
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.34f)),
+                shape = RoundedCornerShape(26.dp),
+                color = cs.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                        .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
                 ) {
                     BasicTextField(
                         value = input,
@@ -378,7 +359,7 @@ fun ChatScreen(
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (input.isEmpty()) {
                                     Text(
-                                        "Ask Openmi…",
+                                        "Ask Openmi to code, run, or build…",
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = cs.onSurfaceVariant.copy(alpha = 0.72f),
                                         maxLines = 1,
@@ -390,7 +371,7 @@ fun ChatScreen(
                         },
                     )
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     val activeModel = vm.models.firstOrNull { it.id == s.selectedModel }
                     val busy = vm.isAgentRunning
@@ -400,37 +381,15 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Left '+' quick action button
-                        Box {
-                            Surface(
-                                onClick = { vm.haptic(H.SELECTION); showPlusMenu = true },
-                                shape = CircleShape,
-                                color = cs.surfaceContainerHigh,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Sym.Add, "Actions", tint = cs.onSurface, modifier = Modifier.size(19.dp))
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = showPlusMenu,
-                                onDismissRequest = { showPlusMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("New Chat") },
-                                    leadingIcon = { Icon(Sym.Add, null, Modifier.size(18.dp)) },
-                                    onClick = { showPlusMenu = false; vm.createNewConversation() },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Workspace") },
-                                    leadingIcon = { Icon(Sym.FolderOpen, null, Modifier.size(18.dp)) },
-                                    onClick = { showPlusMenu = false; vm.currentTab = MainTab.WORKSPACE },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("BYOK Keys") },
-                                    leadingIcon = { Icon(Sym.Key, null, Modifier.size(18.dp)) },
-                                    onClick = { showPlusMenu = false; vm.showByokSheet = true },
-                                )
+                        // Native Android File Import into Workspace
+                        Surface(
+                            onClick = { vm.haptic(H.SELECTION); android.pickFilesToImport(vm.activeWorkspaceDir()) },
+                            shape = CircleShape,
+                            color = cs.surfaceContainerLowest,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Sym.FileUpload, "Import file", tint = cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
                             }
                         }
 
@@ -438,8 +397,7 @@ fun ChatScreen(
                         Surface(
                             onClick = { vm.haptic(H.SELECTION); vm.showModelSheet = true },
                             shape = Pill,
-                            color = cs.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.25f)),
+                            color = cs.surfaceContainerLowest,
                             modifier = Modifier.weight(1f, fill = false),
                         ) {
                             Row(
@@ -454,7 +412,7 @@ fun ChatScreen(
                                     color = cs.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 148.dp),
+                                    modifier = Modifier.widthIn(max = 156.dp),
                                 )
                                 Icon(Sym.ExpandMore, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
                             }
@@ -462,15 +420,15 @@ fun ChatScreen(
 
                         Spacer(Modifier.weight(1f))
 
-                        // Settings quick button
+                        // BYOK Quick Pill
                         Surface(
-                            onClick = { vm.haptic(H.SELECTION); vm.overlay = OverlayScreen.SETTINGS },
+                            onClick = { vm.haptic(H.SELECTION); vm.showByokSheet = true },
                             shape = CircleShape,
-                            color = cs.surfaceContainerHigh,
+                            color = cs.surfaceContainerLowest,
                             modifier = Modifier.size(38.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Sym.Tune, "Settings", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                Icon(Sym.Key, "BYOK", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             }
                         }
 
@@ -517,24 +475,6 @@ fun ChatScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun MenuGlyph(tint: androidx.compose.ui.graphics.Color) {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        horizontalAlignment = Alignment.Start,
-    ) {
-        repeat(3) {
-            Box(
-                Modifier
-                    .width(20.dp)
-                    .height(2.dp)
-                    .clip(CircleShape)
-                    .background(tint),
-            )
         }
     }
 }

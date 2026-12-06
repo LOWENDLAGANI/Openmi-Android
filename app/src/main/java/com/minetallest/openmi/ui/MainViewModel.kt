@@ -21,6 +21,8 @@ import com.minetallest.openmi.data.*
 import com.minetallest.openmi.termux.BootstrapState
 import com.minetallest.openmi.termux.LinuxDistro
 import com.minetallest.openmi.termux.OpenmiTerminalService
+import com.minetallest.openmi.update.AppReleaseInfo
+import com.minetallest.openmi.update.UpdateState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,8 +37,8 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 
-enum class MainTab { CHAT, TERMINAL, WORKSPACE, ABOUT }
-enum class OverlayScreen { NONE, SETTINGS, PLANS, ADMIN }
+enum class MainTab { HOME, CHAT, TERMINAL, WORKSPACE, SETTINGS }
+enum class OverlayScreen { NONE, PLANS, ADMIN, ABOUT }
 enum class H { LIGHT, MEDIUM, HEAVY, SELECTION, SUCCESS, WARNING, ERROR }
 
 private val HAPTICS = mapOf(
@@ -69,16 +71,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val shellEngine = app.shellEngine
     val toolExecutor = app.toolExecutor
     val api = app.api
+    val updater = app.updater
 
     val settings: StateFlow<AppSettings> = store.settings
     val session: StateFlow<AuthSession> = store.session
     val conversations: StateFlow<List<ChatConversation>> = store.conversations
     val bootstrapState: StateFlow<BootstrapState> = bootstrap.state
     val adminPassphrase: StateFlow<String> = store.adminPassphrase
+    val updateState: StateFlow<UpdateState> = updater.state
 
     val snackbar = SnackbarHostState()
 
-    var currentTab by mutableStateOf(MainTab.CHAT)
+    var currentTab by mutableStateOf(MainTab.HOME)
     var overlay by mutableStateOf(OverlayScreen.NONE)
     var navShown by mutableStateOf(true)
     var showPaletteMaker by mutableStateOf(false)
@@ -86,6 +90,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showModelSheet by mutableStateOf(false)
     var showByokSheet by mutableStateOf(false)
     var showLinuxSetup by mutableStateOf(false)
+    var showUpdateSheet by mutableStateOf(false)
+    var showAccountSheet by mutableStateOf(false)
+    var showSearchSheet by mutableStateOf(false)
+
+    var pendingChatDraft by mutableStateOf("")
+    var workspaceRefreshTick by mutableStateOf(0)
 
     // Auth UI state
     var authBusy by mutableStateOf(false)
@@ -146,6 +156,127 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (session.value.isSignedIn) {
             refreshAccountData()
         }
+        if (settings.value.autoCheckUpdates) {
+            checkForUpdates(manual = false)
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        viewModelScope.launch {
+            val found = updater.checkForUpdates(
+                autoDownloadOnWifi = settings.value.autoDownloadOnWifi,
+                silent = !manual,
+            )
+            if (manual) {
+                when (val st = updater.state.value) {
+                    is UpdateState.ReadyToInstall -> {
+                        showUpdateSheet = true
+                        showToast("Openmi ${st.release.versionTag} is ready to install")
+                    }
+                    is UpdateState.Available -> {
+                        showUpdateSheet = true
+                    }
+                    is UpdateState.UpToDate -> {
+                        showToast("Openmi v${st.checkedVersion} is up to date")
+                    }
+                    is UpdateState.Error -> {
+                        showToast("Update check failed: ${st.message}")
+                    }
+                    else -> if (found != null) showUpdateSheet = true
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate(release: AppReleaseInfo) {
+        viewModelScope.launch {
+            updater.downloadRelease(release)
+                .onSuccess {
+                    haptic(H.SUCCESS)
+                    showToast("Update ${release.versionTag} downloaded — tap Install")
+                }
+                .onFailure { err ->
+                    haptic(H.ERROR)
+                    showToast(err.message ?: "Download failed")
+                }
+        }
+    }
+
+    fun openPromptInChat(prompt: String, autoSend: Boolean = false) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        currentTab = MainTab.CHAT
+        overlay = OverlayScreen.NONE
+        if (autoSend && !isAgentRunning && session.value.isSignedIn) {
+            sendMessage(clean)
+        } else {
+            pendingChatDraft = if (pendingChatDraft.isBlank()) clean else "$pendingChatDraft\n\n$clean"
+        }
+    }
+
+    fun handleShortcut(target: String) {
+        overlay = OverlayScreen.NONE
+        when (target) {
+            "new_chat" -> {
+                createNewConversation()
+                currentTab = MainTab.CHAT
+            }
+            "terminal" -> {
+                currentTab = MainTab.TERMINAL
+            }
+            "files" -> {
+                currentTab = MainTab.WORKSPACE
+            }
+            "updates" -> {
+                currentTab = MainTab.SETTINGS
+                checkForUpdates(manual = true)
+            }
+            else -> currentTab = MainTab.HOME
+        }
+    }
+
+    fun importFilesToWorkspace(uris: List<Uri>, targetDir: File = activeWorkspaceDir()) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val imported = WorkspaceTransfer.importUrisIntoDir(app, uris, targetDir)
+            if (imported.isNotEmpty()) {
+                workspaceRefreshTick++
+                haptic(H.SUCCESS)
+                val label = if (imported.size == 1) imported.first().name else "${imported.size} files"
+                showToast("Imported $label into ${targetDir.name}")
+            } else {
+                showToast("Could not import selected file(s)")
+            }
+        }
+    }
+
+    fun exportWorkspaceToZip(destUri: Uri, sourceDir: File = activeWorkspaceDir()) {
+        viewModelScope.launch {
+            runCatching { WorkspaceTransfer.exportDirToZip(app, sourceDir, destUri) }
+                .onSuccess { count ->
+                    haptic(H.SUCCESS)
+                    showToast("Backed up $count file(s) from ${sourceDir.name}")
+                }
+                .onFailure { err ->
+                    haptic(H.ERROR)
+                    showToast(err.message ?: "Workspace backup failed")
+                }
+        }
+    }
+
+    fun restoreWorkspaceFromZip(zipUri: Uri, targetDir: File = activeWorkspaceDir()) {
+        viewModelScope.launch {
+            runCatching { WorkspaceTransfer.restoreZipIntoDir(app, zipUri, targetDir) }
+                .onSuccess { count ->
+                    workspaceRefreshTick++
+                    haptic(H.SUCCESS)
+                    showToast("Restored $count file(s) into ${targetDir.name}")
+                }
+                .onFailure { err ->
+                    haptic(H.ERROR)
+                    showToast(err.message ?: "Restore failed")
+                }
+        }
     }
 
     fun haptic(h: H) {
@@ -183,12 +314,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun back(): Boolean {
+        if (showSearchSheet) { showSearchSheet = false; return true }
+        if (showAccountSheet) { showAccountSheet = false; return true }
+        if (showUpdateSheet) { showUpdateSheet = false; return true }
         if (showPaletteMaker) { showPaletteMaker = false; return true }
         if (showHistorySheet) { showHistorySheet = false; return true }
         if (showModelSheet) { showModelSheet = false; return true }
         if (showByokSheet) { showByokSheet = false; return true }
         if (overlay != OverlayScreen.NONE) { overlay = OverlayScreen.NONE; return true }
-        if (currentTab != MainTab.CHAT) { currentTab = MainTab.CHAT; return true }
+        if (currentTab != MainTab.HOME) { currentTab = MainTab.HOME; return true }
         return false
     }
 

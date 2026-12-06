@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.minetallest.openmi.termux.BootstrapState
@@ -27,7 +28,10 @@ import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 
 @Composable
-fun TerminalScreen(vm: MainViewModel) {
+fun TerminalScreen(
+    vm: MainViewModel,
+    bottomPadding: Dp = 0.dp,
+) {
     val cs = MaterialTheme.colorScheme
     val s by vm.settings.collectAsState()
     val bootstrapState by vm.bootstrapState.collectAsState()
@@ -56,7 +60,9 @@ fun TerminalScreen(vm: MainViewModel) {
             .fillMaxSize()
             .background(Color(0xFF0A0B0F))
             .statusBarsPadding()
-            .imePadding(),
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(bottom = bottomPadding),
     ) {
         // Expressive Session & Toolbar Header
         Surface(color = cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {

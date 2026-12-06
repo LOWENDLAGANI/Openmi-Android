@@ -7,6 +7,7 @@ import com.minetallest.openmi.data.SettingsStore
 import com.minetallest.openmi.termux.OpenmiBootstrapManager
 import com.minetallest.openmi.termux.OpenmiPaths
 import com.minetallest.openmi.termux.OpenmiShellEngine
+import com.minetallest.openmi.update.OpenmiUpdater
 
 class OpenmiApp : Application() {
     lateinit var settingsStore: SettingsStore
@@ -21,6 +22,8 @@ class OpenmiApp : Application() {
         private set
     lateinit var api: OpenmiApi
         private set
+    lateinit var updater: OpenmiUpdater
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -30,5 +33,6 @@ class OpenmiApp : Application() {
         shellEngine = OpenmiShellEngine(paths)
         toolExecutor = OpenmiToolExecutor(paths, shellEngine)
         api = OpenmiApi { settingsStore.settings.value }
+        updater = OpenmiUpdater(this)
     }
 }

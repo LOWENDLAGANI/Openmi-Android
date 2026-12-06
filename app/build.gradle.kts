@@ -19,6 +19,20 @@ fun prop(key: String, default: String): String =
         ?: localProps?.getProperty(key)?.takeIf { it.isNotBlank() }
         ?: default
 
+val appVersionName = prop("OPENMI_VERSION_NAME", "1.2.0")
+val computedVersionCode = run {
+    val overrideCode = System.getenv("OPENMI_VERSION_CODE")?.toIntOrNull()
+    if (overrideCode != null && overrideCode > 0) {
+        overrideCode
+    } else {
+        val parts = appVersionName.removePrefix("v").substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+        val major = parts.getOrElse(0) { 1 }
+        val minor = parts.getOrElse(1) { 2 }
+        val patch = parts.getOrElse(2) { 0 }
+        (major * 10000 + minor * 100 + patch).coerceAtLeast(10200)
+    }
+}
+
 android {
     namespace = "com.minetallest.openmi"
     compileSdk = 37
@@ -30,8 +44,8 @@ android {
         // targetSdk 28 matches Termux GitHub/F-Droid builds so embedded ELF binaries execute freely
         @Suppress("ExpiredTargetSdkVersion")
         targetSdk = 28
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = computedVersionCode
+        versionName = appVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -41,20 +55,33 @@ android {
         val supabaseKey = prop("OPENMI_SUPABASE_KEY", "sb_publishable_5VfWWlMRio4X-dCfq8IZnw_oYPbh6db")
         val bootstrapRepo = prop("OPENMI_BOOTSTRAP_REPO", "LOWENDLAGANI/Openmi-Android")
         val bootstrapTag = prop("OPENMI_BOOTSTRAP_TAG", "bootstrap-latest")
+        val githubRepo = prop("OPENMI_GITHUB_REPO", "LOWENDLAGANI/Openmi-Android")
 
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_KEY", "\"$supabaseKey\"")
         buildConfigField("String", "BOOTSTRAP_REPO", "\"$bootstrapRepo\"")
         buildConfigField("String", "BOOTSTRAP_TAG", "\"$bootstrapTag\"")
+        buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
     }
 
     signingConfigs {
-        if (keystore != null) {
+        val envKeystorePath = System.getenv("OPENMI_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+        val resolvedStoreFile = envKeystorePath?.let { rootProject.file(it) }
+            ?: keystore?.getProperty("storeFile")?.let { rootProject.file(it) }
+        val resolvedStorePass = System.getenv("OPENMI_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+            ?: keystore?.getProperty("storePassword")
+        val resolvedKeyAlias = System.getenv("OPENMI_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+            ?: keystore?.getProperty("keyAlias")
+        val resolvedKeyPass = System.getenv("OPENMI_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+            ?: resolvedStorePass
+            ?: keystore?.getProperty("keyPassword")
+
+        if (resolvedStoreFile != null && resolvedStoreFile.exists() && !resolvedStorePass.isNullOrBlank() && !resolvedKeyAlias.isNullOrBlank()) {
             create("release") {
-                storeFile = rootProject.file(keystore.getProperty("storeFile"))
-                storePassword = System.getenv("OPENMI_STORE_PASSWORD") ?: keystore.getProperty("storePassword")
-                keyAlias = keystore.getProperty("keyAlias")
-                keyPassword = System.getenv("OPENMI_KEY_PASSWORD") ?: System.getenv("OPENMI_STORE_PASSWORD") ?: keystore.getProperty("keyPassword")
+                storeFile = resolvedStoreFile
+                storePassword = resolvedStorePass
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPass ?: resolvedStorePass
                 enableV1Signing = true
                 enableV2Signing = true
             }

@@ -232,7 +232,10 @@ fun AboutScreen(
                 icon = Sym.Settings, iconColor = cs.primary,
                 title = "Appearance & Terminal Settings",
                 subtitle = "14 palettes, Palette Maker, 5 docks, fonts & Termux",
-                onClick = { vm.overlay = OverlayScreen.SETTINGS },
+                onClick = {
+                    vm.overlay = OverlayScreen.NONE
+                    vm.currentTab = MainTab.SETTINGS
+                },
             )
             SettingRow(
                 i = idx++, n = totalRows,

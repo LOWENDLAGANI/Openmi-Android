@@ -18,31 +18,57 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.io.File
 
+private enum class FileFilter(val label: String) {
+    ALL("All"),
+    FOLDERS("Folders"),
+    CODE("Code"),
+    OTHER("Other"),
+}
+
+private val CODE_EXTS = setOf(
+    "kt", "kts", "java", "py", "js", "ts", "tsx", "jsx", "json", "xml", "yml", "yaml",
+    "html", "css", "sh", "bash", "md", "rs", "go", "c", "cpp", "h", "sql", "toml", "gradle",
+)
+
 @Composable
 fun WorkspaceScreen(
     vm: MainViewModel,
+    android: AndroidBridge,
     bottomPadding: Dp,
 ) {
     val cs = MaterialTheme.colorScheme
     val s by vm.settings.collectAsState()
     var currentDir by remember(s.activeWorkspacePath) { mutableStateOf(vm.activeWorkspaceDir()) }
     var refreshTick by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(FileFilter.ALL) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var editingFile by remember { mutableStateOf<File?>(null) }
 
-    val entries = remember(currentDir, refreshTick) {
+    val entries = remember(currentDir, refreshTick, vm.workspaceRefreshTick, searchQuery, filter) {
         currentDir.mkdirs()
+        val q = searchQuery.trim().lowercase()
         currentDir.listFiles().orEmpty()
+            .filter { f ->
+                val matchesQ = q.isEmpty() || f.name.lowercase().contains(q)
+                val matchesFilter = when (filter) {
+                    FileFilter.ALL -> true
+                    FileFilter.FOLDERS -> f.isDirectory
+                    FileFilter.CODE -> !f.isDirectory && f.extension.lowercase() in CODE_EXTS
+                    FileFilter.OTHER -> !f.isDirectory && f.extension.lowercase() !in CODE_EXTS
+                }
+                matchesQ && matchesFilter
+            }
             .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        // Expressive Top Header
+        // Google Expressive Top Header
         Row(
             Modifier
                 .fillMaxWidth()
                 .readableWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -55,7 +81,7 @@ fun WorkspaceScreen(
                 Icon(Sym.FolderFilled, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text("Workspace", style = MaterialTheme.typography.headlineSmallEmphasized)
+                Text("Files", style = MaterialTheme.typography.headlineSmallEmphasized)
                 Text(
                     currentDir.absolutePath.replace(vm.paths.homeDir.absolutePath, "~"),
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
@@ -78,14 +104,40 @@ fun WorkspaceScreen(
             }
         }
 
-        // Expressive Quick Action Pills
+        // Google Search Pill
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Filter files in ${currentDir.name}…") },
+            leadingIcon = { Icon(Sym.Search, null, Modifier.size(20.dp)) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) { Icon(Sym.Close, "Clear", Modifier.size(18.dp)) }
+                }
+            },
+            singleLine = true,
+            shape = Pill,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = cs.surfaceContainerHigh,
+                unfocusedContainerColor = cs.surfaceContainerHigh,
+                focusedBorderColor = cs.primary,
+                unfocusedBorderColor = cs.surfaceContainerHigh,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .readableWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+        )
+
+        // Expressive Action & Filter Strip (Native Android Import / Backup / Restore always visible)
         Row(
             Modifier
                 .fillMaxWidth()
                 .readableWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             val isHomeRoot = currentDir.canonicalPath == vm.paths.homeDir.canonicalPath
             if (!isHomeRoot && currentDir.parentFile != null) {
@@ -93,37 +145,76 @@ fun WorkspaceScreen(
                     currentDir = currentDir.parentFile!!
                 }
             }
-            Choice(on = true, label = "Use in AI Chat", icon = Sym.AutoAwesome) {
+            Choice(on = true, label = "Use in Chat", icon = Sym.AutoAwesome) {
                 vm.setWorkspaceDir(currentDir)
                 vm.currentTab = MainTab.CHAT
             }
-            Choice(on = false, label = "Open Terminal", icon = Sym.Terminal) {
+            Choice(on = false, label = "Terminal", icon = Sym.Terminal) {
                 vm.terminalService.value?.createSession(cwd = currentDir.absolutePath)
                 vm.currentTab = MainTab.TERMINAL
+            }
+            Choice(on = false, label = "Import", icon = Sym.FileUpload) {
+                android.pickFilesToImport(currentDir)
+            }
+            Choice(on = false, label = "Backup ZIP", icon = Sym.Backup) {
+                android.pickZipToExport(currentDir)
+            }
+            Choice(on = false, label = "Restore ZIP", icon = Sym.Restore) {
+                android.pickZipToRestore(currentDir)
+            }
+        }
+
+        // File Type Filter Chips
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .readableWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FileFilter.entries.forEach { f ->
+                val selected = filter == f
+                FilterChip(
+                    selected = selected,
+                    onClick = { vm.haptic(H.SELECTION); filter = f },
+                    label = { Text(f.label) },
+                    shape = Pill,
+                )
             }
         }
 
         if (entries.isEmpty()) {
             EmptyState(
                 icon = Sym.FolderOpen,
-                title = "Empty Workspace",
-                body = "Ask Openmi in Chat to scaffold a project, or create a new folder here.",
+                title = if (searchQuery.isNotBlank()) "No matching files" else "Empty Folder",
+                body = if (searchQuery.isNotBlank()) "Try clearing your filter or search query." else "Ask Openmi in Chat to scaffold a project, import files from Android, or create a new folder.",
                 modifier = Modifier.weight(1f),
                 action = {
-                    FilledTonalButton(
-                        onClick = { vm.haptic(H.SELECTION); showNewFolderDialog = true },
-                        shapes = ButtonDefaults.shapes(),
-                    ) {
-                        Icon(Sym.Add, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("New Project Folder")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { vm.haptic(H.SELECTION); showNewFolderDialog = true },
+                            shapes = ButtonDefaults.shapes(),
+                        ) {
+                            Icon(Sym.Add, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New Folder")
+                        }
+                        FilledTonalButton(
+                            onClick = { vm.haptic(H.SELECTION); android.pickFilesToImport(currentDir) },
+                            shapes = ButtonDefaults.shapes(),
+                        ) {
+                            Icon(Sym.FileUpload, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import")
+                        }
                     }
                 },
             )
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth().readableWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + 20.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomPadding + 24.dp),
             ) {
                 itemsIndexed(entries, key = { _, f -> f.absolutePath }) { idx, file ->
                     GroupItem(
@@ -182,7 +273,12 @@ fun WorkspaceScreen(
                                     )
                                 }
                             } else {
-                                Icon(Sym.ChevronRight, null, tint = cs.onSurfaceVariant)
+                                IconButton(
+                                    onClick = { vm.haptic(H.LIGHT); android.shareFile(file) },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Sym.Share, "Share", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -235,6 +331,7 @@ fun WorkspaceScreen(
     editingFile?.let { file ->
         FileEditorSheet(
             file = file,
+            onShare = { android.shareFile(file) },
             onSaved = {
                 vm.haptic(H.SUCCESS)
                 vm.showToast("Saved ${file.name}")
@@ -254,6 +351,7 @@ fun WorkspaceScreen(
 @Composable
 private fun FileEditorSheet(
     file: File,
+    onShare: () -> Unit,
     onSaved: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -282,7 +380,14 @@ private fun FileEditorSheet(
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
             modifier = Modifier.height(56.dp),
         ) {
-            Icon(Sym.DeleteOutline, null, Modifier.size(18.dp))
+            Icon(Sym.DeleteOutline, "Delete", Modifier.size(18.dp))
+        }
+        FilledTonalButton(
+            onClick = onShare,
+            shapes = ButtonDefaults.shapesFor(56.dp),
+            modifier = Modifier.height(56.dp),
+        ) {
+            Icon(Sym.Share, "Share", Modifier.size(18.dp))
         }
         CtaButton(
             text = "Save File",

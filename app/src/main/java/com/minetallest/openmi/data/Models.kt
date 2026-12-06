@@ -17,12 +17,12 @@ data class CustomPalette(
 
 @Serializable
 data class AppSettings(
-    val theme: String = "dark", // system | light | dusk | dark | oled
+    val theme: String = "system", // system | light | dusk | dark | oled
     val isOled: Boolean = false,
     val palette: String = "openmi",
-    val materialYouEnabled: Boolean = false,
+    val materialYouEnabled: Boolean = true,
     val customPalettes: List<CustomPalette> = emptyList(),
-    val appFont: String = "spaceGrotesk",
+    val appFont: String = "outfit",
     val fontScale: Float = 1.0f,
     val disableAnimations: Boolean = false,
     val hapticEnabled: Boolean = true,
@@ -37,6 +37,8 @@ data class AppSettings(
     val customSupabaseKey: String = "",
     val linuxSetupCompleted: Boolean = false,
     val installedLinuxDistro: String = "",
+    val autoCheckUpdates: Boolean = true,
+    val autoDownloadOnWifi: Boolean = true,
 )
 
 @Serializable
