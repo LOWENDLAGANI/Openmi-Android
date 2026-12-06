@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -146,6 +147,12 @@ fun OpenmiRoot(
                             }
                             if (vm.showByokSheet) {
                                 ByokProvidersSheet(vm = vm, onDismiss = { vm.showByokSheet = false })
+                            }
+                            if (vm.showAdminUnlockDialog) {
+                                AdminUnlockDialog(
+                                    vm = vm,
+                                    onDismiss = { vm.showAdminUnlockDialog = false },
+                                )
                             }
 
                             SnackbarHost(
@@ -797,49 +804,38 @@ private fun AccountQuickSheet(
     val session by vm.session.collectAsState()
 
     SheetTitle(
-        title = session.displayName.ifBlank { "Openmi Account" },
+        title = session.displayName.ifBlank { "Account" },
         icon = Sym.Person,
         subtitle = session.email.ifBlank { session.userId },
     )
     Spacer(Modifier.height(14.dp))
 
-    val rows = if (vm.hasAdminAccess) 5 else 4
-    var idx = 0
     SettingRow(
-        i = idx++, n = rows,
+        i = 0, n = 4,
         icon = Sym.AccountBalanceWallet, iconColor = Safe,
-        title = "Tokens & SociaBuzz Bundles",
-        subtitle = "${formatTokens(vm.credits.totalAvailableUnits)} available · Plan: ${vm.credits.plan.uppercase()}",
+        title = "Tokens & Plans",
+        subtitle = "${formatTokens(vm.credits.totalAvailableUnits)} · ${vm.credits.plan.uppercase()}",
         onClick = { close(); vm.overlay = OverlayScreen.PLANS },
     )
     SettingRow(
-        i = idx++, n = rows,
+        i = 1, n = 4,
         icon = Sym.Key, iconColor = cs.primary,
-        title = "BYOK AI Providers",
-        subtitle = "${vm.userProviders.size} saved provider(s)",
+        title = "BYOK Providers",
+        subtitle = "${vm.userProviders.size} saved",
         onClick = { close(); vm.showByokSheet = true },
     )
     SettingRow(
-        i = idx++, n = rows,
+        i = 2, n = 4,
         icon = Sym.Backup, iconColor = cs.secondary,
-        title = "Backup Workspace to ZIP",
-        subtitle = "Export ${vm.activeWorkspaceDir().name} to Android storage",
+        title = "Backup Workspace",
+        subtitle = vm.activeWorkspaceDir().name,
         onClick = { close(); android.pickZipToExport(vm.activeWorkspaceDir()) },
     )
-    if (vm.hasAdminAccess) {
-        SettingRow(
-            i = idx++, n = rows,
-            icon = Sym.AdminPanelSettings, iconColor = cs.tertiary,
-            title = "Admin Panel",
-            subtitle = "Users, grants, plans, providers & notices",
-            onClick = { close(); vm.loadAdminAll(); vm.overlay = OverlayScreen.ADMIN },
-        )
-    }
     SettingRow(
-        i = idx, n = rows,
+        i = 3, n = 4,
         icon = Sym.Info, iconColor = cs.primary,
-        title = "About Openmi & Admin Portal",
-        subtitle = "v${BuildConfig.VERSION_NAME} · GPL-3.0",
+        title = "About",
+        subtitle = "v${BuildConfig.VERSION_NAME}",
         onClick = { close(); vm.overlay = OverlayScreen.ABOUT },
     )
 
@@ -849,6 +845,50 @@ private fun AccountQuickSheet(
         icon = Sym.Close,
         tonal = true,
         onClick = { close(); vm.signOut() },
+    )
+}
+
+@Composable
+private fun AdminUnlockDialog(
+    vm: MainViewModel,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var pass by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            MorphBlob(listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Sunny), 0, 52.dp, cs.tertiaryContainer) {
+                Icon(Sym.AdminPanelSettings, null, Modifier.size(24.dp), tint = cs.onTertiaryContainer)
+            }
+        },
+        title = { Text("Admin", style = MaterialTheme.typography.headlineSmallEmphasized) },
+        text = {
+            OutlinedTextField(
+                value = pass,
+                onValueChange = { pass = it },
+                label = { Text("Passphrase") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    vm.haptic(H.SUCCESS)
+                    onDismiss()
+                    vm.unlockAdminWithPassphrase(pass)
+                    vm.overlay = OverlayScreen.ADMIN
+                },
+                enabled = pass.isNotBlank(),
+                shapes = ButtonDefaults.shapes(),
+            ) { Text("Unlock") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
     )
 }
 

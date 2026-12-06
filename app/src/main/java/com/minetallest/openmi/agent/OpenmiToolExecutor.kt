@@ -51,7 +51,6 @@ class OpenmiToolExecutor(
             paths.isLegacyTermuxInstalled -> "Termux bash (${paths.commandShellPath})"
             else -> "Android sh (/system/bin/sh)"
         }
-        val timeoutSec = settingsProvider().commandTimeoutSec.coerceIn(5, 300)
         val memory = paths.memoryFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
         return buildString {
             appendLine("## Runtime Environment")
@@ -67,7 +66,7 @@ class OpenmiToolExecutor(
                 appendLine("- TMPDIR: ${paths.tmpDir.absolutePath}")
             }
             appendLine("- Permission Mode: always-auto-run (all shell commands execute immediately without prompts)")
-            appendLine("- Command Timeout: ${timeoutSec}s per run_command (commands exceeding this limit are terminated; use run_in_background=true for long-running servers or watchers)")
+            appendLine("- Command Timeout: You choose timeout_ms (2000-600000 ms, default 30000 ms) on run_command based on expected runtime; use run_in_background=true for servers or long watchers.")
             appendLine("- Notes: Use relative paths inside the workspace; install missing CLI tools via the Linux package manager when needed.")
             if (memory.isNotBlank()) {
                 appendLine()
@@ -80,19 +79,19 @@ class OpenmiToolExecutor(
     fun summarizeCall(toolName: String, args: JsonObject): Pair<String, String> {
         fun str(k: String) = args[k]?.jsonPrimitive?.contentOrNull.orEmpty()
         return when (toolName) {
-            "run_command" -> "Run command" to str("command")
-            "read_task_output" -> "Read background task" to str("task_id")
-            "read_file" -> "Read file" to str("path")
-            "write_file" -> "Write file" to str("path")
-            "edit_file" -> "Edit file" to str("path")
-            "delete_file" -> "Delete file" to str("path")
-            "move_file" -> "Move file" to "${str("from")} -> ${str("to")}"
-            "list_dir" -> "List directory" to str("path").ifBlank { "." }
-            "grep" -> "Search text" to "${str("pattern")} in ${str("path").ifBlank { "." }}"
-            "glob" -> "Find files" to str("pattern")
-            "todo_write" -> "Update checklist" to "${args["todos"]?.jsonArray?.size ?: 0} items"
-            "memory_write" -> "Save memory" to str("mode").ifBlank { "append" }
-            "web_fetch" -> "Fetch URL" to str("url")
+            "run_command" -> "Run" to str("command")
+            "read_task_output" -> "Task log" to str("task_id")
+            "read_file" -> "Read" to str("path")
+            "write_file" -> "Write" to str("path")
+            "edit_file" -> "Edit" to str("path")
+            "delete_file" -> "Delete" to str("path")
+            "move_file" -> "Move" to "${str("from")} -> ${str("to")}"
+            "list_dir" -> "List" to str("path").ifBlank { "." }
+            "grep" -> "Search" to "${str("pattern")} in ${str("path").ifBlank { "." }}"
+            "glob" -> "Find" to str("pattern")
+            "todo_write" -> "Tasks" to "${args["todos"]?.jsonArray?.size ?: 0} items"
+            "memory_write" -> "Memory" to str("mode").ifBlank { "append" }
+            "web_fetch" -> "Fetch" to str("url")
             else -> toolName to args.toString().take(120)
         }
     }
@@ -133,14 +132,14 @@ class OpenmiToolExecutor(
     ): ToolExecutionOutput {
         val command = args.str("command").trim()
         if (command.isBlank()) return ToolExecutionOutput("Error: command is required.", exitCode = 1)
-        val userTimeoutSec = settingsProvider().commandTimeoutSec.coerceIn(5, 300)
         val requestedMs = args["timeout_ms"]?.jsonPrimitive?.longOrNull
-        val effectiveTimeoutMs = OpenmiShellEngine.resolveCommandTimeoutMs(requestedMs, userTimeoutSec)
+        val effectiveTimeoutMs = OpenmiShellEngine.resolveCommandTimeoutMs(requestedMs)
         val inBg = args["run_in_background"]?.jsonPrimitive?.booleanOrNull == true
         if (inBg) {
-            val bgMaxMs = maxOf(effectiveTimeoutMs * 3L, 180_000L).coerceAtMost(OpenmiShellEngine.MAX_TIMEOUT_MS)
+            val bgMaxMs = maxOf(effectiveTimeoutMs, OpenmiShellEngine.DEFAULT_BG_TIMEOUT_MS)
+                .coerceAtMost(OpenmiShellEngine.MAX_TIMEOUT_MS)
             val taskId = shellEngine.startBackgroundCommand(command, workspaceDir, bgMaxMs)
-            val msg = "Started background command (auto-timeout ${bgMaxMs / 1000}s).\ntask_id: $taskId\nUse read_task_output with task_id=\"$taskId\" to inspect logs."
+            val msg = "Started background command (timeout ${bgMaxMs / 1000}s).\ntask_id: $taskId\nUse read_task_output with task_id=\"$taskId\" to inspect logs."
             onLiveOutput(msg)
             return ToolExecutionOutput(msg, exitCode = 0)
         }

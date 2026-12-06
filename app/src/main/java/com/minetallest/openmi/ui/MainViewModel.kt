@@ -20,6 +20,7 @@ import com.minetallest.openmi.OpenmiApp
 import com.minetallest.openmi.data.*
 import com.minetallest.openmi.termux.BootstrapState
 import com.minetallest.openmi.termux.LinuxDistro
+import com.minetallest.openmi.termux.OpenmiShellEngine
 import com.minetallest.openmi.termux.OpenmiTerminalService
 import com.minetallest.openmi.update.AppReleaseInfo
 import com.minetallest.openmi.update.UpdateState
@@ -32,6 +33,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.UUID
@@ -93,6 +96,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showUpdateSheet by mutableStateOf(false)
     var showAccountSheet by mutableStateOf(false)
     var showSearchSheet by mutableStateOf(false)
+    var showAdminUnlockDialog by mutableStateOf(false)
+
+    private var logoTapCount = 0
+    private var lastLogoTapMs = 0L
 
     var pendingChatDraft by mutableStateOf("")
     var workspaceRefreshTick by mutableStateOf(0)
@@ -313,7 +320,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onLogoTap() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastLogoTapMs > 2500L) {
+            logoTapCount = 0
+        }
+        lastLogoTapMs = now
+        logoTapCount++
+        if (logoTapCount >= 10) {
+            logoTapCount = 0
+            haptic(H.SUCCESS)
+            if (hasAdminAccess) {
+                loadAdminAll()
+                overlay = OverlayScreen.ADMIN
+            } else {
+                showAdminUnlockDialog = true
+            }
+        }
+    }
+
     fun back(): Boolean {
+        if (showAdminUnlockDialog) { showAdminUnlockDialog = false; return true }
         if (showSearchSheet) { showSearchSheet = false; return true }
         if (showAccountSheet) { showAccountSheet = false; return true }
         if (showUpdateSheet) { showUpdateSheet = false; return true }
@@ -824,7 +851,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             for (tc in pendingTools) {
                 val (summary, inputPreview) = toolExecutor.summarizeCall(tc.toolName, tc.arguments)
                 val cmdTimeoutSec = if (tc.toolName == "run_command") {
-                    settings.value.commandTimeoutSec.coerceIn(5, 300)
+                    val reqMs = tc.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
+                    (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
                 } else 0
                 val item = ToolExecutionItem(
                     callId = tc.callId,

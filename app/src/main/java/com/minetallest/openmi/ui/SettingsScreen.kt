@@ -63,16 +63,17 @@ fun SettingsScreen(
         ) {
             Box(
                 Modifier
-                    .size(44.dp)
-                    .background(cs.primaryContainer, MaterialShapes.Cookie9Sided.toShape()),
+                    .size(42.dp)
+                    .springClick(MaterialShapes.Cookie9Sided.toShape()) { vm.onLogoTap() }
+                    .background(cs.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Sym.SettingsFilled, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
+                Icon(Sym.SettingsFilled, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(21.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text("Settings", style = MaterialTheme.typography.headlineSmallEmphasized)
                 Text(
-                    "Openmi v${BuildConfig.VERSION_NAME} · Material 3 Expressive",
+                    "v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelMedium,
                     color = cs.onSurfaceVariant,
                 )
@@ -84,7 +85,7 @@ fun SettingsScreen(
                 if (updateState is UpdateState.Checking) {
                     LoadingIndicator(Modifier.size(20.dp))
                 } else {
-                    Icon(Sym.SystemUpdate, "Check Updates")
+                    Icon(Sym.SystemUpdate, "Updates")
                 }
             }
         }
@@ -97,9 +98,9 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // ==================== App Updates (Always Visible!) ====================
+            // ==================== Updates ====================
             Column(Modifier.reveal(0)) {
-                SectionTitle("App Updates", subtitle = "GitHub Releases · Installed v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                SectionTitle("Updates")
                 UpdateBannerCard(
                     state = updateState,
                     onDownload = { vm.downloadUpdate(it) },
@@ -112,13 +113,13 @@ fun SettingsScreen(
                     icon = Sym.SystemUpdate, iconColor = Safe,
                     title = "Check for Updates",
                     subtitle = when (val st = updateState) {
-                        is UpdateState.Checking -> "Checking GitHub Releases…"
+                        is UpdateState.Checking -> "Checking…"
                         is UpdateState.UpToDate -> "Up to date (v${st.checkedVersion})"
-                        is UpdateState.Available -> "New release ${st.release.versionTag} available"
-                        is UpdateState.Downloading -> "Downloading ${st.release.versionTag} (${(st.progress * 100).toInt()}%)"
-                        is UpdateState.ReadyToInstall -> "${st.release.versionTag} ready to install"
-                        is UpdateState.Error -> "Last check failed: ${st.message}"
-                        else -> "Tap to check github.com/${BuildConfig.GITHUB_REPO}"
+                        is UpdateState.Available -> "${st.release.versionTag} available"
+                        is UpdateState.Downloading -> "Downloading ${(st.progress * 100).toInt()}%"
+                        is UpdateState.ReadyToInstall -> "${st.release.versionTag} ready"
+                        is UpdateState.Error -> st.message
+                        else -> "v${BuildConfig.VERSION_NAME}"
                     },
                     onClick = {
                         when (val st = updateState) {
@@ -131,8 +132,8 @@ fun SettingsScreen(
                 SettingRow(
                     i = 1, n = 3,
                     icon = Sym.Autorenew, iconColor = cs.primary,
-                    title = "Auto-check on Launch",
-                    subtitle = "Automatically check GitHub Releases when Openmi starts",
+                    title = "Auto-check",
+                    subtitle = "Check on launch",
                     trailing = {
                         PixelSwitch(
                             checked = s.autoCheckUpdates,
@@ -143,8 +144,8 @@ fun SettingsScreen(
                 SettingRow(
                     i = 2, n = 3,
                     icon = Sym.Wifi, iconColor = cs.secondary,
-                    title = "Auto-download on Wi-Fi",
-                    subtitle = "Download verified updates in the background on unmetered Wi-Fi",
+                    title = "Wi-Fi Auto-download",
+                    subtitle = "Download in background",
                     trailing = {
                         PixelSwitch(
                             checked = s.autoDownloadOnWifi,
@@ -154,27 +155,27 @@ fun SettingsScreen(
                 )
             }
 
-            // ==================== Visual Theme Picker ====================
+            // ==================== Theme ====================
             Column(Modifier.reveal(1)) {
-                SectionTitle("Theme", subtitle = "Tap any look to sweep it across the screen")
+                SectionTitle("Theme")
                 ThemePicker(vm, s)
             }
 
-            // ==================== Visual Palette Picker ====================
+            // ==================== Palette ====================
             Column(Modifier.reveal(2)) {
-                SectionTitle("Palette", subtitle = "14 Openmi schemes + OKLCH Palette Maker")
+                SectionTitle("Palette")
                 PalettePicker(vm, s)
             }
 
-            // ==================== Visual Dock Style Picker ====================
+            // ==================== Dock ====================
             Column(Modifier.reveal(3)) {
-                SectionTitle("Navigation Dock", subtitle = "Pick your persistent floating dock style")
+                SectionTitle("Dock")
                 DockStylePicker(vm, s)
             }
 
             // ==================== Typography & Motion ====================
             Column(Modifier.reveal(4)) {
-                SectionTitle("Typography & Motion", subtitle = "Google Fonts, scale, springs & tactile haptics")
+                SectionTitle("Typography & Motion")
 
                 // Font family picker chips
                 Surface(
@@ -184,7 +185,7 @@ fun SettingsScreen(
                 ) {
                     Column(Modifier.padding(vertical = 12.dp)) {
                         Text(
-                            "App Font · ${OPENMI_FONTS.firstOrNull { it.first == s.appFont }?.second ?: "Outfit"}",
+                            "Font · ${OPENMI_FONTS.firstOrNull { it.first == s.appFont }?.second ?: "Outfit"}",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         )
@@ -249,8 +250,8 @@ fun SettingsScreen(
                     SettingRow(
                         i = idx++, n = toggleCount,
                         icon = Sym.Palette, iconColor = cs.primary,
-                        title = "Material You (Dynamic Color)",
-                        subtitle = "Follow Google Pixel / Android wallpaper colors (Android 12+)",
+                        title = "Dynamic Color",
+                        subtitle = "Match wallpaper",
                         trailing = {
                             PixelSwitch(
                                 checked = s.materialYouEnabled,
@@ -266,8 +267,8 @@ fun SettingsScreen(
                 SettingRow(
                     i = idx++, n = toggleCount,
                     icon = Sym.Bolt, iconColor = Safe,
-                    title = "Haptic Feedback",
-                    subtitle = "Crisp Pixel-style tactile waveforms on taps and actions",
+                    title = "Haptics",
+                    subtitle = "Tactile feedback",
                     trailing = {
                         PixelSwitch(
                             checked = s.hapticEnabled,
@@ -278,8 +279,8 @@ fun SettingsScreen(
                 SettingRow(
                     i = idx, n = toggleCount,
                     icon = Sym.MotionPhotosOff, iconColor = Caution,
-                    title = "Disable Animations",
-                    subtitle = "Swap expressive springs for instant transitions",
+                    title = "Reduce Motion",
+                    subtitle = "Instant transitions",
                     trailing = {
                         PixelSwitch(
                             checked = s.disableAnimations,
@@ -289,67 +290,14 @@ fun SettingsScreen(
                 )
             }
 
-            // ==================== Embedded Linux & Android Storage ====================
+            // ==================== Linux & Storage ====================
             Column(Modifier.reveal(5)) {
-                SectionTitle("Linux & Android Storage", subtitle = "Package com.minetallest.openmi")
-
-                // AI Command Timeout selector
-                Surface(
-                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
-                    color = cs.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                ) {
-                    Column(Modifier.padding(vertical = 12.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TonalIcon(Sym.Timer, Caution, size = 36.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "AI Command Timeout",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                )
-                                Text(
-                                    "Auto-stop AI device commands exceeding ${s.commandTimeoutSec}s",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                )
-                            }
-                            Surface(shape = Pill, color = cs.primaryContainer) {
-                                Text(
-                                    "${s.commandTimeoutSec}s",
-                                    style = MaterialTheme.typography.labelMediumEmphasized,
-                                    color = cs.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            listOf(15, 30, 60, 120, 300).forEach { sec ->
-                                val label = if (sec >= 60 && sec % 60 == 0) "${sec / 60}m" else "${sec}s"
-                                Choice(on = s.commandTimeoutSec == sec, label = label) {
-                                    vm.updateSettings { it.copy(commandTimeoutSec = sec) }
-                                    vm.showToast("AI command timeout: $label")
-                                }
-                            }
-                        }
-                    }
-                }
-
+                SectionTitle("Linux & Storage")
                 SettingRow(
-                    i = 1, n = 6,
+                    i = 0, n = 5,
                     icon = Sym.Bolt, iconColor = Safe,
-                    title = "Keep CPU Awake (WakeLock)",
-                    subtitle = "Prevent Android from sleeping long builds & servers",
+                    title = "WakeLock",
+                    subtitle = "Keep CPU awake during builds",
                     trailing = {
                         PixelSwitch(
                             checked = s.terminalKeepAwake,
@@ -358,75 +306,61 @@ fun SettingsScreen(
                     },
                 )
                 SettingRow(
-                    i = 2, n = 6,
+                    i = 1, n = 5,
                     icon = Sym.Download, iconColor = cs.primary,
-                    title = "Set Up / Switch On-Device Linux",
-                    subtitle = "Arch: ${vm.paths.termuxArch} · ${if (vm.paths.isBootstrapInstalled) "Installed (${vm.paths.installedDistroId.ifBlank { "linux" }})" else "Not installed"}",
+                    title = "Linux Environment",
+                    subtitle = "${vm.paths.termuxArch} · ${if (vm.paths.isBootstrapInstalled) vm.paths.installedDistroId.ifBlank { "installed" } else "not installed"}",
                     onClick = { vm.openLinuxSetup() },
                 )
                 SettingRow(
-                    i = 3, n = 6,
+                    i = 2, n = 5,
                     icon = Sym.Backup, iconColor = cs.secondary,
-                    title = "Backup Workspace to ZIP",
-                    subtitle = "Export ${vm.activeWorkspaceDir().name} to Android Downloads / Drive",
+                    title = "Backup Workspace",
+                    subtitle = "Export ${vm.activeWorkspaceDir().name} as ZIP",
                     onClick = { android.pickZipToExport(vm.activeWorkspaceDir()) },
                 )
                 SettingRow(
-                    i = 4, n = 6,
+                    i = 3, n = 5,
                     icon = Sym.Restore, iconColor = cs.tertiary,
-                    title = "Restore Workspace from ZIP",
-                    subtitle = "Unpack a previously exported ZIP backup into ${vm.activeWorkspaceDir().name}",
+                    title = "Restore Workspace",
+                    subtitle = "Import ZIP into ${vm.activeWorkspaceDir().name}",
                     onClick = { android.pickZipToRestore(vm.activeWorkspaceDir()) },
                 )
                 SettingRow(
-                    i = 5, n = 6,
+                    i = 4, n = 5,
                     icon = Sym.RestartAlt, iconColor = cs.error,
-                    title = "Reset Linux Environment",
-                    subtitle = "Removes downloaded Linux rootfs while keeping your workspace projects",
+                    title = "Reset Linux",
+                    subtitle = "Keeps workspace files",
                     onClick = { vm.resetBootstrap() },
                 )
             }
 
-            // ==================== AI, Account, About & Admin ====================
+            // ==================== Account ====================
             Column(Modifier.reveal(6)) {
-                SectionTitle("AI, Account & Admin")
+                SectionTitle("Account")
                 SettingRow(
-                    i = 0, n = 5,
+                    i = 0, n = 4,
                     icon = Sym.Key, iconColor = cs.tertiary,
-                    title = "Custom & BYOK AI Providers",
-                    subtitle = "${vm.userProviders.size} saved provider(s)",
+                    title = "BYOK Providers",
+                    subtitle = "${vm.userProviders.size} saved",
                     onClick = { vm.showByokSheet = true },
                 )
                 SettingRow(
-                    i = 1, n = 5,
+                    i = 1, n = 4,
                     icon = Sym.AccountBalanceWallet, iconColor = Safe,
-                    title = "Tokens & SociaBuzz Bundles",
-                    subtitle = "Plan: ${vm.credits.plan.uppercase()} · Manage bundles",
+                    title = "Tokens & Plans",
+                    subtitle = vm.credits.plan.uppercase(),
                     onClick = { vm.overlay = OverlayScreen.PLANS },
                 )
                 SettingRow(
-                    i = 2, n = 5,
-                    icon = Sym.AdminPanelSettings, iconColor = cs.primary,
-                    title = "Admin Portal",
-                    subtitle = if (vm.hasAdminAccess) "Unlocked · Manage users, plans, AI providers & notices" else "Open About & Admin Portal",
-                    onClick = {
-                        if (vm.hasAdminAccess) {
-                            vm.loadAdminAll()
-                            vm.overlay = OverlayScreen.ADMIN
-                        } else {
-                            vm.overlay = OverlayScreen.ABOUT
-                        }
-                    },
-                )
-                SettingRow(
-                    i = 3, n = 5,
+                    i = 2, n = 4,
                     icon = Sym.Info, iconColor = cs.secondary,
-                    title = "About Openmi",
-                    subtitle = "v${BuildConfig.VERSION_NAME} · Open Source (GPL-3.0) & Links",
+                    title = "About",
+                    subtitle = "v${BuildConfig.VERSION_NAME}",
                     onClick = { vm.overlay = OverlayScreen.ABOUT },
                 )
                 SettingRow(
-                    i = 4, n = 5,
+                    i = 3, n = 4,
                     icon = Sym.Person, iconColor = cs.error,
                     title = "Sign Out",
                     subtitle = session.email.ifBlank { session.userId },

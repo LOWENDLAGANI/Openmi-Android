@@ -220,13 +220,15 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
 
         /**
          * Resolves the effective timeout for an AI device command:
-         * respects the user's configured timeout as the maximum ceiling while allowing
-         * shorter per-command timeouts requested by the AI.
+         * honors the AI's requested timeout_ms clamped to safe engine bounds (2s..600s),
+         * falling back to [defaultMs] (30s) when omitted.
          */
-        fun resolveCommandTimeoutMs(requestedMs: Long?, userDefaultSec: Int): Long {
-            val userCeilingMs = (userDefaultSec.coerceIn(5, 300)) * 1000L
-            if (requestedMs == null || requestedMs <= 0L) return userCeilingMs
-            return minOf(requestedMs, userCeilingMs).coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+        fun resolveCommandTimeoutMs(
+            requestedMs: Long?,
+            defaultMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
+        ): Long {
+            val base = if (requestedMs != null && requestedMs > 0L) requestedMs else defaultMs
+            return base.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
         }
 
         /** Keeps head + tail when output exceeds [maxChars], matching Openmi-cli's 16 KB cap. */

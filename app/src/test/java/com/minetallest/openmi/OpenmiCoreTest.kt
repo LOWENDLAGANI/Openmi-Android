@@ -79,13 +79,12 @@ class OpenmiCoreTest {
     }
 
     @Test
-    fun `OpenmiShellEngine resolves AI command timeouts within user ceiling`() {
-        assertEquals(30, AppSettings().commandTimeoutSec)
-        assertEquals(30_000L, OpenmiShellEngine.resolveCommandTimeoutMs(null, 30))
-        assertEquals(10_000L, OpenmiShellEngine.resolveCommandTimeoutMs(10_000L, 30))
-        assertEquals(30_000L, OpenmiShellEngine.resolveCommandTimeoutMs(120_000L, 30))
-        assertEquals(OpenmiShellEngine.MIN_TIMEOUT_MS, OpenmiShellEngine.resolveCommandTimeoutMs(500L, 30))
-        assertEquals(300_000L, OpenmiShellEngine.resolveCommandTimeoutMs(null, 999))
+    fun `OpenmiShellEngine resolves AI-chosen command timeouts within safe bounds`() {
+        assertEquals(30_000L, OpenmiShellEngine.resolveCommandTimeoutMs(null))
+        assertEquals(10_000L, OpenmiShellEngine.resolveCommandTimeoutMs(10_000L))
+        assertEquals(180_000L, OpenmiShellEngine.resolveCommandTimeoutMs(180_000L))
+        assertEquals(OpenmiShellEngine.MIN_TIMEOUT_MS, OpenmiShellEngine.resolveCommandTimeoutMs(500L))
+        assertEquals(OpenmiShellEngine.MAX_TIMEOUT_MS, OpenmiShellEngine.resolveCommandTimeoutMs(999_999L))
     }
 
     @Test

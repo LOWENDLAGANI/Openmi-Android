@@ -21,8 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -43,8 +41,6 @@ fun AboutScreen(
     val cs = MaterialTheme.colorScheme
     val session by vm.session.collectAsState()
     var flipped by remember { mutableStateOf(false) }
-    var tapCount by remember { mutableIntStateOf(0) }
-    var showPassphraseDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(flipped) {
         if (flipped) {
@@ -64,43 +60,22 @@ fun AboutScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 3D Flippable Hero Coin with spinning SoftBurst halo + orbiting tonal badges
+        // 3D Flippable Hero Logo Coin (10 taps triggers hidden admin)
         Column(
             Modifier.fillMaxWidth().reveal(0),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             OpenmiHeroCoin(
                 flipped = flipped,
-                hasAdmin = vm.hasAdminAccess,
                 onTap = {
-                    if (flipped) {
-                        vm.haptic(H.MEDIUM)
-                        if (vm.hasAdminAccess) {
-                            vm.loadAdminAll()
-                            vm.overlay = OverlayScreen.ADMIN
-                        } else {
-                            tapCount++
-                            if (tapCount >= 2) {
-                                tapCount = 0
-                                showPassphraseDialog = true
-                            } else {
-                                vm.showToast("Tap once more on the back to unlock Admin Portal")
-                            }
-                        }
-                    } else {
-                        vm.haptic(H.LIGHT)
-                        flipped = true
-                    }
+                    vm.haptic(H.LIGHT)
+                    flipped = !flipped
+                    vm.onLogoTap()
                 },
             )
             Text("Openmi", style = MaterialTheme.typography.displaySmallEmphasized, color = cs.onSurface)
             Text(
-                if (flipped) "Tap again for Admin Portal" else "Tap the coin to flip it",
-                style = MaterialTheme.typography.labelMedium,
-                color = cs.primary,
-            )
-            Text(
-                "v${BuildConfig.VERSION_NAME} · ${BuildConfig.APPLICATION_ID} · ${vm.paths.termuxArch}",
+                "v${BuildConfig.VERSION_NAME} · ${vm.paths.termuxArch}",
                 Modifier.padding(top = 4.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
@@ -108,7 +83,7 @@ fun AboutScreen(
             )
         }
 
-        // Animated Token & Plan Hero Card
+        // Token & Plan Card
         val c = vm.credits
         val (bg, fg) = tonal(cs.primary)
         var shown by remember { mutableStateOf(false) }
@@ -133,7 +108,7 @@ fun AboutScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(52.dp).background(fg.copy(alpha = 0.14f), MaterialShapes.Cookie9Sided.toShape()),
+                    Modifier.size(48.dp).background(fg.copy(alpha = 0.14f), MaterialShapes.Cookie9Sided.toShape()),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Sym.AccountBalanceWallet, null, tint = fg)
@@ -141,58 +116,25 @@ fun AboutScreen(
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(formatTokens(c.totalAvailableUnits) + " tokens", style = MaterialTheme.typography.titleLargeEmphasized, color = fg)
-                    Text("Plan: ${c.plan.uppercase()} · Tap to manage bundles", style = MaterialTheme.typography.bodyMedium, color = fg.copy(alpha = 0.85f))
+                    Text(c.plan.uppercase(), style = MaterialTheme.typography.labelMedium, color = fg.copy(alpha = 0.85f))
                 }
                 Icon(Sym.ChevronRight, null, tint = fg)
             }
             LinearWavyProgressIndicator(
                 progress = { prog },
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                 color = fg,
                 trackColor = fg.copy(alpha = 0.2f),
             )
         }
 
-        // Admin Portal Quick Banner when unlocked
-        if (vm.hasAdminAccess) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .reveal(2)
-                    .springClick(RoundedCornerShape(26.dp)) {
-                        vm.loadAdminAll()
-                        vm.overlay = OverlayScreen.ADMIN
-                    }
-                    .background(cs.tertiaryContainer)
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Box(
-                    Modifier.size(46.dp).background(cs.onTertiaryContainer.copy(alpha = 0.14f), MaterialShapes.Cookie6Sided.toShape()),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Sym.AdminPanelSettings, null, tint = cs.onTertiaryContainer)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("Admin Panel", style = MaterialTheme.typography.titleMediumEmphasized, color = cs.onTertiaryContainer)
-                    Text(
-                        "Users, token grants, plans, AI providers & announcements",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onTertiaryContainer.copy(alpha = 0.85f),
-                    )
-                }
-                Icon(Sym.ChevronRight, null, tint = cs.onTertiaryContainer)
-            }
-        }
-
-        // Morphing Shape Tiles for Open Source & Links
+        // Open Source Links
         Column(Modifier.fillMaxWidth().reveal(2)) {
-            SectionTitle("Open Source & Links", subtitle = "Press any tile to feel its shape morph")
+            SectionTitle("Links")
             val links = listOf(
-                Triple(Sym.BrandGitHub, "Openmi", Color(0xFF6366F1)) to "https://github.com/LOWENDLAGANI/Openmi-Android",
+                Triple(Sym.BrandGitHub, "GitHub", Color(0xFF6366F1)) to "https://github.com/LOWENDLAGANI/Openmi-Android",
                 Triple(Sym.Terminal, "Termux", Safe) to "https://github.com/termux/termux-app",
-                Triple(Sym.Public, "Cloud", Color(0xFF06B6D4)) to "https://www.openmi.space",
+                Triple(Sym.Public, "Web", Color(0xFF06B6D4)) to "https://www.openmi.space",
             )
             val tileShapes = remember {
                 listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Sunny, MaterialShapes.Pentagon)
@@ -211,101 +153,45 @@ fun AboutScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
-                            Modifier.size(64.dp).clip(MorphShape(morph, p)).background(tBg),
+                            Modifier.size(60.dp).clip(MorphShape(morph, p)).background(tBg),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(spec.first, spec.second, Modifier.size(28.dp), tint = tFg)
+                            Icon(spec.first, spec.second, Modifier.size(26.dp), tint = tFg)
                         }
-                        Text(spec.second, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
+                        Text(spec.second, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
         }
 
-        // Account & Controls
+        // Account
         Column(Modifier.fillMaxWidth().reveal(3)) {
-            SectionTitle("Account & Controls")
-            val totalRows = if (vm.hasAdminAccess) 3 else 4
-            var idx = 0
+            SectionTitle("Account")
             SettingRow(
-                i = idx++, n = totalRows,
+                i = 0, n = 3,
                 icon = Sym.Settings, iconColor = cs.primary,
-                title = "Appearance & Terminal Settings",
-                subtitle = "14 palettes, Palette Maker, 5 docks, fonts & Termux",
+                title = "Settings",
+                subtitle = "Theme, dock, fonts & Linux",
                 onClick = {
                     vm.overlay = OverlayScreen.NONE
                     vm.currentTab = MainTab.SETTINGS
                 },
             )
             SettingRow(
-                i = idx++, n = totalRows,
+                i = 1, n = 3,
                 icon = Sym.AccountBalanceWallet, iconColor = Safe,
-                title = "Tokens & SociaBuzz Bundles",
-                subtitle = "${formatTokens(vm.credits.totalAvailableUnits)} available · Plan: ${vm.credits.plan.uppercase()}",
+                title = "Tokens & Plans",
+                subtitle = "${formatTokens(vm.credits.totalAvailableUnits)} · ${vm.credits.plan.uppercase()}",
                 onClick = { vm.overlay = OverlayScreen.PLANS },
             )
             SettingRow(
-                i = idx++, n = totalRows,
+                i = 2, n = 3,
                 icon = Sym.Person, iconColor = cs.secondary,
-                title = session.email.ifBlank { "Signed-in Account" },
-                subtitle = "Connected to Openmi Cloud (${vm.api.baseUrl.removePrefix("https://")})",
+                title = session.email.ifBlank { "Account" },
+                subtitle = "Tap to sync",
                 onClick = { vm.refreshAccountData() },
             )
-            if (!vm.hasAdminAccess) {
-                SettingRow(
-                    i = idx, n = totalRows,
-                    icon = Sym.AdminPanelSettings, iconColor = cs.tertiary,
-                    title = "Admin Portal",
-                    subtitle = "Unlock with administrator account or operator passphrase",
-                    onClick = { showPassphraseDialog = true },
-                )
-            }
         }
-    }
-
-    if (showPassphraseDialog) {
-        var pass by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showPassphraseDialog = false },
-            icon = {
-                MorphBlob(listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Sunny), 0, 56.dp, cs.tertiaryContainer) {
-                    Icon(Sym.AdminPanelSettings, null, Modifier.size(26.dp), tint = cs.onTertiaryContainer)
-                }
-            },
-            title = { Text("Admin Access", style = MaterialTheme.typography.headlineSmallEmphasized) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Enter your Openmi operator ADMIN_PASSPHRASE (or sign in with an admin account).",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    OutlinedTextField(
-                        value = pass,
-                        onValueChange = { pass = it },
-                        label = { Text("Admin Passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        vm.haptic(H.SUCCESS)
-                        showPassphraseDialog = false
-                        vm.unlockAdminWithPassphrase(pass)
-                        vm.overlay = OverlayScreen.ADMIN
-                    },
-                    enabled = pass.isNotBlank(),
-                    shapes = ButtonDefaults.shapes(),
-                ) { Text("Unlock") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPassphraseDialog = false }) { Text("Cancel") }
-            },
-        )
     }
 }
 
@@ -313,7 +199,6 @@ fun AboutScreen(
 @Composable
 private fun OpenmiHeroCoin(
     flipped: Boolean,
-    hasAdmin: Boolean,
     onTap: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -341,10 +226,10 @@ private fun OpenmiHeroCoin(
         Sym.Palette to Color(0xFFA855F7),
     )
 
-    Box(Modifier.size(260.dp, 200.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(240.dp, 184.dp), contentAlignment = Alignment.Center) {
         Box(
             Modifier
-                .size(176.dp)
+                .size(164.dp)
                 .graphicsLayer { rotationZ = spin }
                 .background(cs.primary.copy(alpha = 0.24f), burstShape),
         )
@@ -352,11 +237,11 @@ private fun OpenmiHeroCoin(
             val (bg, fg) = tonal(accent)
             Box(
                 Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .graphicsLayer {
                         val a = Math.toRadians((spin * 2f + i * 120f).toDouble())
-                        translationX = (cos(a) * 110.dp.toPx()).toFloat()
-                        translationY = (sin(a) * 68.dp.toPx()).toFloat()
+                        translationX = (cos(a) * 102.dp.toPx()).toFloat()
+                        translationY = (sin(a) * 62.dp.toPx()).toFloat()
                         val z = sin(a).toFloat()
                         scaleX = 0.85f + 0.2f * z
                         scaleY = scaleX
@@ -366,13 +251,13 @@ private fun OpenmiHeroCoin(
                     .background(bg),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(ic, null, Modifier.size(20.dp), tint = fg)
+                Icon(ic, null, Modifier.size(18.dp), tint = fg)
             }
         }
 
         Box(
             Modifier
-                .size(128.dp)
+                .size(120.dp)
                 .graphicsLayer {
                     rotationY = if (rot > 90f) rot - 180f else rot
                     cameraDistance = 12 * density
@@ -384,7 +269,7 @@ private fun OpenmiHeroCoin(
         ) {
             if (rot <= 90f) {
                 Box(Modifier.fillMaxSize().background(cs.primaryContainer), contentAlignment = Alignment.Center) {
-                    Icon(Sym.Terminal, "Openmi", Modifier.size(54.dp), tint = cs.onPrimaryContainer)
+                    Icon(Sym.Terminal, "Openmi", Modifier.size(50.dp), tint = cs.onPrimaryContainer)
                 }
             } else {
                 Column(
@@ -392,10 +277,10 @@ private fun OpenmiHeroCoin(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(Sym.AdminPanelSettings, null, Modifier.size(36.dp), tint = cs.onTertiaryContainer)
+                    Icon(Sym.AutoAwesome, null, Modifier.size(34.dp), tint = cs.onTertiaryContainer)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        if (hasAdmin) "Admin\nPanel" else "GPL-3.0\nM3E",
+                        "GPL-3.0\nv${BuildConfig.VERSION_NAME}",
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.labelMediumEmphasized,
                         color = cs.onTertiaryContainer,
