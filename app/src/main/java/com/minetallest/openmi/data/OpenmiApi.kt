@@ -335,8 +335,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
 
     suspend fun adminCheckAccess(accessToken: String, passphrase: String): Boolean = withContext(Dispatchers.IO) {
         val payload = buildJsonObject { put("action", "whoami") }
-        val res = runCatching { executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject }.getOrNull()
-        res?.get("is_admin")?.jsonPrimitive?.booleanOrNull == true
+        val res = executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject
+        res["is_admin"]?.jsonPrimitive?.booleanOrNull == true
     }
 
     suspend fun adminDashboard(accessToken: String, passphrase: String): AdminDashboardStats = withContext(Dispatchers.IO) {
