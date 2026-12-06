@@ -48,9 +48,14 @@ jobs:
           OPENMI_KEYSTORE_BASE64: ${{ secrets.OPENMI_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$OPENMI_KEYSTORE_BASE64" ]; then
-            echo "$OPENMI_KEYSTORE_BASE64" | base64 -d > openmi-release.jks
-            echo "OPENMI_KEYSTORE_PATH=openmi-release.jks" >> "$GITHUB_ENV"
-            echo "Release keystore decoded successfully."
+            CLEAN_B64="$(printf '%s' "$OPENMI_KEYSTORE_BASE64" | tr -d '[:space:]\"'\''')"
+            if printf '%s' "$CLEAN_B64" | base64 -d > openmi-release.jks 2>/dev/null && [ -s openmi-release.jks ]; then
+              echo "OPENMI_KEYSTORE_PATH=openmi-release.jks" >> "$GITHUB_ENV"
+              echo "Release keystore decoded successfully."
+            else
+              rm -f openmi-release.jks
+              echo "::warning::OPENMI_KEYSTORE_BASE64 secret is not valid base64! Falling back to debug signing. Re-encode your keystore with 'base64 -w 0 openmi-release.jks' and update the secret."
+            fi
           else
             echo "::warning::OPENMI_KEYSTORE_BASE64 secret not set! Release APK will fall back to an ephemeral debug key, which causes Android package signature conflicts on upgrade. Run scripts/generate-keystore.sh and configure GitHub Secrets."
           fi
