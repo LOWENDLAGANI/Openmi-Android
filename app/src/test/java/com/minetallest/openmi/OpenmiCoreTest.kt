@@ -124,4 +124,69 @@ class OpenmiCoreTest {
         val picked = com.minetallest.openmi.update.OpenmiUpdater.pickReleaseApk(assets)
         assertEquals("app-release.apk", picked?.name)
     }
+
+    @Test
+    fun `OpenmiPaths mapGuestPathToHost maps PRoot guest paths and preserves Android host paths`() {
+        val base = java.io.File("/tmp/openmi-test-files")
+        val projects = java.io.File(base, "projects")
+        val home = java.io.File(base, "home")
+        val tmp = java.io.File(base, "tmp")
+        val rootfs = java.io.File(base, "linux/rootfs")
+
+        assertEquals(
+            java.io.File(projects, "app/Main.kt"),
+            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
+                "/workspace/app/Main.kt", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
+            ),
+        )
+        assertEquals(
+            java.io.File(home, "notes.md"),
+            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
+                "/home/openmi/notes.md", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
+            ),
+        )
+        assertEquals(
+            java.io.File(tmp, "out.log"),
+            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
+                "/tmp/out.log", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
+            ),
+        )
+        assertEquals(
+            java.io.File(rootfs, "root/.bashrc"),
+            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
+                "/root/.bashrc", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
+            ),
+        )
+        assertEquals(
+            null,
+            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
+                "/data/user/0/com.minetallest.openmi/files/projects/a.kt", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
+            ),
+        )
+        assertEquals(
+            null,
+            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
+                "/sdcard/Download/test.txt", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `OpenmiToolExecutor compileGrepMatcher supports regex, ignoreCase, and invalid-regex literal fallback`() {
+        val fnRegex = OpenmiToolExecutor.compileGrepMatcher("""fun\s+build\w+\(""")
+        assertTrue(fnRegex("private fun buildProotArgs(x: Int)"))
+        assertFalse(fnRegex("val buildProotArgs = 1"))
+
+        val ciRegex = OpenmiToolExecutor.compileGrepMatcher("todo|fixme", ignoreCase = true)
+        assertTrue(ciRegex("// FIXME: refactor"))
+        assertFalse(ciRegex("// done"))
+
+        val invalidFallback = OpenmiToolExecutor.compileGrepMatcher("arr[0")
+        assertTrue(invalidFallback("val x = arr[0]"))
+        assertFalse(invalidFallback("val x = arr"))
+
+        val literal = OpenmiToolExecutor.compileGrepMatcher("a.*b", literalOnly = true)
+        assertTrue(literal("pattern = a.*b"))
+        assertFalse(literal("axxxb"))
+    }
 }

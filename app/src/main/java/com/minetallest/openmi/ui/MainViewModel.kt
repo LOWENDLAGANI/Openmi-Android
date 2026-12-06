@@ -25,7 +25,9 @@ import com.minetallest.openmi.termux.OpenmiTerminalService
 import com.minetallest.openmi.update.AppReleaseInfo
 import com.minetallest.openmi.update.UpdateState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -765,7 +767,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun runAgentLoop(convId: String) {
         val workspaceDir = activeWorkspaceDir()
         val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
-        val maxSteps = if (credits.isPaid) 40 else 25
 
         // Build wire message history sent to /functions/v1/chat
         val wireMessages = mutableListOf<JsonObject>()
@@ -804,7 +805,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        for (step in 1..maxSteps) {
+        while (true) {
+            currentCoroutineContext().ensureActive()
             val token = validAccessToken()
             val pendingTools = mutableListOf<ChatStreamEvent.ToolCall>()
             val turnText = StringBuilder()

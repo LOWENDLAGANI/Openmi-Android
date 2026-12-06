@@ -225,24 +225,52 @@ class OpenmiToolExecutor(
         val pattern = args.str("pattern")
         if (pattern.isBlank()) return ToolExecutionOutput("Error: pattern is required.", exitCode = 1)
         val root = resolvePath(workspaceDir, args.str("path").ifBlank { "." })
-        val caseSensitive = args["case_sensitive"]?.jsonPrimitive?.booleanOrNull != false
+        if (!root.exists()) return ToolExecutionOutput("Error: Path not found: ${root.path}", exitCode = 1)
+
+        val ignoreCase = args["ignore_case"]?.jsonPrimitive?.booleanOrNull
+            ?: args["case_insensitive"]?.jsonPrimitive?.booleanOrNull
+            ?: (args["case_sensitive"]?.jsonPrimitive?.booleanOrNull == false)
+        val literalOnly = args["fixed_strings"]?.jsonPrimitive?.booleanOrNull == true ||
+            args["literal"]?.jsonPrimitive?.booleanOrNull == true
         val maxResults = (args["max_results"]?.jsonPrimitive?.intOrNull ?: 60).coerceIn(1, 200)
+        val contextLines = (args["context"]?.jsonPrimitive?.intOrNull
+            ?: args["context_lines"]?.jsonPrimitive?.intOrNull
+            ?: 0).coerceIn(0, 5)
         val include = args.str("include")
         val includeRegex = include.takeIf { it.isNotBlank() }?.let { globToRegex(it) }
+        val matcher = compileGrepMatcher(pattern, ignoreCase = ignoreCase, literalOnly = literalOnly)
         val matches = mutableListOf<String>()
 
+        val skipDirs = setOf(".git", "node_modules", "build", ".gradle", "dist", "target", "__pycache__")
         val files = if (root.isFile) sequenceOf(root) else root.walkTopDown()
-            .onEnter { it.name != ".git" && it.name != "node_modules" && it.name != "build" }
-            .filter { it.isFile && it.length() < 2 * 1024 * 1024 }
+            .onEnter { it.name !in skipDirs }
+            .filter { it.isFile && it.length() < 2 * 1024 * 1024 && !isLikelyBinary(it) }
 
         for (file in files) {
             if (includeRegex != null && !includeRegex.matches(file.name)) continue
+            val relPath = file.relativeToOrSelf(workspaceDir).path
             runCatching {
-                file.useLines { seq ->
-                    seq.forEachIndexed { idx, line ->
+                if (contextLines == 0) {
+                    file.useLines { seq ->
+                        seq.forEachIndexed { idx, line ->
+                            if (matches.size >= maxResults) return@forEachIndexed
+                            if (matcher(line)) {
+                                matches.add("$relPath:${idx + 1}: ${line.take(240)}")
+                            }
+                        }
+                    }
+                } else {
+                    val allLines = file.readLines()
+                    allLines.forEachIndexed { idx, line ->
                         if (matches.size >= maxResults) return@forEachIndexed
-                        if (line.contains(pattern, ignoreCase = !caseSensitive)) {
-                            matches.add("${file.relativeToOrSelf(workspaceDir).path}:${idx + 1}: ${line.take(240)}")
+                        if (matcher(line)) {
+                            val start = (idx - contextLines).coerceAtLeast(0)
+                            val end = (idx + contextLines).coerceAtMost(allLines.lastIndex)
+                            val block = (start..end).joinToString("\n") { i ->
+                                val sep = if (i == idx) ":" else "-"
+                                "$relPath$sep${i + 1}$sep ${allLines[i].take(240)}"
+                            }
+                            matches.add(block)
                         }
                     }
                 }
@@ -251,6 +279,18 @@ class OpenmiToolExecutor(
         }
         return ToolExecutionOutput(matches.joinToString("\n").ifBlank { "No matches found." }, exitCode = 0)
     }
+
+    private fun isLikelyBinary(file: File): Boolean = runCatching {
+        file.inputStream().use { input ->
+            val buf = ByteArray(1024)
+            val n = input.read(buf)
+            if (n <= 0) return false
+            for (i in 0 until n) {
+                if (buf[i].toInt() == 0) return true
+            }
+            false
+        }
+    }.getOrDefault(false)
 
     private fun execGlob(args: JsonObject, workspaceDir: File): ToolExecutionOutput {
         val pattern = args.str("pattern").ifBlank { "*" }
@@ -315,12 +355,12 @@ class OpenmiToolExecutor(
     private fun resolvePath(workspaceDir: File, rawPath: String): File {
         val trimmed = rawPath.trim()
         if (trimmed.isEmpty() || trimmed == ".") return workspaceDir
-        val expanded = if (trimmed.startsWith("~/")) {
-            File(paths.homeDir, trimmed.removePrefix("~/"))
-        } else if (trimmed.startsWith("/")) {
-            File(trimmed)
-        } else {
-            File(workspaceDir, trimmed)
+        val homeBase = if (paths.isLinuxRootfsInstalled) File(paths.rootfsDir, "root") else paths.homeDir
+        val expanded = when {
+            trimmed == "~" -> homeBase
+            trimmed.startsWith("~/") -> File(homeBase, trimmed.removePrefix("~/"))
+            trimmed.startsWith("/") -> paths.mapGuestPathToHost(trimmed) ?: File(trimmed)
+            else -> File(workspaceDir, trimmed)
         }
         return expanded.canonicalFile
     }
@@ -328,6 +368,25 @@ class OpenmiToolExecutor(
     private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull.orEmpty()
 
     companion object {
+        fun compileGrepMatcher(
+            pattern: String,
+            ignoreCase: Boolean = false,
+            literalOnly: Boolean = false,
+        ): (String) -> Boolean {
+            if (literalOnly) {
+                return { line -> line.contains(pattern, ignoreCase = ignoreCase) }
+            }
+            val regex = runCatching {
+                val opts = if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
+                Regex(pattern, opts)
+            }.getOrNull()
+            return if (regex != null) {
+                { line -> regex.containsMatchIn(line) }
+            } else {
+                { line -> line.contains(pattern, ignoreCase = ignoreCase) }
+            }
+        }
+
         fun globToRegex(glob: String): Regex {
             val sb = StringBuilder("^")
             var i = 0

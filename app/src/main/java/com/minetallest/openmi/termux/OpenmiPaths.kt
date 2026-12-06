@@ -140,6 +140,21 @@ class OpenmiPaths(context: Context) {
     }
 
     /**
+     * Maps a PRoot guest path (`/workspace/...`, `/home/openmi/...`, `/tmp/...`, or rootfs paths
+     * like `/root/...`, `/etc/...`) back to its host [File]. Returns `null` if [guestPath] is not
+     * an absolute guest path or is already an Android host path.
+     */
+    fun mapGuestPathToHost(guestPath: String): File? = mapGuestPathToHost(
+        guestPath = guestPath,
+        filesDir = filesDir,
+        projectsDir = projectsDir,
+        homeDir = homeDir,
+        tmpDir = tmpDir,
+        rootfsDir = rootfsDir,
+        isLinuxRootfsInstalled = isLinuxRootfsInstalled,
+    )
+
+    /**
      * Builds the PRoot argument list (excluding executable itself) to run a command or interactive
      * login shell inside [rootfsDir].
      */
@@ -221,4 +236,35 @@ class OpenmiPaths(context: Context) {
 
     fun buildEnvironmentArray(): Array<String> =
         buildEnvironmentMap().entries.map { "${it.key}=${it.value}" }.toTypedArray()
+
+    companion object {
+        fun mapGuestPathToHost(
+            guestPath: String,
+            filesDir: File,
+            projectsDir: File,
+            homeDir: File,
+            tmpDir: File,
+            rootfsDir: File,
+            isLinuxRootfsInstalled: Boolean,
+        ): File? {
+            val p = guestPath.trim()
+            if (!p.startsWith("/")) return null
+            val filesPath = runCatching { filesDir.canonicalPath }.getOrDefault(filesDir.absolutePath)
+            if (p == filesPath || p.startsWith("$filesPath/") ||
+                p.startsWith("/data/") || p.startsWith("/storage/") || p.startsWith("/sdcard")
+            ) {
+                return null
+            }
+            return when {
+                p == "/workspace" -> projectsDir
+                p.startsWith("/workspace/") -> File(projectsDir, p.removePrefix("/workspace/"))
+                p == "/home/openmi" -> homeDir
+                p.startsWith("/home/openmi/") -> File(homeDir, p.removePrefix("/home/openmi/"))
+                p == "/tmp" -> tmpDir
+                p.startsWith("/tmp/") -> File(tmpDir, p.removePrefix("/tmp/"))
+                isLinuxRootfsInstalled -> File(rootfsDir, p.removePrefix("/"))
+                else -> null
+            }
+        }
+    }
 }
