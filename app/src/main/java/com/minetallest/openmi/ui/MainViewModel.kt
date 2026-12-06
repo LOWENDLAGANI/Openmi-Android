@@ -37,7 +37,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 
-enum class MainTab { HOME, CHAT, TERMINAL, WORKSPACE, SETTINGS }
+enum class MainTab { CHAT, TERMINAL, WORKSPACE, SETTINGS }
 enum class OverlayScreen { NONE, PLANS, ADMIN, ABOUT }
 enum class H { LIGHT, MEDIUM, HEAVY, SELECTION, SUCCESS, WARNING, ERROR }
 
@@ -82,7 +82,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val snackbar = SnackbarHostState()
 
-    var currentTab by mutableStateOf(MainTab.HOME)
+    var currentTab by mutableStateOf(MainTab.CHAT)
     var overlay by mutableStateOf(OverlayScreen.NONE)
     var navShown by mutableStateOf(true)
     var showPaletteMaker by mutableStateOf(false)
@@ -231,7 +231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentTab = MainTab.SETTINGS
                 checkForUpdates(manual = true)
             }
-            else -> currentTab = MainTab.HOME
+            else -> currentTab = MainTab.CHAT
         }
     }
 
@@ -322,7 +322,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (showModelSheet) { showModelSheet = false; return true }
         if (showByokSheet) { showByokSheet = false; return true }
         if (overlay != OverlayScreen.NONE) { overlay = OverlayScreen.NONE; return true }
-        if (currentTab != MainTab.HOME) { currentTab = MainTab.HOME; return true }
+        if (currentTab != MainTab.CHAT) { currentTab = MainTab.CHAT; return true }
         return false
     }
 

@@ -61,7 +61,6 @@ private data class NavDest(
 )
 
 private val MAIN_DESTS = listOf(
-    NavDest(MainTab.HOME, "Home", Sym.Home, Sym.HomeFilled),
     NavDest(MainTab.CHAT, "Chat", Sym.AutoAwesome, Sym.AutoAwesome),
     NavDest(MainTab.TERMINAL, "Shell", Sym.Terminal, Sym.Terminal),
     NavDest(MainTab.WORKSPACE, "Files", Sym.Folder, Sym.FolderFilled),
@@ -69,7 +68,6 @@ private val MAIN_DESTS = listOf(
 )
 
 private val DOCK_SHAPES = listOf(
-    MaterialShapes.Cookie9Sided,
     MaterialShapes.Sunny,
     MaterialShapes.Clover4Leaf,
     MaterialShapes.Flower,
@@ -262,11 +260,6 @@ private fun MainShell(
                 ) { tab ->
                     saved.SaveableStateProvider(tab.name) {
                         when (tab) {
-                            MainTab.HOME -> HomeScreen(
-                                vm = vm,
-                                android = android,
-                                bottomPadding = bottomDockReserve,
-                            )
                             MainTab.CHAT -> ChatScreen(
                                 vm = vm,
                                 android = android,
@@ -290,7 +283,7 @@ private fun MainShell(
                     }
                 }
 
-                // Consistent Persistent Google Floating Pill Dock across all 5 tabs
+                // Consistent Persistent Google Floating Pill Dock across all 4 tabs
                 if (!wide) {
                     OpenmiFloatingDock(
                         current = vm.currentTab,
@@ -432,7 +425,7 @@ private fun NavIcon(dest: NavDest, on: Boolean) {
 }
 
 /**
- * Persistent Google / M3 Expressive Floating Pill Dock across all 5 tabs.
+ * Persistent Google / M3 Expressive Floating Pill Dock across all 4 tabs.
  */
 @Composable
 private fun OpenmiFloatingDock(

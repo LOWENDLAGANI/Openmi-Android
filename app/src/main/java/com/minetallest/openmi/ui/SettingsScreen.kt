@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.data.AppSettings
 import com.minetallest.openmi.update.UpdateState
+import java.io.File
 import kotlin.math.roundToInt
 
 private val DOCK_STYLES = listOf(
@@ -634,5 +635,123 @@ private fun DockStylePicker(vm: MainViewModel, s: AppSettings) {
                 )
             }
         }
+    }
+}
+
+@Composable
+fun UpdateBannerCard(
+    state: UpdateState,
+    onDownload: (com.minetallest.openmi.update.AppReleaseInfo) -> Unit,
+    onInstall: (File) -> Unit,
+    onOpenDetails: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    when (state) {
+        is UpdateState.Available -> {
+            Surface(
+                onClick = onOpenDetails,
+                shape = RoundedCornerShape(28.dp),
+                color = cs.primaryContainer,
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier.size(42.dp).background(cs.primary, MaterialShapes.Cookie9Sided.toShape()),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Sym.SystemUpdate, null, tint = cs.onPrimary, modifier = Modifier.size(22.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Update ${state.release.versionTag}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = cs.onPrimaryContainer,
+                        )
+                        Text(
+                            state.release.notes.lineSequence().firstOrNull()?.take(60) ?: "New Openmi release available",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onPrimaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Button(
+                        onClick = { onDownload(state.release) },
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Text("Update")
+                    }
+                }
+            }
+        }
+        is UpdateState.Downloading -> {
+            Surface(
+                onClick = onOpenDetails,
+                shape = RoundedCornerShape(28.dp),
+                color = cs.surfaceContainerHigh,
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Sym.Downloading, null, tint = cs.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Downloading ${state.release.versionTag}… ${(state.progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    LinearWavyProgressIndicator(
+                        progress = { state.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+        is UpdateState.ReadyToInstall -> {
+            Surface(
+                onClick = { onInstall(state.apkFile) },
+                shape = RoundedCornerShape(28.dp),
+                color = tonal(Safe).first,
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier.size(42.dp).background(Safe, MaterialShapes.Cookie9Sided.toShape()),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Sym.DownloadDone, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Openmi ${state.release.versionTag} ready",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = tonal(Safe).second,
+                        )
+                        Text(
+                            "Downloaded & verified · Tap to install",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tonal(Safe).second.copy(alpha = 0.85f),
+                        )
+                    }
+                    Button(
+                        onClick = { onInstall(state.apkFile) },
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Text("Install")
+                    }
+                }
+            }
+        }
+        else -> Unit
     }
 }
