@@ -1,5 +1,6 @@
 package com.minetallest.openmi.ui
 
+import android.os.Environment
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.minetallest.openmi.data.SavedProject
 import java.io.File
 import java.util.Locale
 
@@ -81,10 +83,12 @@ fun WorkspaceScreen(
     var showHidden by remember { mutableStateOf(false) }
 
     var showCreateSheet by remember { mutableStateOf(false) }
+    var showNewProjectSheet by remember { mutableStateOf(false) }
     var showFolderOptionsSheet by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewFileDialog by remember { mutableStateOf(false) }
     var actionTarget by remember { mutableStateOf<File?>(null) }
+    var projectActionTarget by remember { mutableStateOf<SavedProject?>(null) }
     var renameTarget by remember { mutableStateOf<File?>(null) }
     var deleteTarget by remember { mutableStateOf<File?>(null) }
     var editingFile by remember { mutableStateOf<File?>(null) }
@@ -103,9 +107,25 @@ fun WorkspaceScreen(
     val projectsCanon = remember(projectsDir) { canonicalOrAbs(projectsDir) }
     val homeCanon = remember(homeDir) { canonicalOrAbs(homeDir) }
 
+    val matchedProject = remember(currentCanon, s.savedProjects) {
+        s.savedProjects
+            .filter { currentCanon == it.path || currentCanon.startsWith("${it.path}/") }
+            .maxByOrNull { it.path.length }
+    }
+
     val isCurrentActive = currentCanon == activeCanon
     val isInsideProjects = currentCanon == projectsCanon || currentCanon.startsWith("$projectsCanon/")
-    val navRootCanon = if (isInsideProjects) projectsCanon else homeCanon
+    val isExternalStorage = !currentCanon.startsWith(homeCanon) && currentCanon != homeCanon
+    val needsStoragePermission = remember(isExternalStorage, refreshTick, vm.workspaceRefreshTick) {
+        isExternalStorage && !android.hasStorageAccess()
+    }
+
+    val navRootCanon = when {
+        matchedProject != null -> matchedProject.path
+        isInsideProjects -> projectsCanon
+        currentCanon == homeCanon || currentCanon.startsWith("$homeCanon/") -> homeCanon
+        else -> activeCanon
+    }
     val canGoUp = currentCanon != navRootCanon && currentDir.parentFile != null
 
     // Hardware/gesture Back goes up one folder before leaving the Files tab
@@ -119,12 +139,12 @@ fun WorkspaceScreen(
         }
     }
 
-    val breadcrumbs = remember(currentDir, projectsCanon, homeCanon) {
-        buildBreadcrumbs(currentDir, projectsDir, homeDir, projectsCanon, homeCanon)
+    val breadcrumbs = remember(currentDir, matchedProject, projectsCanon, homeCanon) {
+        buildBreadcrumbs(currentDir, matchedProject, projectsDir, homeDir, projectsCanon, homeCanon)
     }
 
     val rawEntries = remember(currentDir, refreshTick, vm.workspaceRefreshTick, showHidden) {
-        currentDir.mkdirs()
+        if (!isExternalStorage) currentDir.mkdirs()
         currentDir.listFiles().orEmpty()
             .filter { showHidden || !it.name.startsWith(".") }
     }
@@ -152,24 +172,24 @@ fun WorkspaceScreen(
         filtered.sortedWith(comparator)
     }
 
-    val friendlyTitle = remember(currentCanon, projectsCanon, homeCanon, currentDir) {
-        when (currentCanon) {
-            projectsCanon -> "Projects"
-            homeCanon -> "Home"
+    val friendlyTitle = remember(currentCanon, matchedProject, projectsCanon, homeCanon, currentDir) {
+        when {
+            matchedProject != null && currentCanon == matchedProject.path -> matchedProject.name
+            currentCanon == projectsCanon -> "Projects"
+            currentCanon == homeCanon -> "Home"
             else -> currentDir.name.ifBlank { "Files" }
         }
     }
 
-    val countSummary = remember(folderCount, fileCount) {
-        buildString {
-            if (folderCount == 0 && fileCount == 0) {
-                append("Empty folder")
-            } else {
-                if (folderCount > 0) append("$folderCount ${if (folderCount == 1) "folder" else "folders"}")
-                if (folderCount > 0 && fileCount > 0) append(" · ")
-                if (fileCount > 0) append("$fileCount ${if (fileCount == 1) "file" else "files"}")
-            }
+    val countSummary = remember(folderCount, fileCount, currentDir, homeDir) {
+        val counts = when {
+            folderCount == 0 && fileCount == 0 -> "Empty folder"
+            folderCount > 0 && fileCount > 0 -> "$folderCount ${if (folderCount == 1) "folder" else "folders"} · $fileCount ${if (fileCount == 1) "file" else "files"}"
+            folderCount > 0 -> "$folderCount ${if (folderCount == 1) "folder" else "folders"}"
+            else -> "$fileCount ${if (fileCount == 1) "file" else "files"}"
         }
+        val loc = friendlyLocationLabel(currentDir, homeDir)
+        "$counts · $loc"
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -199,7 +219,12 @@ fun WorkspaceScreen(
                         .background(cs.primaryContainer, MaterialShapes.Cookie9Sided.toShape()),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Sym.FolderFilled, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
+                    Icon(
+                        if (isExternalStorage) Sym.Smartphone else Sym.FolderFilled,
+                        null,
+                        tint = cs.onPrimaryContainer,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
 
@@ -247,45 +272,134 @@ fun WorkspaceScreen(
             }
         }
 
-        // 2. Tappable Breadcrumb Bar
-        val crumbScroll = rememberScrollState()
-        LaunchedEffect(breadcrumbs) {
-            crumbScroll.animateScrollTo(crumbScroll.maxValue)
-        }
+        // 2. Projects Quick-Switch Bar (+ New Project always 1 tap away)
         Row(
             Modifier
                 .fillMaxWidth()
                 .readableWidth()
-                .horizontalScroll(crumbScroll)
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            breadcrumbs.forEachIndexed { idx, crumb ->
-                val isLast = idx == breadcrumbs.lastIndex
+            Surface(
+                onClick = { vm.haptic(H.SELECTION); showNewProjectSheet = true },
+                shape = Pill,
+                color = cs.primary,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Sym.Add, null, Modifier.size(16.dp), tint = cs.onPrimary)
+                    Text(
+                        "New Project",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onPrimary,
+                    )
+                }
+            }
+
+            s.savedProjects.forEach { proj ->
+                val isSelected = activeCanon == proj.path
+                val isPhoneFolder = !proj.path.startsWith(homeCanon)
                 Surface(
-                    onClick = {
-                        if (!isLast) {
-                            vm.haptic(H.SELECTION)
-                            currentDir = crumb.dir
-                        }
-                    },
                     shape = Pill,
-                    color = if (isLast) cs.secondaryContainer else Color.Transparent,
+                    color = if (isSelected) cs.secondaryContainer else cs.surfaceContainerHigh,
+                    modifier = Modifier.springClick(
+                        shape = Pill,
+                        onLongClick = { projectActionTarget = proj },
+                        onClick = {
+                            val dir = File(proj.path)
+                            vm.setWorkspaceDir(dir)
+                            currentDir = dir
+                            refreshTick++
+                        },
+                    ),
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        if (idx == 0) {
-                            Icon(
-                                if (isInsideProjects) Sym.Folder else Sym.Home,
-                                null,
-                                Modifier.size(14.dp),
-                                tint = if (isLast) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                            )
-                        }
+                        Icon(
+                            if (isPhoneFolder) Sym.Smartphone else Sym.Folder,
+                            null,
+                            Modifier.size(15.dp),
+                            tint = if (isSelected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                        )
+                        Text(
+                            proj.name,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isSelected) cs.onSecondaryContainer else cs.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            if (s.savedProjects.none { it.path == projectsCanon }) {
+                val isAppProjectsActive = activeCanon == projectsCanon
+                Surface(
+                    onClick = {
+                        vm.haptic(H.SELECTION)
+                        currentDir = projectsDir
+                        refreshTick++
+                    },
+                    shape = Pill,
+                    color = if (isAppProjectsActive) cs.secondaryContainer else cs.surfaceContainerHigh,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            Sym.Folder,
+                            null,
+                            Modifier.size(15.dp),
+                            tint = if (isAppProjectsActive) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                        )
+                        Text(
+                            "App Projects",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isAppProjectsActive) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Tappable Breadcrumb Bar (only shown when inside subfolders or multi-level path)
+        if (breadcrumbs.size > 1) {
+            val crumbScroll = rememberScrollState()
+            LaunchedEffect(breadcrumbs) {
+                crumbScroll.animateScrollTo(crumbScroll.maxValue)
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .readableWidth()
+                    .horizontalScroll(crumbScroll)
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                breadcrumbs.forEachIndexed { idx, crumb ->
+                    val isLast = idx == breadcrumbs.lastIndex
+                    Surface(
+                        onClick = {
+                            if (!isLast) {
+                                vm.haptic(H.SELECTION)
+                                currentDir = crumb.dir
+                            }
+                        },
+                        shape = Pill,
+                        color = if (isLast) cs.secondaryContainer else Color.Transparent,
+                    ) {
                         Text(
                             crumb.label,
                             style = MaterialTheme.typography.labelMedium.copy(
@@ -293,28 +407,69 @@ fun WorkspaceScreen(
                             ),
                             color = if (isLast) cs.onSecondaryContainer else cs.onSurfaceVariant,
                             maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
-                }
-                if (!isLast) {
-                    Icon(
-                        Sym.ChevronRight,
-                        null,
-                        Modifier.size(16.dp),
-                        tint = cs.onSurfaceVariant.copy(alpha = 0.55f),
-                    )
+                    if (!isLast) {
+                        Icon(
+                            Sym.ChevronRight,
+                            null,
+                            Modifier.size(16.dp),
+                            tint = cs.onSurfaceVariant.copy(alpha = 0.55f),
+                        )
+                    }
                 }
             }
         }
 
-        // 3. Clear Active Project Context Bar
+        // 4. Storage Permission Banner (shown only if browsing phone storage without All Files access)
+        if (needsStoragePermission) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cs.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .readableWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Sym.Warning, null, Modifier.size(20.dp), tint = cs.onErrorContainer)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Storage access needed",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onErrorContainer,
+                        )
+                        Text(
+                            "Allow Openmi to read and edit files in this phone folder.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onErrorContainer,
+                        )
+                    }
+                    Button(
+                        onClick = { vm.haptic(H.SELECTION); android.requestStorageAccess() },
+                        colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("Allow", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
+        // 5. Clear Active Project Context Bar
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = if (isCurrentActive) cs.primaryContainer.copy(alpha = 0.55f) else cs.surfaceContainerHigh,
             modifier = Modifier
                 .fillMaxWidth()
                 .readableWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             Row(
                 Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -372,7 +527,8 @@ fun WorkspaceScreen(
                         }
                     }
                 } else {
-                    val activeLabel = if (activeCanon == projectsCanon) "Projects" else activeDir.name
+                    val activeProj = s.savedProjects.firstOrNull { it.path == activeCanon }
+                    val activeLabel = activeProj?.name ?: if (activeCanon == projectsCanon) "Projects" else activeDir.name
                     Column(
                         Modifier
                             .weight(1f)
@@ -390,7 +546,7 @@ fun WorkspaceScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "Tap to jump back, or switch to this folder",
+                            "Tap to jump back, or switch here",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant,
                             maxLines = 1,
@@ -401,7 +557,6 @@ fun WorkspaceScreen(
                         onClick = {
                             vm.haptic(H.SUCCESS)
                             vm.setWorkspaceDir(currentDir)
-                            vm.showToast("Active project set to $friendlyTitle")
                         },
                         shape = Pill,
                         color = cs.primary,
@@ -417,7 +572,7 @@ fun WorkspaceScreen(
             }
         }
 
-        // 4. Expandable Search Bar (only takes space when opened)
+        // 6. Expandable Search Bar
         AnimatedVisibility(
             visible = searchExpanded,
             enter = fadeIn() + expandVertically(),
@@ -450,7 +605,7 @@ fun WorkspaceScreen(
             )
         }
 
-        // 5. Compact Filter Row (only shown when folder has items or a filter is active)
+        // 7. Compact Filter Row
         if (rawEntries.isNotEmpty() || filter != FileFilter.ALL) {
             Row(
                 Modifier
@@ -480,7 +635,7 @@ fun WorkspaceScreen(
             }
         }
 
-        // 6. File & Folder List (or Empty State)
+        // 8. File & Folder List (or Empty State)
         if (entries.isEmpty()) {
             val isFilteredEmpty = searchQuery.isNotBlank() || filter != FileFilter.ALL
             EmptyState(
@@ -489,7 +644,7 @@ fun WorkspaceScreen(
                 body = if (isFilteredEmpty) {
                     "Try clearing your search or switching the filter back to All."
                 } else {
-                    "Create a new folder or file, import from your phone, or ask Openmi in Chat to build a project here."
+                    "Create a new project in any folder on your phone, add a file here, or ask Openmi in Chat to build something."
                 },
                 modifier = Modifier.weight(1f),
                 action = {
@@ -506,21 +661,21 @@ fun WorkspaceScreen(
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                onClick = { vm.haptic(H.SELECTION); showNewFolderDialog = true },
+                            Button(
+                                onClick = { vm.haptic(H.SELECTION); showNewProjectSheet = true },
                                 shapes = ButtonDefaults.shapes(),
                             ) {
                                 Icon(Sym.Add, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("New Folder")
+                                Text("New Project")
                             }
                             FilledTonalButton(
-                                onClick = { vm.haptic(H.SELECTION); android.pickFilesToImport(currentDir) },
+                                onClick = { vm.haptic(H.SELECTION); showNewFileDialog = true },
                                 shapes = ButtonDefaults.shapes(),
                             ) {
-                                Icon(Sym.FileUpload, null, Modifier.size(18.dp))
+                                Icon(Sym.EditNote, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Import")
+                                Text("New File")
                             }
                         }
                     }
@@ -628,27 +783,48 @@ fun WorkspaceScreen(
 
     // --- Bottom Sheets & Dialogs ---
 
+    if (showNewProjectSheet) {
+        NewProjectSheet(
+            vm = vm,
+            android = android,
+            projectsDir = projectsDir,
+            homeDir = homeDir,
+            onCreated = { dir ->
+                currentDir = dir
+                refreshTick++
+            },
+            onDismiss = { showNewProjectSheet = false },
+        )
+    }
+
     if (showCreateSheet) {
         OpenmiSheet(onDismiss = { showCreateSheet = false }) {
             val close = LocalSheetClose.current
-            SheetTitle("Add to $friendlyTitle", Sym.Add, "Create a new item or import from your phone")
+            SheetTitle("Create or Import", Sym.Add, "Start a project or add to $friendlyTitle")
             Spacer(Modifier.height(10.dp))
             SettingRow(
-                i = 0, n = 3,
-                icon = Sym.FolderFilled, iconColor = cs.primary,
+                i = 0, n = 4,
+                icon = Sym.Smartphone, iconColor = cs.primary,
+                title = "New Project",
+                subtitle = "Choose a folder on your phone for this project",
+                onClick = { close(); showNewProjectSheet = true },
+            )
+            SettingRow(
+                i = 1, n = 4,
+                icon = Sym.FolderFilled, iconColor = cs.secondary,
                 title = "New Folder",
-                subtitle = "Create a subfolder or new project",
+                subtitle = "Create a subfolder inside $friendlyTitle",
                 onClick = { close(); showNewFolderDialog = true },
             )
             SettingRow(
-                i = 1, n = 3,
+                i = 2, n = 4,
                 icon = Sym.EditNote, iconColor = cs.tertiary,
                 title = "New File",
-                subtitle = "Create an empty text or code file",
+                subtitle = "Create an empty text or code file here",
                 onClick = { close(); showNewFileDialog = true },
             )
             SettingRow(
-                i = 2, n = 3,
+                i = 3, n = 4,
                 icon = Sym.FileUpload, iconColor = cs.secondary,
                 title = "Import from Phone",
                 subtitle = "Copy files from Android storage here",
@@ -657,13 +833,62 @@ fun WorkspaceScreen(
         }
     }
 
+    projectActionTarget?.let { proj ->
+        OpenmiSheet(onDismiss = { projectActionTarget = null }) {
+            val close = LocalSheetClose.current
+            SheetTitle(proj.name, Sym.Smartphone, friendlyPathDisplay(File(proj.path), homeDir))
+            Spacer(Modifier.height(10.dp))
+            SettingRow(
+                i = 0, n = 4,
+                icon = Sym.AutoAwesome, iconColor = cs.primary,
+                title = "Open in Chat",
+                onClick = {
+                    close()
+                    val dir = File(proj.path)
+                    vm.setWorkspaceDir(dir)
+                    currentDir = dir
+                    vm.currentTab = MainTab.CHAT
+                },
+            )
+            SettingRow(
+                i = 1, n = 4,
+                icon = Sym.Terminal, iconColor = cs.secondary,
+                title = "Open in Terminal",
+                onClick = {
+                    close()
+                    vm.terminalService.value?.createSession(cwd = proj.path)
+                    vm.currentTab = MainTab.TERMINAL
+                },
+            )
+            SettingRow(
+                i = 2, n = 4,
+                icon = Sym.ContentCopy, iconColor = cs.tertiary,
+                title = "Copy Folder Path",
+                onClick = {
+                    close()
+                    clipboard.setText(AnnotatedString(proj.path))
+                    vm.showToast("Path copied")
+                },
+            )
+            SettingRow(
+                i = 3, n = 4,
+                icon = Sym.DeleteOutline, iconColor = cs.error,
+                title = "Remove from Project List",
+                subtitle = "Keeps your files safe on your phone",
+                onClick = {
+                    close()
+                    vm.removeSavedProject(proj.id)
+                },
+            )
+        }
+    }
+
     if (showFolderOptionsSheet) {
         OpenmiSheet(onDismiss = { showFolderOptionsSheet = false }) {
             val close = LocalSheetClose.current
-            SheetTitle("Folder Options", Sym.Folder, currentDir.absolutePath.replace(homeDir.absolutePath, "~"))
+            SheetTitle("Folder Options", Sym.Folder, friendlyPathDisplay(currentDir, homeDir))
             Spacer(Modifier.height(10.dp))
 
-            // Sort selector
             Text(
                 "Sort by",
                 style = MaterialTheme.typography.labelLarge,
@@ -722,8 +947,8 @@ fun WorkspaceScreen(
                 i = 4, n = totalRows,
                 icon = if (isInsideProjects) Sym.Home else Sym.Folder,
                 iconColor = cs.secondary,
-                title = if (isInsideProjects) "Go to Home (~)" else "Go to Projects",
-                subtitle = if (isInsideProjects) "Browse Linux home directory" else "Jump back to ~/projects",
+                title = if (isInsideProjects) "Go to Home (~)" else "Go to App Projects",
+                subtitle = if (isInsideProjects) "Browse Linux home directory" else "Jump to internal projects folder",
                 onClick = {
                     close()
                     currentDir = if (isInsideProjects) homeDir else projectsDir
@@ -851,7 +1076,6 @@ fun WorkspaceScreen(
 
     if (showNewFolderDialog) {
         var folderName by remember { mutableStateOf("") }
-        var setAsActive by remember { mutableStateOf(currentCanon == projectsCanon) }
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
             icon = {
@@ -861,25 +1085,15 @@ fun WorkspaceScreen(
             },
             title = { Text("New Folder", style = MaterialTheme.typography.headlineSmallEmphasized) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = folderName,
-                        onValueChange = { folderName = it },
-                        label = { Text("Folder name") },
-                        placeholder = { Text("my-app") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Use as active project", style = MaterialTheme.typography.bodyMedium)
-                        PixelSwitch(checked = setAsActive, onCheckedChange = { setAsActive = it })
-                    }
-                }
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    label = { Text("Folder name") },
+                    placeholder = { Text("components") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
             },
             confirmButton = {
                 Button(
@@ -888,7 +1102,6 @@ fun WorkspaceScreen(
                         if (clean.isNotEmpty()) {
                             vm.haptic(H.SUCCESS)
                             val dir = File(currentDir, clean).apply { mkdirs() }
-                            if (setAsActive) vm.setWorkspaceDir(dir)
                             currentDir = dir
                             refreshTick++
                         }
@@ -1055,6 +1268,194 @@ fun WorkspaceScreen(
 }
 
 @Composable
+private fun NewProjectSheet(
+    vm: MainViewModel,
+    android: AndroidBridge,
+    projectsDir: File,
+    homeDir: File,
+    onCreated: (File) -> Unit,
+    onDismiss: () -> Unit,
+) = OpenmiSheet(onDismiss) {
+    val cs = MaterialTheme.colorScheme
+    val close = LocalSheetClose.current
+
+    var selectedDir by remember { mutableStateOf<File?>(null) }
+    var projectName by remember { mutableStateOf("") }
+    var createSubfolder by remember { mutableStateOf(false) }
+
+    val homeCanon = remember(homeDir) { canonicalOrAbs(homeDir) }
+    val selectedIsExternal = selectedDir != null && !canonicalOrAbs(selectedDir!!).startsWith(homeCanon)
+    val needsStorage = selectedIsExternal && !android.hasStorageAccess()
+
+    SheetTitle(
+        title = "New Project",
+        icon = Sym.Smartphone,
+        subtitle = "Choose which folder on your phone this project belongs to",
+    )
+    Spacer(Modifier.height(14.dp))
+
+    // Step 1: Choose phone folder
+    Text(
+        "1. Project folder",
+        style = MaterialTheme.typography.labelLarge,
+        color = cs.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = 6.dp),
+    )
+
+    Surface(
+        onClick = {
+            vm.haptic(H.SELECTION)
+            android.pickDirectory { dir ->
+                if (dir != null) {
+                    selectedDir = dir
+                    if (projectName.isBlank()) {
+                        projectName = dir.name.ifBlank { "My Project" }
+                    }
+                    // Default to using the picked folder directly unless it's the phone root
+                    val extRoot = runCatching { Environment.getExternalStorageDirectory().canonicalPath }.getOrNull()
+                    createSubfolder = extRoot != null && canonicalOrAbs(dir) == extRoot
+                }
+            }
+        },
+        shape = RoundedCornerShape(20.dp),
+        color = if (selectedDir != null) cs.primaryContainer.copy(alpha = 0.55f) else cs.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TonalIcon(
+                icon = if (selectedDir != null) Sym.FolderFilled else Sym.FolderOpen,
+                c = cs.primary,
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (selectedDir != null) selectedDir!!.name.ifBlank { "Phone Storage" } else "Choose Folder on Phone",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (selectedDir != null) {
+                        friendlyPathDisplay(selectedDir!!, homeDir)
+                    } else {
+                        "Tap to pick any directory on your device"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(Sym.ChevronRight, null, tint = cs.onSurfaceVariant)
+        }
+    }
+
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        TextButton(
+            onClick = {
+                vm.haptic(H.LIGHT)
+                selectedDir = projectsDir
+                createSubfolder = true
+            },
+        ) {
+            Icon(Sym.Folder, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Or use App Storage")
+        }
+    }
+
+    if (needsStorage) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = cs.errorContainer,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Sym.Warning, null, Modifier.size(18.dp), tint = cs.onErrorContainer)
+                Text(
+                    "Allow storage access so Openmi can read & write in this phone folder.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onErrorContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { android.requestStorageAccess() }) {
+                    Text("Allow", color = cs.error, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    // Step 2: Project Name
+    Text(
+        "2. Project name",
+        style = MaterialTheme.typography.labelLarge,
+        color = cs.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+    )
+
+    OutlinedTextField(
+        value = projectName,
+        onValueChange = { projectName = it },
+        placeholder = { Text("my-app") },
+        singleLine = true,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    if (selectedDir != null) {
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Create new subfolder inside", style = MaterialTheme.typography.bodyMedium)
+                val cleanSub = projectName.trim().replace("/", "_").ifBlank { "new-project" }
+                Text(
+                    if (createSubfolder) "Will create: ${selectedDir!!.name}/$cleanSub" else "Use selected folder directly",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PixelSwitch(checked = createSubfolder, onCheckedChange = { createSubfolder = it })
+        }
+    }
+
+    Spacer(Modifier.height(16.dp))
+
+    CtaButton(
+        text = "Create Project",
+        icon = Sym.Check,
+        enabled = selectedDir != null,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = {
+            val base = selectedDir ?: return@CtaButton
+            val cleanName = projectName.trim().ifBlank { base.name.ifBlank { "Project" } }
+            val safeFolder = cleanName.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            val targetDir = if (createSubfolder) File(base, safeFolder) else base
+            vm.haptic(H.SUCCESS)
+            vm.createProject(cleanName, targetDir)
+            onCreated(targetDir)
+            close()
+        },
+    )
+}
+
+@Composable
 private fun FileEditorSheet(
     file: File,
     onShare: () -> Unit,
@@ -1112,8 +1513,36 @@ private fun FileEditorSheet(
 private fun canonicalOrAbs(file: File): String =
     runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
 
+@Suppress("DEPRECATION")
+private fun friendlyLocationLabel(dir: File, homeDir: File): String {
+    val canon = canonicalOrAbs(dir)
+    val homeCanon = canonicalOrAbs(homeDir)
+    val extCanon = runCatching { Environment.getExternalStorageDirectory().canonicalPath }.getOrNull()
+    return when {
+        canon == homeCanon || canon.startsWith("$homeCanon/") -> "App Storage"
+        extCanon != null && (canon == extCanon || canon.startsWith("$extCanon/")) -> "Phone Storage"
+        canon.startsWith("/storage/") -> "SD Card"
+        else -> "Device"
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun friendlyPathDisplay(dir: File, homeDir: File): String {
+    val canon = canonicalOrAbs(dir)
+    val homeCanon = canonicalOrAbs(homeDir)
+    val extCanon = runCatching { Environment.getExternalStorageDirectory().canonicalPath }.getOrNull()
+    return when {
+        extCanon != null && canon == extCanon -> "Phone Storage"
+        extCanon != null && canon.startsWith("$extCanon/") -> "Phone / ${canon.removePrefix("$extCanon/").replace("/", " / ")}"
+        canon == homeCanon -> "App Storage"
+        canon.startsWith("$homeCanon/") -> "App / ${canon.removePrefix("$homeCanon/").replace("/", " / ")}"
+        else -> canon
+    }
+}
+
 private fun buildBreadcrumbs(
     currentDir: File,
+    matchedProject: SavedProject?,
     projectsDir: File,
     homeDir: File,
     projectsCanon: String,
@@ -1121,6 +1550,8 @@ private fun buildBreadcrumbs(
 ): List<Breadcrumb> {
     val currentCanon = canonicalOrAbs(currentDir)
     val (rootDir, rootCanon, rootLabel) = when {
+        matchedProject != null ->
+            Triple(File(matchedProject.path), matchedProject.path, matchedProject.name)
         currentCanon == projectsCanon || currentCanon.startsWith("$projectsCanon/") ->
             Triple(projectsDir, projectsCanon, "Projects")
         currentCanon == homeCanon || currentCanon.startsWith("$homeCanon/") ->

@@ -144,15 +144,28 @@ class OpenmiPaths(context: Context) {
      * like `/root/...`, `/etc/...`) back to its host [File]. Returns `null` if [guestPath] is not
      * an absolute guest path or is already an Android host path.
      */
-    fun mapGuestPathToHost(guestPath: String): File? = mapGuestPathToHost(
-        guestPath = guestPath,
-        filesDir = filesDir,
-        projectsDir = projectsDir,
-        homeDir = homeDir,
-        tmpDir = tmpDir,
-        rootfsDir = rootfsDir,
-        isLinuxRootfsInstalled = isLinuxRootfsInstalled,
-    )
+    fun mapGuestPathToHost(guestPath: String, activeWorkspaceDir: File? = null): File? {
+        val workspaceRoot = resolveWorkspaceBindHost(activeWorkspaceDir)
+        return mapGuestPathToHost(
+            guestPath = guestPath,
+            filesDir = filesDir,
+            projectsDir = workspaceRoot,
+            homeDir = homeDir,
+            tmpDir = tmpDir,
+            rootfsDir = rootfsDir,
+            isLinuxRootfsInstalled = isLinuxRootfsInstalled,
+        )
+    }
+
+    private fun resolveWorkspaceBindHost(workspaceDir: File?): File {
+        if (workspaceDir == null) return projectsDir
+        val hostPath = runCatching { workspaceDir.canonicalPath }.getOrDefault(workspaceDir.absolutePath)
+        val projPath = runCatching { projectsDir.canonicalPath }.getOrDefault(projectsDir.absolutePath)
+        val homePath = runCatching { homeDir.canonicalPath }.getOrDefault(homeDir.absolutePath)
+        val isUnderAppDirs = hostPath == projPath || hostPath.startsWith("$projPath/") ||
+            hostPath == homePath || hostPath.startsWith("$homePath/")
+        return if (isUnderAppDirs) projectsDir else workspaceDir
+    }
 
     /**
      * Builds the PRoot argument list (excluding executable itself) to run a command or interactive
@@ -160,6 +173,7 @@ class OpenmiPaths(context: Context) {
      */
     fun buildProotArgs(shellArgs: List<String>, workspaceDir: File? = null): List<String> {
         ensureBaseDirs()
+        val workspaceBindHost = resolveWorkspaceBindHost(workspaceDir)
         val guestWorkDir = mapHostDirToGuest(workspaceDir)
         val args = mutableListOf(
             "--link2symlink",
@@ -168,7 +182,7 @@ class OpenmiPaths(context: Context) {
             "-b", "/dev",
             "-b", "/proc",
             "-b", "/sys",
-            "-b", "${projectsDir.absolutePath}:/workspace",
+            "-b", "${workspaceBindHost.absolutePath}:/workspace",
             "-b", "${homeDir.absolutePath}:/home/openmi",
             "-b", "${tmpDir.absolutePath}:/tmp",
             "-w", guestWorkDir,

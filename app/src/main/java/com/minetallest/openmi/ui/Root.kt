@@ -52,6 +52,9 @@ data class AndroidBridge(
     val pickZipToExport: (File) -> Unit,
     val pickZipToRestore: (File) -> Unit,
     val shareFile: (File) -> Unit,
+    val pickDirectory: ((File?) -> Unit) -> Unit,
+    val hasStorageAccess: () -> Boolean,
+    val requestStorageAccess: () -> Unit,
 )
 
 private data class NavDest(

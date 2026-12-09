@@ -657,7 +657,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setWorkspaceDir(dir: File) {
         dir.mkdirs()
         updateSettings { it.copy(activeWorkspacePath = dir.absolutePath) }
-        showToast("Workspace: ${dir.name}")
+        workspaceRefreshTick++
+        showToast("Project: ${dir.name}")
+    }
+
+    fun createProject(name: String, dir: File): SavedProject {
+        dir.mkdirs()
+        val cleanName = name.trim().ifBlank { dir.name.ifBlank { "Project" } }
+        val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+        val project = SavedProject(
+            id = "proj_${System.currentTimeMillis()}",
+            name = cleanName,
+            path = canonical,
+        )
+        updateSettings { s ->
+            val withoutDup = s.savedProjects.filterNot { it.path == canonical }
+            s.copy(
+                activeWorkspacePath = canonical,
+                savedProjects = listOf(project) + withoutDup,
+            )
+        }
+        workspaceRefreshTick++
+        showToast("Project \"$cleanName\" ready")
+        return project
+    }
+
+    fun removeSavedProject(id: String) {
+        updateSettings { s ->
+            s.copy(savedProjects = s.savedProjects.filterNot { it.id == id })
+        }
+        showToast("Removed from project list")
     }
 
     fun activeConversation(): ChatConversation {

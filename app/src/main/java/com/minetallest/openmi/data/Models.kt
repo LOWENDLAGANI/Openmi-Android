@@ -32,6 +32,7 @@ data class AppSettings(
     val terminalKeepAwake: Boolean = true,
     val selectedModel: String = "openmi-default",
     val activeWorkspacePath: String = "",
+    val savedProjects: List<SavedProject> = emptyList(),
     val dismissedAnnouncementIds: Set<String> = emptySet(),
     val customSupabaseUrl: String = "",
     val customSupabaseKey: String = "",
@@ -40,6 +41,14 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true,
     val autoDownloadOnWifi: Boolean = true,
     val commandTimeoutSec: Int = 30,
+)
+
+@Serializable
+data class SavedProject(
+    val id: String,
+    val name: String,
+    val path: String,
+    val createdAt: Long = System.currentTimeMillis(),
 )
 
 @Serializable

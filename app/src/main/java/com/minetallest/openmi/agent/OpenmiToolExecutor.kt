@@ -359,7 +359,7 @@ class OpenmiToolExecutor(
         val expanded = when {
             trimmed == "~" -> homeBase
             trimmed.startsWith("~/") -> File(homeBase, trimmed.removePrefix("~/"))
-            trimmed.startsWith("/") -> paths.mapGuestPathToHost(trimmed) ?: File(trimmed)
+            trimmed.startsWith("/") -> paths.mapGuestPathToHost(trimmed, workspaceDir) ?: File(trimmed)
             else -> File(workspaceDir, trimmed)
         }
         return expanded.canonicalFile

@@ -1,19 +1,25 @@
 package com.minetallest.openmi
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.IBinder
+import android.provider.DocumentsContract
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.minetallest.openmi.data.WorkspaceTransfer
 import com.minetallest.openmi.termux.OpenmiTerminalService
@@ -30,6 +36,7 @@ class OpenmiActivity : ComponentActivity() {
     private var pendingImportDir: File? = null
     private var pendingBackupDir: File? = null
     private var pendingRestoreDir: File? = null
+    private var pendingDirectoryCallback: ((File?) -> Unit)? = null
 
     private val importFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -56,6 +63,37 @@ class OpenmiActivity : ComponentActivity() {
             vm.restoreWorkspaceFromZip(uri, pendingRestoreDir ?: vm.activeWorkspaceDir())
         }
         pendingRestoreDir = null
+    }
+
+    private val pickDirectoryLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        val cb = pendingDirectoryCallback
+        pendingDirectoryCallback = null
+        if (treeUri == null) {
+            cb?.invoke(null)
+            return@registerForActivityResult
+        }
+        runCatching {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            contentResolver.takePersistableUriPermission(treeUri, flags)
+        }
+        val resolved = resolveTreeUriToFile(treeUri)
+        if (resolved == null) {
+            vm.showToast("Could not resolve folder path — pick a folder on Internal Storage or SD card")
+        }
+        cb?.invoke(resolved)
+    }
+
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        if (results.values.any { it }) {
+            vm.workspaceRefreshTick++
+            vm.showToast("Storage access granted")
+        } else {
+            vm.showToast("Storage permission denied")
+        }
     }
 
     private val terminalConnection = object : ServiceConnection {
@@ -95,6 +133,12 @@ class OpenmiActivity : ComponentActivity() {
                 restoreZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
             },
             shareFile = ::shareWorkspaceFile,
+            pickDirectory = { onPicked ->
+                pendingDirectoryCallback = onPicked
+                pickDirectoryLauncher.launch(null)
+            },
+            hasStorageAccess = ::hasPhoneStorageAccess,
+            requestStorageAccess = ::requestPhoneStorageAccess,
         )
 
         setContent {
@@ -210,6 +254,72 @@ class OpenmiActivity : ComponentActivity() {
             startActivity(WorkspaceTransfer.buildShareFileIntent(this, file))
         }.onFailure { err ->
             vm.showToast("Could not share file: ${err.message}")
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.workspaceRefreshTick++
+    }
+
+    private fun hasPhoneStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun requestPhoneStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }.onFailure {
+                runCatching { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            }
+        } else {
+            storagePermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ),
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveTreeUriToFile(treeUri: Uri): File? {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+            ?: return null
+        if (docId.startsWith("raw:")) {
+            return File(docId.removePrefix("raw:"))
+        }
+        val colon = docId.indexOf(':')
+        val volume = if (colon >= 0) docId.substring(0, colon) else docId
+        val relPath = if (colon >= 0) docId.substring(colon + 1).trimStart('/') else ""
+        return when {
+            volume.equals("primary", ignoreCase = true) -> {
+                val base = Environment.getExternalStorageDirectory()
+                if (relPath.isEmpty()) base else File(base, relPath)
+            }
+            volume.equals("home", ignoreCase = true) -> {
+                val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                if (relPath.isEmpty()) base else File(base, relPath)
+            }
+            else -> {
+                val mount = File("/storage/$volume")
+                if (mount.exists()) {
+                    if (relPath.isEmpty()) mount else File(mount, relPath)
+                } else {
+                    null
+                }
+            }
         }
     }
 
