@@ -305,10 +305,13 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 val obj = json.parseToJsonElement(raw).jsonObject
                 if (obj["result"]?.jsonPrimitive?.contentOrNull != "success") return@use null
                 val ratesObj = obj["rates"]?.jsonObject ?: return@use null
-                buildMap {
+                buildMap<String, Double> {
                     put("MYR", 1.0)
-                    ratesObj.forEach { (k, v) ->
-                        v.jsonPrimitive.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }?.let { put(k.uppercase(), it) }
+                    for ((k, v) in ratesObj) {
+                        val rate = (v as? JsonPrimitive)?.doubleOrNull
+                        if (rate != null && rate.isFinite() && rate > 0.0) {
+                            put(k.uppercase(), rate)
+                        }
                     }
                 }
             }
