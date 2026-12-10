@@ -104,21 +104,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             .get()
             .build()
         val userObj = executeJson(req).jsonObject
-        val appMeta = userObj["app_metadata"]?.jsonObject
-        val role = appMeta?.get("role")?.jsonPrimitive?.contentOrNull ?: "user"
-        val userMeta = userObj["user_metadata"]?.jsonObject
-        val displayName = userMeta?.get("full_name")?.jsonPrimitive?.contentOrNull
-            ?: userMeta?.get("name")?.jsonPrimitive?.contentOrNull
-            ?: userMeta?.get("user_name")?.jsonPrimitive?.contentOrNull
-            ?: ""
-        AuthSession(
-            accessToken = accessToken,
-            userId = userObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            email = userObj["email"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            displayName = displayName,
-            role = role,
-            isAdmin = role.equals("admin", ignoreCase = true) || appMeta?.get("is_admin")?.jsonPrimitive?.booleanOrNull == true,
-        )
+        parseUserObject(userObj, accessToken = accessToken)
     }
 
     fun buildOAuthAuthorizeUrl(provider: String, redirectTo: String = "openmi://auth-callback"): String {
@@ -130,11 +116,71 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             .toString()
     }
 
+    /**
+     * Initiates Supabase manual OAuth identity linking for an already signed-in user.
+     * Returns the authorization URL to open in Custom Tabs.
+     */
+    suspend fun startLinkOAuthIdentity(
+        accessToken: String,
+        provider: String,
+        redirectTo: String = "openmi://auth-callback",
+    ): String = withContext(Dispatchers.IO) {
+        val url = Uri.parse("$baseUrl/auth/v1/user/identities/authorize")
+            .buildUpon()
+            .appendQueryParameter("provider", provider)
+            .appendQueryParameter("redirect_to", redirectTo)
+            .appendQueryParameter("skip_http_redirect", "true")
+            .build()
+            .toString()
+        val req = authedRequest(url, accessToken).get().build()
+        val obj = executeJson(req).jsonObject
+        val authUrl = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (authUrl.isBlank()) {
+            throw ApiException(500, "link_url_missing", "Supabase did not return an authorization URL.")
+        }
+        authUrl
+    }
+
+    /** Unlinks a secondary OAuth or email identity from the signed-in Supabase user. */
+    suspend fun unlinkIdentity(accessToken: String, identityId: String) = withContext(Dispatchers.IO) {
+        val req = authedRequest(
+            "$baseUrl/auth/v1/user/identities/${Uri.encode(identityId)}",
+            accessToken,
+        ).delete().build()
+        executeJson(req)
+    }
+
+    /**
+     * Binds or updates email and/or password on the currently signed-in Supabase user
+     * (`PUT /auth/v1/user`). Returns the updated user session metadata.
+     */
+    suspend fun updateUserCredentials(
+        accessToken: String,
+        email: String? = null,
+        password: String? = null,
+    ): AuthSession = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            if (!email.isNullOrBlank()) put("email", email.trim())
+            if (!password.isNullOrBlank()) put("password", password)
+        }.toString()
+        val req = authedRequest("$baseUrl/auth/v1/user", accessToken)
+            .header("Content-Type", "application/json")
+            .put(body.toRequestBody(jsonMedia))
+            .build()
+        val userObj = executeJson(req).jsonObject
+        parseUserObject(userObj, accessToken = accessToken)
+    }
+
     suspend fun handleOAuthCallback(uri: Uri): AuthSession? {
         // Supabase implicit grant returns tokens in URL fragment (#access_token=...&refresh_token=...)
+        // Errors may appear in either fragment or query (?error=...&error_description=...).
         val fragment = uri.fragment.orEmpty()
         val query = uri.encodedQuery.orEmpty()
-        val params = parseQueryPairs(fragment.ifBlank { query })
+        val params = parseQueryPairs(query) + parseQueryPairs(fragment)
+        val oauthError = params["error_description"] ?: params["error"]
+        if (!oauthError.isNullOrBlank()) {
+            throw ApiException(400, params["error"] ?: "oauth_error", oauthError.replace('+', ' '))
+        }
         val accessToken = params["access_token"]
         val refreshToken = params["refresh_token"].orEmpty()
         val expiresIn = params["expires_in"]?.toLongOrNull() ?: 3600L
@@ -291,16 +337,29 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
 
     // ==================== Streaming AI Chat (/functions/v1/chat) ====================
 
+    fun buildChatPayload(
+        model: String,
+        messages: List<JsonObject>,
+        reasoningEffort: String = "auto",
+    ): JsonObject {
+        val effort = normalizeReasoningEffort(reasoningEffort)
+        return buildJsonObject {
+            put("model", model)
+            if (effort != "auto") {
+                put("reasoning_effort", effort)
+            }
+            putJsonArray("messages") { messages.forEach { add(it) } }
+        }
+    }
+
     suspend fun streamChat(
         accessToken: String,
         model: String,
         messages: List<JsonObject>,
+        reasoningEffort: String = "auto",
         onEvent: suspend (ChatStreamEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val payload = buildJsonObject {
-            put("model", model)
-            putJsonArray("messages") { messages.forEach { add(it) } }
-        }.toString()
+        val payload = buildChatPayload(model, messages, reasoningEffort).toString()
 
         val req = authedRequest("$baseUrl/functions/v1/chat", accessToken)
             .header("Accept", "text/event-stream")
@@ -678,28 +737,73 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }
     }
 
-    private fun parseAuthSession(obj: JsonObject): AuthSession {
-        val access = obj["access_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val refresh = obj["refresh_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val expiresAt = obj["expires_at"]?.jsonPrimitive?.longOrNull
-            ?: ((System.currentTimeMillis() / 1000L) + (obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L))
-        val user = obj["user"]?.jsonObject
-        val appMeta = user?.get("app_metadata")?.jsonObject
-        val userMeta = user?.get("user_metadata")?.jsonObject
+    fun parseUserObject(
+        userObj: JsonObject,
+        accessToken: String = "",
+        refreshToken: String = "",
+        expiresAtEpochSec: Long = 0L,
+    ): AuthSession {
+        val appMeta = userObj["app_metadata"]?.jsonObject
+        val userMeta = userObj["user_metadata"]?.jsonObject
         val role = appMeta?.get("role")?.jsonPrimitive?.contentOrNull ?: "user"
         val displayName = userMeta?.get("full_name")?.jsonPrimitive?.contentOrNull
             ?: userMeta?.get("name")?.jsonPrimitive?.contentOrNull
             ?: userMeta?.get("user_name")?.jsonPrimitive?.contentOrNull
             ?: ""
+        val identities = parseUserIdentities(userObj)
         return AuthSession(
-            accessToken = access,
-            refreshToken = refresh,
-            expiresAtEpochSec = expiresAt,
-            userId = user?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty(),
-            email = user?.get("email")?.jsonPrimitive?.contentOrNull.orEmpty(),
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            expiresAtEpochSec = expiresAtEpochSec,
+            userId = userObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            email = userObj["email"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             displayName = displayName,
             role = role,
             isAdmin = role.equals("admin", ignoreCase = true) || appMeta?.get("is_admin")?.jsonPrimitive?.booleanOrNull == true,
+            identities = identities,
+        )
+    }
+
+    fun parseUserIdentities(userObj: JsonObject): List<LinkedIdentity> {
+        val arr = userObj["identities"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val provider = obj["provider"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+            if (provider.isBlank()) return@mapNotNull null
+            val identityId = obj["identity_id"]?.jsonPrimitive?.contentOrNull
+                ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                ?: ""
+            val data = obj["identity_data"] as? JsonObject
+            val email = data?.get("email")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val name = data?.get("full_name")?.jsonPrimitive?.contentOrNull
+                ?: data?.get("name")?.jsonPrimitive?.contentOrNull
+                ?: data?.get("user_name")?.jsonPrimitive?.contentOrNull
+                ?: ""
+            LinkedIdentity(
+                identityId = identityId,
+                provider = provider,
+                email = email,
+                displayName = name,
+                createdAt = obj["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+        }
+    }
+
+    private fun parseAuthSession(obj: JsonObject): AuthSession {
+        val access = obj["access_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val refresh = obj["refresh_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val expiresAt = obj["expires_at"]?.jsonPrimitive?.longOrNull
+            ?: ((System.currentTimeMillis() / 1000L) + (obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L))
+        val user = obj["user"]?.jsonObject ?: return AuthSession(
+            accessToken = access,
+            refreshToken = refresh,
+            expiresAtEpochSec = expiresAt,
+        )
+        return parseUserObject(
+            userObj = user,
+            accessToken = access,
+            refreshToken = refresh,
+            expiresAtEpochSec = expiresAt,
         )
     }
 

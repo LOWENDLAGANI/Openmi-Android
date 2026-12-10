@@ -8,12 +8,15 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -32,14 +35,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
+import com.minetallest.openmi.data.LinkedIdentity
+import com.minetallest.openmi.data.REASONING_EFFORT_OPTIONS
 import com.minetallest.openmi.data.formatTokens
+import com.minetallest.openmi.data.normalizeReasoningEffort
 import com.minetallest.openmi.update.UpdateState
 import kotlinx.coroutines.CancellationException
 import java.io.File
@@ -151,8 +159,14 @@ fun OpenmiRoot(
                             if (vm.showModelSheet) {
                                 ModelPickerSheet(vm = vm, onDismiss = { vm.showModelSheet = false })
                             }
+                            if (vm.showEffortSheet) {
+                                EffortPickerSheet(vm = vm, onDismiss = { vm.showEffortSheet = false })
+                            }
                             if (vm.showByokSheet) {
                                 ByokProvidersSheet(vm = vm, onDismiss = { vm.showByokSheet = false })
+                            }
+                            if (vm.showBindAccountSheet) {
+                                BindAccountSheet(vm = vm, android = android, onDismiss = { vm.showBindAccountSheet = false })
                             }
                             if (vm.showAdminUnlockDialog) {
                                 AdminUnlockDialog(
@@ -816,29 +830,43 @@ private fun AccountQuickSheet(
     )
     Spacer(Modifier.height(14.dp))
 
+    val boundProvidersSummary = remember(session.identities) {
+        val providers = session.identities
+            .map { it.provider.replaceFirstChar { c -> c.uppercase() } }
+            .distinct()
+        if (providers.isNotEmpty()) providers.joinToString(" · ") else "Google · GitHub · Email"
+    }
+
     SettingRow(
-        i = 0, n = 4,
+        i = 0, n = 5,
         icon = Sym.AccountBalanceWallet, iconColor = Safe,
         title = "Tokens & Plans",
         subtitle = "${formatTokens(vm.credits.totalAvailableUnits)} · ${vm.credits.plan.uppercase()}",
         onClick = { close(); vm.overlay = OverlayScreen.PLANS },
     )
     SettingRow(
-        i = 1, n = 4,
-        icon = Sym.Key, iconColor = cs.primary,
+        i = 1, n = 5,
+        icon = Sym.Link, iconColor = cs.primary,
+        title = "Bind Account",
+        subtitle = boundProvidersSummary,
+        onClick = { close(); vm.openBindAccountSheet() },
+    )
+    SettingRow(
+        i = 2, n = 5,
+        icon = Sym.Key, iconColor = cs.tertiary,
         title = "BYOK Providers",
         subtitle = "${vm.userProviders.size} saved",
         onClick = { close(); vm.showByokSheet = true },
     )
     SettingRow(
-        i = 2, n = 4,
+        i = 3, n = 5,
         icon = Sym.Backup, iconColor = cs.secondary,
         title = "Backup Workspace",
         subtitle = vm.activeWorkspaceDir().name,
         onClick = { close(); android.pickZipToExport(vm.activeWorkspaceDir()) },
     )
     SettingRow(
-        i = 3, n = 4,
+        i = 4, n = 5,
         icon = Sym.Info, iconColor = cs.primary,
         title = "About",
         subtitle = "v${BuildConfig.VERSION_NAME}",
@@ -952,9 +980,51 @@ private fun HistorySheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet
 
 @Composable
 private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet(onDismiss) {
+    val cs = MaterialTheme.colorScheme
     val s = LocalSettings.current
     val close = LocalSheetClose.current
+    val currentEffort = normalizeReasoningEffort(s.reasoningEffort)
     SheetTitle("Models", Sym.AutoAwesome)
+    Spacer(Modifier.height(12.dp))
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = cs.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(vertical = 10.dp)) {
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Sym.Psychology, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                Text(
+                    "Reasoning Effort",
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                    color = cs.onSurface,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                REASONING_EFFORT_OPTIONS.forEach { opt ->
+                    Choice(
+                        on = currentEffort == opt.id,
+                        label = opt.label,
+                    ) {
+                        vm.setReasoningEffort(opt.id)
+                    }
+                }
+            }
+        }
+    }
+
     Spacer(Modifier.height(12.dp))
     vm.models.forEachIndexed { idx, m ->
         val selected = s.selectedModel == m.id
@@ -969,32 +1039,32 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
             ) {
                 TonalIcon(
                     if (m.isByok) Sym.Key else if (m.paidOnly) Sym.Diamond else Sym.AutoAwesome,
-                    if (m.paidOnly) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    if (m.paidOnly) cs.tertiary else cs.primary,
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(m.shownName, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (m.paidOnly) {
-                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
-                                Text("PRO", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                            Surface(shape = CircleShape, color = cs.tertiaryContainer) {
+                                Text("PRO", style = MaterialTheme.typography.labelSmall, color = cs.onTertiaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                             }
                         }
                         if (m.isByok) {
-                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-                                Text("BYOK", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                            Surface(shape = CircleShape, color = cs.secondaryContainer) {
+                                Text("BYOK", style = MaterialTheme.typography.labelSmall, color = cs.onSecondaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                             }
                         }
                     }
                     Text(
                         "${m.tokenMultiplier}x · ${formatTokens(m.contextWindow.toLong())}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (selected) Icon(Sym.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                if (selected) Icon(Sym.CheckCircle, null, tint = cs.primary)
             }
         }
     }
@@ -1007,6 +1077,305 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
             close()
             vm.showByokSheet = true
         },
+    )
+}
+
+@Composable
+private fun EffortPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet(onDismiss) {
+    val cs = MaterialTheme.colorScheme
+    val s = LocalSettings.current
+    val close = LocalSheetClose.current
+    val current = normalizeReasoningEffort(s.reasoningEffort)
+
+    SheetTitle(
+        title = "Reasoning Effort",
+        icon = Sym.Psychology,
+        subtitle = "Control how deeply the AI thinks before responding",
+    )
+    Spacer(Modifier.height(12.dp))
+
+    REASONING_EFFORT_OPTIONS.forEachIndexed { idx, opt ->
+        val selected = current == opt.id
+        val icon = when (opt.id) {
+            "low" -> Sym.Bolt
+            "medium" -> Sym.Tune
+            "high" -> Sym.Psychology
+            else -> Sym.AutoAwesome
+        }
+        val tint = when (opt.id) {
+            "low" -> Safe
+            "medium" -> cs.secondary
+            "high" -> cs.tertiary
+            else -> cs.primary
+        }
+        GroupItem(idx, REASONING_EFFORT_OPTIONS.size, selected = selected, onClick = {
+            vm.setReasoningEffort(opt.id)
+            close()
+        }) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TonalIcon(icon, tint)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        opt.label,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                    )
+                    Text(
+                        opt.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                if (selected) {
+                    Icon(Sym.CheckCircle, null, tint = cs.primary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BindAccountSheet(
+    vm: MainViewModel,
+    android: AndroidBridge,
+    onDismiss: () -> Unit,
+) = OpenmiSheet(onDismiss) {
+    val cs = MaterialTheme.colorScheme
+    val session by vm.session.collectAsState()
+    val identities = session.identities
+    val canUnlink = identities.size > 1
+
+    var emailInput by remember(session.email) { mutableStateOf(session.email) }
+    var passwordInput by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var pendingUnlink by remember { mutableStateOf<LinkedIdentity?>(null) }
+
+    pendingUnlink?.let { target ->
+        val label = target.provider.replaceFirstChar { it.uppercase() }
+        AlertDialog(
+            onDismissRequest = { pendingUnlink = null },
+            icon = { Icon(Sym.LinkOff, null, tint = cs.error) },
+            title = { Text("Unbind $label?", style = MaterialTheme.typography.headlineSmallEmphasized) },
+            text = {
+                Text(
+                    "You will no longer be able to sign in with $label unless you bind it again later.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingUnlink = null
+                        vm.unlinkIdentity(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text("Unbind") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnlink = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    SheetTitle(
+        title = "Bind Account",
+        icon = Sym.Link,
+        subtitle = "Link Google, GitHub, or Email to sign in with any method",
+    )
+    Spacer(Modifier.height(12.dp))
+
+    AnimatedVisibility(vm.bindAccountError != null) {
+        vm.bindAccountError?.let { err ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cs.errorContainer,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            ) {
+                Text(
+                    err,
+                    color = cs.onErrorContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+    }
+    AnimatedVisibility(vm.bindAccountNotice != null) {
+        vm.bindAccountNotice?.let { note ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cs.secondaryContainer,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            ) {
+                Text(
+                    note,
+                    color = cs.onSecondaryContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+    }
+
+    Text(
+        "Social Accounts",
+        style = MaterialTheme.typography.labelLargeEmphasized,
+        color = cs.primary,
+        modifier = Modifier.padding(bottom = 6.dp),
+    )
+
+    val oauthProviders = listOf(
+        Triple("google", "Google", Sym.Public),
+        Triple("github", "GitHub", Sym.BrandGitHub),
+    )
+    oauthProviders.forEachIndexed { idx, (providerId, label, icon) ->
+        val linked = identities.firstOrNull { it.provider.equals(providerId, ignoreCase = true) }
+        GroupItem(idx, oauthProviders.size, selected = linked != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TonalIcon(icon, if (linked != null) Safe else cs.primary)
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(label, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                        if (linked != null) {
+                            Surface(shape = Pill, color = tonal(Safe).first) {
+                                Text(
+                                    "Bound",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tonal(Safe).second,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        when {
+                            linked == null -> "Not linked"
+                            linked.email.isNotBlank() -> linked.email
+                            linked.displayName.isNotBlank() -> linked.displayName
+                            else -> "Connected"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (linked == null) {
+                    FilledTonalButton(
+                        onClick = {
+                            vm.haptic(H.LIGHT)
+                            vm.linkOAuthProvider(providerId, android.openUrl)
+                        },
+                        enabled = !vm.bindAccountBusy,
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Text("Bind")
+                    }
+                } else if (canUnlink) {
+                    TextButton(
+                        onClick = {
+                            vm.haptic(H.LIGHT)
+                            pendingUnlink = linked
+                        },
+                        enabled = !vm.bindAccountBusy,
+                    ) {
+                        Text("Unbind", color = cs.error)
+                    }
+                } else {
+                    Icon(Sym.CheckCircle, "Primary", tint = Safe, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(14.dp))
+
+    val emailIdentity = identities.firstOrNull { it.provider.equals("email", ignoreCase = true) }
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            "Email & Password",
+            style = MaterialTheme.typography.labelLargeEmphasized,
+            color = cs.primary,
+        )
+        if (emailIdentity != null) {
+            Surface(shape = Pill, color = tonal(Safe).first) {
+                Text(
+                    "Bound",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tonal(Safe).second,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = cs.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                value = emailInput,
+                onValueChange = { emailInput = it },
+                label = { Text("Email") },
+                leadingIcon = { Icon(Sym.Mail, null) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = passwordInput,
+                onValueChange = { passwordInput = it },
+                label = { Text(if (emailIdentity != null) "New Password (optional)" else "Set Password (min 6 chars)") },
+                leadingIcon = { Icon(Sym.Lock, null) },
+                trailingIcon = {
+                    IconButton(onClick = { vm.haptic(H.SELECTION); showPassword = !showPassword }) {
+                        Icon(if (showPassword) Sym.VisibilityOff else Sym.Visibility, "Toggle password")
+                    }
+                },
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            CtaButton(
+                text = if (emailIdentity != null) "Update Email & Password" else "Bind Email & Password",
+                icon = Sym.AddLink,
+                loading = vm.bindAccountBusy,
+                enabled = !vm.bindAccountBusy && (emailInput.isNotBlank() || passwordInput.isNotBlank()),
+                onClick = {
+                    vm.bindEmailPassword(emailInput, passwordInput)
+                    passwordInput = ""
+                },
+            )
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+    Text(
+        "All linked methods share the same Openmi credits, plans, and CLI account.",
+        style = MaterialTheme.typography.labelSmall,
+        color = cs.onSurfaceVariant,
     )
 }
 

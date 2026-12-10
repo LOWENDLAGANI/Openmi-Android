@@ -95,7 +95,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showPaletteMaker by mutableStateOf(false)
     var showHistorySheet by mutableStateOf(false)
     var showModelSheet by mutableStateOf(false)
+    var showEffortSheet by mutableStateOf(false)
     var showByokSheet by mutableStateOf(false)
+    var showBindAccountSheet by mutableStateOf(false)
     var showLinuxSetup by mutableStateOf(false)
     var showUpdateSheet by mutableStateOf(false)
     var showAccountSheet by mutableStateOf(false)
@@ -113,6 +115,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var authBusy by mutableStateOf(false)
     var authError by mutableStateOf<String?>(null)
     var authNotice by mutableStateOf<String?>(null)
+
+    // Account Binding UI state
+    var bindAccountBusy by mutableStateOf(false)
+    var bindAccountError by mutableStateOf<String?>(null)
+    var bindAccountNotice by mutableStateOf<String?>(null)
 
     // Account, Credits, Models, Plans, Notices, Notifications
     var credits by mutableStateOf(CreditStatus())
@@ -369,8 +376,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (showUpdateSheet) { showUpdateSheet = false; return true }
         if (showPaletteMaker) { showPaletteMaker = false; return true }
         if (showHistorySheet) { showHistorySheet = false; return true }
+        if (showEffortSheet) { showEffortSheet = false; return true }
         if (showModelSheet) { showModelSheet = false; return true }
         if (showByokSheet) { showByokSheet = false; return true }
+        if (showBindAccountSheet) { showBindAccountSheet = false; return true }
         if (overlay != OverlayScreen.NONE) { overlay = OverlayScreen.NONE; return true }
         if (currentTab != MainTab.CHAT) { currentTab = MainTab.CHAT; return true }
         return false
@@ -502,23 +511,197 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleOAuthCallback(uri: Uri) {
         viewModelScope.launch {
+            val wasSignedIn = session.value.isSignedIn
             authBusy = true
             authError = null
+            if (wasSignedIn) {
+                bindAccountBusy = true
+                bindAccountError = null
+                bindAccountNotice = null
+            }
             runCatching { api.handleOAuthCallback(uri) }
                 .onSuccess { s ->
                     if (s != null && s.isSignedIn) {
-                        store.saveSession(s)
+                        val existingRefresh = session.value.refreshToken
+                        store.saveSession(
+                            s.copy(
+                                refreshToken = s.refreshToken.ifBlank { existingRefresh },
+                            ),
+                        )
                         refreshAccountData()
-                        showToast("Signed in as ${s.email}")
+                        haptic(H.SUCCESS)
+                        if (wasSignedIn) {
+                            bindAccountNotice = "Account linked successfully."
+                            showToast("Account bound successfully")
+                        } else {
+                            showToast("Signed in as ${s.email}")
+                        }
+                    } else if (wasSignedIn) {
+                        // Some Supabase linking callbacks redirect without new tokens in fragment
+                        refreshLinkedIdentities()
+                        bindAccountNotice = "Account sync complete."
+                        showToast("Account synced")
                     } else {
                         authError = "Could not complete OAuth sign-in."
                     }
                 }
                 .onFailure { err ->
-                    authError = err.message ?: "OAuth callback failed."
+                    val msg = err.message ?: "OAuth callback failed."
+                    haptic(H.ERROR)
+                    if (wasSignedIn) {
+                        bindAccountError = msg
+                        showToast(msg)
+                    } else {
+                        authError = msg
+                    }
                 }
             authBusy = false
+            bindAccountBusy = false
         }
+    }
+
+    fun openBindAccountSheet() {
+        bindAccountError = null
+        bindAccountNotice = null
+        showBindAccountSheet = true
+        refreshLinkedIdentities()
+    }
+
+    fun refreshLinkedIdentities() {
+        if (!session.value.isSignedIn) return
+        viewModelScope.launch {
+            bindAccountBusy = true
+            runCatching {
+                val token = validAccessToken()
+                api.fetchCurrentUser(token)
+            }.onSuccess { user ->
+                store.saveSession(
+                    session.value.copy(
+                        email = user.email.ifBlank { session.value.email },
+                        displayName = user.displayName.ifBlank { session.value.displayName },
+                        role = user.role,
+                        isAdmin = user.isAdmin,
+                        identities = user.identities,
+                    ),
+                )
+            }
+            bindAccountBusy = false
+        }
+    }
+
+    fun linkOAuthProvider(provider: String, onOpenUrl: (String) -> Unit) {
+        viewModelScope.launch {
+            bindAccountBusy = true
+            bindAccountError = null
+            bindAccountNotice = null
+            runCatching {
+                val token = validAccessToken()
+                api.startLinkOAuthIdentity(token, provider)
+            }.onSuccess { url ->
+                bindAccountBusy = false
+                onOpenUrl(url)
+            }.onFailure { err ->
+                bindAccountBusy = false
+                haptic(H.ERROR)
+                bindAccountError = err.message ?: "Could not start $provider account binding."
+            }
+        }
+    }
+
+    fun unlinkIdentity(identity: LinkedIdentity) {
+        val currentIdentities = session.value.identities
+        if (currentIdentities.size <= 1) {
+            bindAccountError = "Keep at least one sign-in method linked to your account."
+            return
+        }
+        if (identity.identityId.isBlank()) {
+            bindAccountError = "Missing identity ID. Refresh and try again."
+            return
+        }
+        viewModelScope.launch {
+            bindAccountBusy = true
+            bindAccountError = null
+            bindAccountNotice = null
+            runCatching {
+                val token = validAccessToken()
+                api.unlinkIdentity(token, identity.identityId)
+                api.fetchCurrentUser(token)
+            }.onSuccess { user ->
+                store.saveSession(
+                    session.value.copy(
+                        email = user.email.ifBlank { session.value.email },
+                        displayName = user.displayName.ifBlank { session.value.displayName },
+                        role = user.role,
+                        isAdmin = user.isAdmin,
+                        identities = user.identities,
+                    ),
+                )
+                haptic(H.SUCCESS)
+                val label = identity.provider.replaceFirstChar { it.uppercase() }
+                bindAccountNotice = "$label account unlinked."
+                showToast("Unlinked $label")
+            }.onFailure { err ->
+                haptic(H.ERROR)
+                bindAccountError = err.message ?: "Could not unlink account."
+            }
+            bindAccountBusy = false
+        }
+    }
+
+    fun bindEmailPassword(email: String, password: String) {
+        val cleanEmail = email.trim()
+        val currentEmail = session.value.email.trim()
+        val emailChanged = cleanEmail.isNotBlank() && !cleanEmail.equals(currentEmail, ignoreCase = true)
+        if (cleanEmail.isBlank() && password.isBlank()) {
+            bindAccountError = "Enter an email or password to bind."
+            return
+        }
+        if (password.isNotBlank() && password.length < 6) {
+            bindAccountError = "Password must be at least 6 characters."
+            return
+        }
+        viewModelScope.launch {
+            bindAccountBusy = true
+            bindAccountError = null
+            bindAccountNotice = null
+            runCatching {
+                val token = validAccessToken()
+                api.updateUserCredentials(
+                    accessToken = token,
+                    email = if (emailChanged || currentEmail.isBlank()) cleanEmail.takeIf { it.isNotBlank() } else null,
+                    password = password.takeIf { it.isNotBlank() },
+                )
+                api.fetchCurrentUser(token)
+            }.onSuccess { user ->
+                store.saveSession(
+                    session.value.copy(
+                        email = user.email.ifBlank { session.value.email },
+                        displayName = user.displayName.ifBlank { session.value.displayName },
+                        role = user.role,
+                        isAdmin = user.isAdmin,
+                        identities = user.identities,
+                    ),
+                )
+                haptic(H.SUCCESS)
+                bindAccountNotice = if (emailChanged) {
+                    "Credentials saved! Check $cleanEmail to confirm your new email address."
+                } else {
+                    "Email & password bound to your account."
+                }
+                showToast("Email & password updated")
+            }.onFailure { err ->
+                haptic(H.ERROR)
+                bindAccountError = err.message ?: "Could not bind email & password."
+            }
+            bindAccountBusy = false
+        }
+    }
+
+    fun setReasoningEffort(effort: String) {
+        val normalized = normalizeReasoningEffort(effort)
+        store.updateSettings { it.copy(reasoningEffort = normalized) }
+        haptic(H.SELECTION)
+        showToast("Effort: ${reasoningEffortOption(normalized).label}")
     }
 
     fun signOut() {
@@ -527,6 +710,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         store.saveAdminPassphrase("")
         hasAdminAccess = false
         adminBackendMissing = false
+        showBindAccountSheet = false
+        bindAccountError = null
+        bindAccountNotice = null
         overlay = OverlayScreen.NONE
         credits = CreditStatus()
         paymentsOverview = PaymentsOverview()
@@ -594,6 +780,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 displayName = user.displayName.ifBlank { session.value.displayName },
                                 role = user.role,
                                 isAdmin = user.isAdmin,
+                                identities = user.identities,
                             ),
                         )
                     }
@@ -932,6 +1119,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun runAgentLoop(convId: String) {
         val workspaceDir = activeWorkspaceDir()
         val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
+        val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
 
         // Build wire message history sent to /functions/v1/chat
         val wireMessages = mutableListOf<JsonObject>()
@@ -978,7 +1166,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val turnText = StringBuilder()
                 var streamError: String? = null
 
-                api.streamChat(token, modelId, wireMessages) { event ->
+                api.streamChat(token, modelId, wireMessages, reasoningEffort) { event ->
                     when (event) {
                         is ChatStreamEvent.ThinkingDelta -> {
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->

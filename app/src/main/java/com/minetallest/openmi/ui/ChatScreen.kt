@@ -51,6 +51,8 @@ import com.minetallest.openmi.data.Announcement
 import com.minetallest.openmi.data.ChatMessage
 import com.minetallest.openmi.data.ToolExecutionItem
 import com.minetallest.openmi.data.formatTokens
+import com.minetallest.openmi.data.normalizeReasoningEffort
+import com.minetallest.openmi.data.reasoningEffortOption
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -713,10 +715,18 @@ fun ChatScreen(
                                     vm.showModelSheet = true
                                 },
                             )
+                            ComposerQuickChip(
+                                icon = Sym.Psychology,
+                                label = "Effort",
+                                onClick = {
+                                    showComposerTools = false
+                                    vm.showEffortSheet = true
+                                },
+                            )
                         }
                     }
 
-                    // Compact context pills above the composer (Workspace + Tokens)
+                    // Compact context pills above the composer (Workspace + Effort + Tokens)
                     Row(
                         Modifier
                             .horizontalScroll(rememberScrollState())
@@ -754,6 +764,38 @@ fun ChatScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.widthIn(max = 136.dp),
+                                )
+                            }
+                        }
+
+                        val effortOpt = remember(s.reasoningEffort) { reasoningEffortOption(s.reasoningEffort) }
+                        val customEffort = normalizeReasoningEffort(s.reasoningEffort) != "auto"
+                        Surface(
+                            onClick = { vm.haptic(H.SELECTION); vm.showEffortSheet = true },
+                            shape = Pill,
+                            color = if (customEffort) {
+                                cs.tertiaryContainer.copy(alpha = if (s.isOled) 0.42f else 0.82f)
+                            } else {
+                                pillBg
+                            },
+                            border = if (customEffort) BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.5f)) else null,
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    Sym.Psychology,
+                                    contentDescription = "Reasoning effort",
+                                    tint = if (customEffort) cs.onTertiaryContainer else cs.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    if (customEffort) effortOpt.shortLabel else "Auto",
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                    color = if (customEffort) cs.onTertiaryContainer else cs.onSurface,
+                                    maxLines = 1,
                                 )
                             }
                         }

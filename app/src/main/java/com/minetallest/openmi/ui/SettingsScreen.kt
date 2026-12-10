@@ -338,29 +338,46 @@ fun SettingsScreen(
             // ==================== Account ====================
             Column(Modifier.reveal(6)) {
                 SectionTitle("Account")
+                val boundSummary = remember(session.identities, session.email) {
+                    val providers = session.identities
+                        .map { it.provider.replaceFirstChar { c -> c.uppercase() } }
+                        .distinct()
+                    when {
+                        providers.isNotEmpty() -> providers.joinToString(" · ")
+                        session.email.isNotBlank() -> "Link Google, GitHub, or Password"
+                        else -> "Link sign-in methods"
+                    }
+                }
                 SettingRow(
-                    i = 0, n = 4,
+                    i = 0, n = 5,
+                    icon = Sym.Link, iconColor = cs.primary,
+                    title = "Bind Account",
+                    subtitle = boundSummary,
+                    onClick = { vm.openBindAccountSheet() },
+                )
+                SettingRow(
+                    i = 1, n = 5,
                     icon = Sym.Key, iconColor = cs.tertiary,
                     title = "BYOK Providers",
                     subtitle = "${vm.userProviders.size} saved",
                     onClick = { vm.showByokSheet = true },
                 )
                 SettingRow(
-                    i = 1, n = 4,
+                    i = 2, n = 5,
                     icon = Sym.AccountBalanceWallet, iconColor = Safe,
                     title = "Tokens & Plans",
                     subtitle = vm.credits.plan.uppercase(),
                     onClick = { vm.overlay = OverlayScreen.PLANS },
                 )
                 SettingRow(
-                    i = 2, n = 4,
+                    i = 3, n = 5,
                     icon = Sym.Info, iconColor = cs.secondary,
                     title = "About",
                     subtitle = "v${BuildConfig.VERSION_NAME}",
                     onClick = { vm.overlay = OverlayScreen.ABOUT },
                 )
                 SettingRow(
-                    i = 3, n = 4,
+                    i = 4, n = 5,
                     icon = Sym.Person, iconColor = cs.error,
                     title = "Sign Out",
                     subtitle = session.email.ifBlank { session.userId },

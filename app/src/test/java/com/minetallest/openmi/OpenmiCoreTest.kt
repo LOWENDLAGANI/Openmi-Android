@@ -189,4 +189,59 @@ class OpenmiCoreTest {
         assertTrue(literal("pattern = a.*b"))
         assertFalse(literal("axxxb"))
     }
+
+    @Test
+    fun `reasoning effort normalization and chat payload include reasoning_effort only when non-auto`() {
+        assertEquals("auto", com.minetallest.openmi.data.normalizeReasoningEffort(null))
+        assertEquals("auto", com.minetallest.openmi.data.normalizeReasoningEffort(""))
+        assertEquals("low", com.minetallest.openmi.data.normalizeReasoningEffort("LOW"))
+        assertEquals("medium", com.minetallest.openmi.data.normalizeReasoningEffort("med"))
+        assertEquals("high", com.minetallest.openmi.data.normalizeReasoningEffort(" high "))
+        assertEquals("auto", com.minetallest.openmi.data.normalizeReasoningEffort("unknown"))
+
+        val api = OpenmiApi { AppSettings() }
+        val autoPayload = api.buildChatPayload("openmi-default", emptyList(), "auto")
+        assertFalse(autoPayload.containsKey("reasoning_effort"))
+
+        val highPayload = api.buildChatPayload("openmi-default", emptyList(), "high")
+        assertEquals("high", highPayload["reasoning_effort"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `OpenmiApi parseUserObject extracts linked Supabase identities`() {
+        val api = OpenmiApi { AppSettings() }
+        val raw = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "id": "user-123",
+              "email": "dev@openmi.space",
+              "app_metadata": {"role": "user"},
+              "user_metadata": {"full_name": "Dev User"},
+              "identities": [
+                {
+                  "identity_id": "id-email-1",
+                  "provider": "email",
+                  "identity_data": {"email": "dev@openmi.space"},
+                  "created_at": "2026-01-01T00:00:00Z"
+                },
+                {
+                  "identity_id": "id-github-2",
+                  "provider": "github",
+                  "identity_data": {"user_name": "devuser", "email": "dev@github.com"},
+                  "created_at": "2026-02-01T00:00:00Z"
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val session = api.parseUserObject(raw, accessToken = "tok")
+        assertEquals("user-123", session.userId)
+        assertEquals(2, session.identities.size)
+        assertEquals("email", session.identities[0].provider)
+        assertEquals("id-email-1", session.identities[0].identityId)
+        assertEquals("github", session.identities[1].provider)
+        assertEquals("id-github-2", session.identities[1].identityId)
+        assertEquals("devuser", session.identities[1].displayName)
+    }
 }

@@ -31,6 +31,7 @@ data class AppSettings(
     val terminalFontSizeSp: Int = 13,
     val terminalKeepAwake: Boolean = true,
     val selectedModel: String = "openmi-default",
+    val reasoningEffort: String = "auto", // auto | low | medium | high
     val activeWorkspacePath: String = "",
     val savedProjects: List<SavedProject> = emptyList(),
     val dismissedAnnouncementIds: Set<String> = emptySet(),
@@ -53,6 +54,15 @@ data class SavedProject(
 )
 
 @Serializable
+data class LinkedIdentity(
+    val identityId: String = "",
+    val provider: String = "", // email | google | github
+    val email: String = "",
+    val displayName: String = "",
+    val createdAt: String = "",
+)
+
+@Serializable
 data class AuthSession(
     @SerialName("access_token") val accessToken: String = "",
     @SerialName("refresh_token") val refreshToken: String = "",
@@ -62,6 +72,7 @@ data class AuthSession(
     val displayName: String = "",
     val role: String = "user",
     val isAdmin: Boolean = false,
+    val identities: List<LinkedIdentity> = emptyList(),
 ) {
     val isSignedIn: Boolean get() = accessToken.isNotBlank() && userId.isNotBlank()
 }
@@ -394,3 +405,30 @@ val AI_PROVIDER_PRESETS: List<Pair<String, String>> = listOf(
     "Together AI" to "https://api.together.xyz/v1",
     "Custom OpenAI-Compatible" to "",
 )
+
+data class ReasoningEffortOption(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String,
+)
+
+val REASONING_EFFORT_OPTIONS: List<ReasoningEffortOption> = listOf(
+    ReasoningEffortOption("auto", "Auto", "Auto", "Use the model's default reasoning depth"),
+    ReasoningEffortOption("low", "Low", "Low", "Fast responses with light thinking"),
+    ReasoningEffortOption("medium", "Medium", "Med", "Balanced speed and reasoning depth"),
+    ReasoningEffortOption("high", "High", "High", "Deep step-by-step reasoning for hard tasks"),
+)
+
+fun normalizeReasoningEffort(raw: String?): String = when (raw?.trim()?.lowercase()) {
+    "low" -> "low"
+    "medium", "med" -> "medium"
+    "high" -> "high"
+    else -> "auto"
+}
+
+fun reasoningEffortOption(raw: String?): ReasoningEffortOption {
+    val norm = normalizeReasoningEffort(raw)
+    return REASONING_EFFORT_OPTIONS.firstOrNull { it.id == norm } ?: REASONING_EFFORT_OPTIONS.first()
+}
+
