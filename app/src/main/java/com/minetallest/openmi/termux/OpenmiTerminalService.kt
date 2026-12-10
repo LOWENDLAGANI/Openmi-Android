@@ -247,7 +247,7 @@ class OpenmiTerminalService : Service() {
         return builder
             .setContentTitle("Openmi Linux")
             .setContentText(if (sessionCount <= 1) "1 active shell session" else "$sessionCount active shell sessions")
-            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setSmallIcon(com.minetallest.openmi.R.drawable.ic_notification_openmi)
             .setContentIntent(openPi)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "New Shell", newShellPi).build())

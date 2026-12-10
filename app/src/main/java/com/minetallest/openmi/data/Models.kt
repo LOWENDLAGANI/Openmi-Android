@@ -34,6 +34,7 @@ data class AppSettings(
     val activeWorkspacePath: String = "",
     val savedProjects: List<SavedProject> = emptyList(),
     val dismissedAnnouncementIds: Set<String> = emptySet(),
+    val seenNotificationIds: Set<String> = emptySet(),
     val customSupabaseUrl: String = "",
     val customSupabaseKey: String = "",
     val linuxSetupCompleted: Boolean = false,
@@ -181,6 +182,23 @@ data class Announcement(
     @SerialName("created_at") val createdAt: String = "",
 )
 
+@Serializable
+data class AppNotification(
+    val id: String,
+    @SerialName("target_user_id") val targetUserId: String? = null,
+    @SerialName("target_email") val targetEmail: String = "",
+    val title: String,
+    val body: String = "",
+    val severity: String = "info", // info | success | warning | critical
+    @SerialName("action_url") val actionUrl: String = "",
+    @SerialName("created_by") val createdBy: String = "",
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    val isRead: Boolean = false,
+) {
+    val isGlobal: Boolean get() = targetUserId.isNullOrBlank()
+}
+
 // ==================== Chat & Tool Execution Models ====================
 
 @Serializable
@@ -239,12 +257,15 @@ sealed interface ChatStreamEvent {
 @Serializable
 data class AdminDashboardStats(
     @SerialName("total_users") val totalUsers: Int = 0,
+    @SerialName("banned_users") val bannedUsers: Int = 0,
     @SerialName("active_paid_users") val activePaidUsers: Int = 0,
     @SerialName("active_ultra_users") val activeUltraUsers: Int = 0,
     @SerialName("total_tokens_used") val totalTokensUsed: Long = 0,
     @SerialName("total_revenue_myr") val totalRevenueMyr: Double = 0.0,
     @SerialName("pending_payments") val pendingPayments: Int = 0,
     @SerialName("ai_enabled") val aiEnabled: Boolean = true,
+    @SerialName("maintenance_mode") val maintenanceMode: Boolean = false,
+    @SerialName("topup_paused") val topupPaused: Boolean = false,
     @SerialName("recent_payments") val recentPayments: List<AdminPaymentRow> = emptyList(),
 )
 
@@ -269,13 +290,36 @@ data class AdminUserRow(
     val email: String = "",
     val plan: String = "free",
     @SerialName("is_banned") val isBanned: Boolean = false,
+    @SerialName("is_admin") val isAdmin: Boolean = false,
     @SerialName("quota_wallet") val quotaWallet: Long = 0,
     @SerialName("pass_quota_remaining") val passQuotaRemaining: Long = 0,
     @SerialName("pass_quota_total") val passQuotaTotal: Long = 0,
     @SerialName("wallet_credit") val walletCredit: Long = 0,
     @SerialName("total_tokens_used") val totalTokensUsed: Long = 0,
+    @SerialName("daily_tokens_used") val dailyTokensUsed: Long = 0,
+    @SerialName("debt_units") val debtUnits: Long = 0,
     @SerialName("paid_until") val paidUntil: String? = null,
     @SerialName("ultra_until") val ultraUntil: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class AdminLedgerEntry(
+    val id: String = "",
+    val kind: String = "",
+    @SerialName("coin_delta") val coinDelta: Long = 0,
+    @SerialName("unit_delta") val unitDelta: Long = 0,
+    val reference: String = "",
+    val note: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class AdminAuditLog(
+    val id: String = "",
+    @SerialName("actor_email") val actorEmail: String = "",
+    val action: String = "",
+    val target: String = "",
     @SerialName("created_at") val createdAt: String = "",
 )
 
@@ -297,6 +341,14 @@ data class AdminModelEntry(
 @Serializable
 data class AdminAppSettings(
     @SerialName("ai_enabled") val aiEnabled: Boolean = true,
+    @SerialName("maintenance_mode") val maintenanceMode: Boolean = false,
+    @SerialName("maintenance_message") val maintenanceMessage: String = "",
+    @SerialName("min_app_version") val minAppVersion: String = "",
+    @SerialName("force_update") val forceUpdate: Boolean = false,
+    @SerialName("signups_enabled") val signupsEnabled: Boolean = true,
+    @SerialName("byok_enabled") val byokEnabled: Boolean = true,
+    @SerialName("linux_terminal_enabled") val linuxTerminalEnabled: Boolean = true,
+    @SerialName("admin_emails") val adminEmails: List<String> = emptyList(),
     @SerialName("llm_base_url") val llmBaseUrl: String = "https://openrouter.ai/api/v1",
     @SerialName("llm_api_key_hint") val llmApiKeyHint: String = "",
     @SerialName("llm_default_model") val llmDefaultModel: String = "openai/gpt-4o-mini",
@@ -312,6 +364,7 @@ data class AdminAppSettings(
     @SerialName("free_max_steps") val freeMaxSteps: Int = 40,
     @SerialName("paid_max_steps") val paidMaxSteps: Int = 70,
     @SerialName("payment_link") val paymentLink: String = "https://sociabuzz.com/minetallestmc/tribe",
+    @SerialName("pay_url") val payUrl: String = "https://www.openmi.space/pay",
     @SerialName("topup_paused") val topupPaused: Boolean = false,
     val models: List<AdminModelEntry> = emptyList(),
 )

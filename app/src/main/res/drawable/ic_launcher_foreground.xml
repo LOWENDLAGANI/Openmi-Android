@@ -4,14 +4,11 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Terminal prompt chevron >_ with expressive spark -->
+    <!-- Openmi barred-ring emblem (centered inside 66dp adaptive safe zone) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M30,38 L48,54 L30,70 L35.5,75.5 L59,54 L35.5,32.5 Z" />
+        android:pathData="M56.91,28.19 A25.09,25.81 0 1,1 56.91,79.81 A25.09,25.81 0 1,1 56.91,28.19 Z M56.91,36.30 A15.51,17.70 0 1,0 56.91,71.70 A15.51,17.70 0 1,0 56.91,36.30 Z" />
     <path
-        android:fillColor="#CCFE82"
-        android:pathData="M56,66 L78,66 L78,73 L56,73 Z" />
-    <path
-        android:fillColor="#CCFE82"
-        android:pathData="M73,30 L75.4,36.6 L82,39 L75.4,41.4 L73,48 L70.6,41.4 L64,39 L70.6,36.6 Z" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M26.0,44.84 L77.0,44.84 L77.0,54.0 L26.0,54.0 Z" />
 </vector>

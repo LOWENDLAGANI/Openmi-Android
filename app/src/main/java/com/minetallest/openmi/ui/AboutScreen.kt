@@ -269,7 +269,7 @@ private fun OpenmiHeroCoin(
         ) {
             if (rot <= 90f) {
                 Box(Modifier.fillMaxSize().background(cs.primaryContainer), contentAlignment = Alignment.Center) {
-                    Icon(Sym.Terminal, "Openmi", Modifier.size(50.dp), tint = cs.onPrimaryContainer)
+                    Icon(OpenmiLogoVector, "Openmi", Modifier.size(54.dp), tint = cs.onPrimaryContainer)
                 }
             } else {
                 Column(
@@ -277,7 +277,7 @@ private fun OpenmiHeroCoin(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(Sym.AutoAwesome, null, Modifier.size(34.dp), tint = cs.onTertiaryContainer)
+                    Icon(OpenmiLogoVector, null, Modifier.size(34.dp), tint = cs.onTertiaryContainer)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "GPL-3.0\nv${BuildConfig.VERSION_NAME}",

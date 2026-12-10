@@ -204,7 +204,7 @@ fun ChatScreen(
                                 .background(cs.primaryContainer),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Sym.AutoAwesome, "Openmi", tint = cs.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                            Icon(OpenmiLogoVector, "Openmi", tint = cs.onPrimaryContainer, modifier = Modifier.size(19.dp))
                         }
                         Text(
                             "Openmi",
@@ -492,6 +492,34 @@ fun ChatScreen(
                         )
                     }
 
+                    // Notifications Inbox button with live unread badge
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .springClick(CircleShape) {
+                                vm.haptic(H.LIGHT)
+                                vm.showNotificationsSheet = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (vm.unreadNotificationsCount > 0) Sym.NotificationsFilled else Sym.Notifications,
+                            contentDescription = "Notifications",
+                            tint = if (vm.unreadNotificationsCount > 0) cs.primary else cs.onSurface,
+                            modifier = Modifier.size(21.dp),
+                        )
+                        if (vm.unreadNotificationsCount > 0) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 5.dp, end = 5.dp)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.error),
+                            )
+                        }
+                    }
+
                     // Account Avatar button with live status dot
                     Box(
                         Modifier
@@ -584,8 +612,8 @@ fun ChatScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize().readableWidth(),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
                             items(messages, key = { it.id }) { msg ->
                                 MessageEntrance(
@@ -1012,11 +1040,11 @@ private fun ChatEmptyHero(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Sym.AutoAwesome,
+                imageVector = OpenmiLogoVector,
                 contentDescription = "Openmi",
                 tint = cs.primary,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .graphicsLayer(alpha = 0.99f)
                     .drawWithContent {
                         drawContent()
@@ -1148,6 +1176,9 @@ private fun ChatMessageBubble(
     onRunInTerminal: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val vm = LocalVm.current
+    val clipboard = LocalClipboardManager.current
+    val fontScale = LocalFontScale.current
     val isUser = msg.role == "user"
 
     if (isUser) {
@@ -1155,43 +1186,63 @@ private fun ChatMessageBubble(
             Box(
                 Modifier
                     .padding(start = 48.dp)
-                    .clip(RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp))
+                    .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
                     .background(cs.primaryContainer)
                     .padding(horizontal = 16.dp, vertical = 11.dp),
             ) {
                 SelectionContainer {
                     Text(
                         msg.content,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = (15.5f * fontScale).sp,
+                            lineHeight = (22.5f * fontScale).sp,
+                        ),
                         color = cs.onPrimaryContainer,
                     )
                 }
             }
         }
     } else {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Box(
-                Modifier
-                    .padding(top = 2.dp)
-                    .size(30.dp)
-                    .background(cs.secondaryContainer, MaterialShapes.Cookie9Sided.toShape()),
-                contentAlignment = Alignment.Center,
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Compact Gemini-style assistant header row
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Sym.AutoAwesome, null, Modifier.size(16.dp), tint = cs.onSecondaryContainer)
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .background(cs.secondaryContainer, MaterialShapes.Cookie9Sided.toShape()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(OpenmiLogoVector, null, Modifier.size(15.dp), tint = cs.onSecondaryContainer)
+                }
+                Text(
+                    text = "Openmi",
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                    color = cs.onSurfaceVariant,
+                )
             }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                // Collapsible reasoning block
-                if (msg.thinking.isNotBlank()) {
-                    var expanded by remember { mutableStateOf(false) }
+
+            // Collapsible reasoning block (full width)
+            if (msg.thinking.isNotBlank()) {
+                var expanded by remember(msg.id) { mutableStateOf(false) }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cs.surfaceContainerLow,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec()),
+                ) {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(end = 12.dp)
                             .springClick(RoundedCornerShape(14.dp)) { expanded = !expanded }
-                            .background(cs.surfaceContainer)
-                            .animateContentSize()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Sym.Psychology, null, tint = cs.primary, modifier = Modifier.size(15.dp))
@@ -1210,55 +1261,94 @@ private fun ChatMessageBubble(
                             )
                         }
                         AnimatedVisibility(expanded) {
-                            Text(
-                                msg.thinking.trim(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 6.dp),
-                            )
-                        }
-                    }
-                }
-
-                // Compact, collapsed-by-default Tool & Command rows
-                msg.tools.forEach { tool ->
-                    ToolRunCard(tool)
-                }
-
-                // Assistant response or WaitingIndicator
-                if (msg.content.isNotBlank() || (msg.isStreaming && msg.tools.isEmpty())) {
-                    Box(
-                        Modifier
-                            .padding(end = 12.dp)
-                            .clip(RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp))
-                            .background(cs.surfaceContainerHigh)
-                            .animateContentSize()
-                            .padding(horizontal = 15.dp, vertical = 11.dp),
-                    ) {
-                        if (msg.content.isBlank()) {
-                            WaitingIndicator()
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                RichMarkdownContent(msg.content, onRunInTerminal = onRunInTerminal)
+                            SelectionContainer {
+                                Text(
+                                    msg.thinking.trim(),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        lineHeight = (19f * fontScale).sp,
+                                    ),
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
                             }
                         }
                     }
                 }
+            }
 
-                msg.error?.let { err ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = cs.errorContainer,
-                        modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
+            // Compact, collapsed-by-default Tool & Command rows (full width)
+            msg.tools.forEach { tool ->
+                ToolRunCard(tool)
+            }
+
+            // Full-width editorial Markdown response or WaitingIndicator
+            if (msg.content.isNotBlank() || (msg.isStreaming && msg.tools.isEmpty())) {
+                if (msg.content.isBlank()) {
+                    Box(Modifier.padding(vertical = 4.dp)) {
+                        WaitingIndicator()
+                    }
+                } else {
+                    RichMarkdownContent(
+                        content = msg.content,
+                        onRunInTerminal = onRunInTerminal,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
+                }
+            }
+
+            // Subtle copy action bar for completed responses
+            if (!msg.isStreaming && msg.content.isNotBlank()) {
+                var copied by remember(msg.id) { mutableStateOf(false) }
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        delay(1600)
+                        copied = false
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .springClick(Pill) {
+                                vm?.haptic(H.SELECTION)
+                                clipboard.setText(AnnotatedString(msg.content))
+                                copied = true
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Row(
-                            Modifier.padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Sym.ErrorOutline, null, tint = cs.onErrorContainer, modifier = Modifier.size(16.dp))
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer)
-                        }
+                        Icon(
+                            if (copied) Sym.Check else Sym.ContentCopy,
+                            contentDescription = "Copy response",
+                            tint = if (copied) Safe else cs.onSurfaceVariant.copy(alpha = 0.8f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (copied) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) Safe else cs.onSurfaceVariant.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+            }
+
+            msg.error?.let { err ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cs.errorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Sym.ErrorOutline, null, tint = cs.onErrorContainer, modifier = Modifier.size(16.dp))
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer)
                     }
                 }
             }
@@ -1297,7 +1387,6 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
         border = BorderStroke(1.dp, statusColor.copy(alpha = 0.28f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(end = 12.dp)
             .animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec()),
     ) {
         Column {
@@ -1413,114 +1502,6 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                                         .padding(8.dp),
                                 )
                             }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private sealed interface MdBlock {
-    data class TextBlock(val text: String) : MdBlock
-    data class CodeBlock(val lang: String, val code: String) : MdBlock
-}
-
-private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
-    val result = mutableListOf<MdBlock>()
-    val regex = Regex("```([a-zA-Z0-9_+.-]*)\\n([\\s\\S]*?)```")
-    var lastEnd = 0
-    for (m in regex.findAll(raw)) {
-        if (m.range.first > lastEnd) {
-            val before = raw.substring(lastEnd, m.range.first).trim()
-            if (before.isNotEmpty()) result += MdBlock.TextBlock(before)
-        }
-        result += MdBlock.CodeBlock(m.groupValues[1].trim(), m.groupValues[2].trimEnd())
-        lastEnd = m.range.last + 1
-    }
-    if (lastEnd < raw.length) {
-        val tail = raw.substring(lastEnd).trim()
-        if (tail.isNotEmpty()) result += MdBlock.TextBlock(tail)
-    }
-    return result
-}
-
-@Composable
-private fun RichMarkdownContent(
-    content: String,
-    onRunInTerminal: (String) -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    val vm = LocalVm.current
-    val clipboard = LocalClipboardManager.current
-    val blocks = remember(content) { parseMarkdownBlocks(content) }
-
-    blocks.forEach { block ->
-        when (block) {
-            is MdBlock.TextBlock -> {
-                SelectionContainer {
-                    Text(block.text, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
-                }
-            }
-            is MdBlock.CodeBlock -> {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = cs.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(cs.surfaceContainer)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                block.lang.ifBlank { "code" },
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = cs.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (block.lang in listOf("sh", "bash", "shell", "zsh", "")) {
-                                TextButton(
-                                    onClick = { onRunInTerminal(block.code) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(28.dp),
-                                ) {
-                                    Icon(Sym.PlayArrow, null, Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Run", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            TextButton(
-                                onClick = {
-                                    vm?.haptic(H.SELECTION)
-                                    clipboard.setText(AnnotatedString(block.code))
-                                    vm?.showToast("Copied")
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.height(28.dp),
-                            ) {
-                                Icon(Sym.ContentCopy, null, Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Copy", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        SelectionContainer {
-                            Text(
-                                block.code,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                ),
-                                color = cs.onSurface,
-                                modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(12.dp),
-                            )
                         }
                     }
                 }

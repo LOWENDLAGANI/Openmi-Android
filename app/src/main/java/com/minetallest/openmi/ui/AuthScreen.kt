@@ -42,7 +42,7 @@ fun AuthScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        AiOrb(size = 96.dp, fast = vm.authBusy, icon = Sym.Terminal, modifier = Modifier.reveal(0))
+        AiOrb(size = 96.dp, fast = vm.authBusy, icon = OpenmiLogoVector, modifier = Modifier.reveal(0))
 
         Spacer(Modifier.height(18.dp))
         Text(

@@ -489,7 +489,7 @@ fun AiOrb(
     size: Dp,
     fast: Boolean,
     modifier: Modifier = Modifier,
-    icon: ImageVector = Sym.AutoAwesome,
+    icon: ImageVector = OpenmiLogoVector,
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
 ) {

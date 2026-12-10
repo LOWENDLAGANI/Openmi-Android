@@ -98,6 +98,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showUpdateSheet by mutableStateOf(false)
     var showAccountSheet by mutableStateOf(false)
     var showSearchSheet by mutableStateOf(false)
+    var showNotificationsSheet by mutableStateOf(false)
     var showAdminUnlockDialog by mutableStateOf(false)
 
     private var logoTapCount = 0
@@ -111,7 +112,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var authError by mutableStateOf<String?>(null)
     var authNotice by mutableStateOf<String?>(null)
 
-    // Account, Credits, Models, Plans, Notices
+    // Account, Credits, Models, Plans, Notices, Notifications
     var credits by mutableStateOf(CreditStatus())
         private set
     var models by mutableStateOf<List<ModelInfo>>(defaultFallbackModels())
@@ -124,6 +125,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var announcements by mutableStateOf<List<Announcement>>(emptyList())
         private set
+    var userNotifications by mutableStateOf<List<AppNotification>>(emptyList())
+        private set
+    val unreadNotificationsCount: Int get() = userNotifications.count { !it.isRead }
     var isRefreshingAccount by mutableStateOf(false)
         private set
 
@@ -155,6 +159,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var adminAnnouncements by mutableStateOf<List<Announcement>>(emptyList())
         private set
+    var adminNotifications by mutableStateOf<List<AppNotification>>(emptyList())
+        private set
+    var adminAuditLogs by mutableStateOf<List<AdminAuditLog>>(emptyList())
+        private set
+    var selectedUserLedger by mutableStateOf<List<AdminLedgerEntry>>(emptyList())
+        private set
 
     init {
         bootstrap.checkStatus()
@@ -167,6 +177,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (settings.value.autoCheckUpdates) {
             checkForUpdates(manual = false)
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000L)
+                if (session.value.isSignedIn) {
+                    runCatching { syncUserNotifications(validAccessToken()) }
+                }
+            }
         }
     }
 
@@ -343,6 +361,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun back(): Boolean {
         if (showAdminUnlockDialog) { showAdminUnlockDialog = false; return true }
+        if (showNotificationsSheet) { showNotificationsSheet = false; return true }
         if (showSearchSheet) { showSearchSheet = false; return true }
         if (showAccountSheet) { showAccountSheet = false; return true }
         if (showUpdateSheet) { showUpdateSheet = false; return true }
@@ -547,6 +566,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { api.fetchAnnouncements(token) }.onSuccess { announcements = it }
                 }
                 launch {
+                    runCatching { syncUserNotifications(token) }
+                }
+                launch {
                     val user = runCatching { api.fetchCurrentUser(token) }.getOrNull()
                     if (user != null) {
                         store.saveSession(
@@ -564,6 +586,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             delay(250)
             isRefreshingAccount = false
+        }
+    }
+
+    private suspend fun syncUserNotifications(token: String) {
+        val uid = session.value.userId
+        if (uid.isBlank()) return
+        val fetched = api.fetchUserNotifications(token, uid)
+        userNotifications = fetched
+        val seen = settings.value.seenNotificationIds
+        val newlyArrived = fetched.filter { !it.isRead && it.id !in seen }
+        if (newlyArrived.isNotEmpty()) {
+            // Post Android OS notification for up to 3 most recent unseen alerts
+            newlyArrived.take(3).forEach { item ->
+                OpenmiNotifications.show(app, item)
+            }
+            val updatedSeen = (seen + newlyArrived.map { it.id }).toList().takeLast(200).toSet()
+            store.updateSettings { it.copy(seenNotificationIds = updatedSeen) }
+        }
+    }
+
+    fun markNotificationRead(id: String) {
+        userNotifications = userNotifications.map { if (it.id == id) it.copy(isRead = true) else it }
+        viewModelScope.launch {
+            runCatching {
+                val uid = session.value.userId
+                if (uid.isNotBlank()) api.markNotificationRead(validAccessToken(), uid, id)
+            }
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        val unreadIds = userNotifications.filter { !it.isRead }.map { it.id }
+        if (unreadIds.isEmpty()) return
+        userNotifications = userNotifications.map { it.copy(isRead = true) }
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                val uid = session.value.userId
+                if (uid.isNotBlank()) {
+                    unreadIds.forEach { id -> api.markNotificationRead(token, uid, id) }
+                }
+            }
         }
     }
 
@@ -992,6 +1056,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 adminUsers = api.adminSearchUsers(token, pass, userQuery)
                 adminAppSettings = api.adminGetSettings(token, pass)
                 adminAnnouncements = api.adminListAnnouncements(token, pass)
+                adminNotifications = api.adminListNotifications(token, pass)
+                adminAuditLogs = api.adminListAuditLogs(token, pass)
             }.onFailure { err ->
                 if (err is ApiException && err.statusCode == 404) {
                     adminBackendMissing = true
@@ -1024,6 +1090,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun adminToggleAdminRole(user: AdminUserRow) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.adminSetUserRole(token, adminPassphrase.value, user.id, !user.isAdmin)
+            }.onSuccess {
+                showToast(if (!user.isAdmin) "Promoted ${user.email} to Admin" else "Removed Admin from ${user.email}")
+                loadAdminAll()
+            }.onFailure { showToast(it.message ?: "Role update failed") }
+        }
+    }
+
     fun adminGrantTokens(userId: String, unitsDelta: Long, note: String) {
         viewModelScope.launch {
             runCatching {
@@ -1034,6 +1112,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loadAdminAll()
                 refreshAccountData()
             }.onFailure { showToast(it.message ?: "Token grant failed") }
+        }
+    }
+
+    fun adminAdjustUserCoins(userId: String, coinDelta: Long, note: String) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.adminAdjustCoins(token, adminPassphrase.value, userId, coinDelta, note)
+            }.onSuccess {
+                showToast("Updated coins (${if (coinDelta >= 0) "+" else ""}$coinDelta)")
+                loadAdminAll()
+                refreshAccountData()
+            }.onFailure { showToast(it.message ?: "Coin adjustment failed") }
+        }
+    }
+
+    fun adminResetUsage(userId: String, clearDebt: Boolean = true, note: String = "Admin reset usage") {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.adminResetUserUsage(token, adminPassphrase.value, userId, clearDebt, note)
+            }.onSuccess {
+                showToast("Reset daily usage & cleared debt")
+                loadAdminAll()
+                refreshAccountData()
+            }.onFailure { showToast(it.message ?: "Reset failed") }
+        }
+    }
+
+    fun loadAdminUserLedger(userId: String) {
+        selectedUserLedger = emptyList()
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                selectedUserLedger = api.adminUserLedger(token, adminPassphrase.value, userId)
+            }
         }
     }
 
@@ -1056,7 +1170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val token = validAccessToken()
                 api.adminDecidePayment(token, adminPassphrase.value, paymentId, approve, if (approve) "Approved in Openmi Android" else "Rejected in Openmi Android")
             }.onSuccess {
-                showToast(if (approve) "Payment approved & bundle granted" else "Payment rejected")
+                showToast(if (approve) "Payment approved & user notified" else "Payment rejected & user notified")
                 loadAdminAll()
             }.onFailure { showToast(it.message ?: "Payment decision failed") }
         }
@@ -1069,10 +1183,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val token = validAccessToken()
                 adminAppSettings = api.adminSaveSettings(token, adminPassphrase.value, updated, newGlobalApiKey)
             }.onSuccess {
-                showToast("Remote AI & Plan settings saved")
+                showToast("Remote settings saved")
+                loadAdminAll()
                 refreshAccountData()
             }.onFailure { showToast(it.message ?: "Failed to save settings") }
             adminBusy = false
+        }
+    }
+
+    fun adminSendNotification(
+        targetUserId: String?,
+        targetEmail: String?,
+        title: String,
+        body: String,
+        severity: String,
+        actionUrl: String = "",
+        expiresInHours: Int = 0,
+    ) {
+        viewModelScope.launch {
+            adminBusy = true
+            runCatching {
+                val token = validAccessToken()
+                api.adminSendNotification(
+                    accessToken = token,
+                    passphrase = adminPassphrase.value,
+                    targetUserId = targetUserId,
+                    targetEmail = targetEmail,
+                    title = title,
+                    body = body,
+                    severity = severity,
+                    actionUrl = actionUrl,
+                    expiresInHours = expiresInHours,
+                )
+            }.onSuccess {
+                val scopeLabel = if (targetUserId.isNullOrBlank() && targetEmail.isNullOrBlank()) "all users" else (targetEmail?.ifBlank { "user" } ?: "user")
+                showToast("Notification sent to $scopeLabel")
+                loadAdminAll()
+                refreshAccountData()
+            }.onFailure { showToast(it.message ?: "Failed to send notification") }
+            adminBusy = false
+        }
+    }
+
+    fun adminDeleteNotification(id: String) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.adminDeleteNotification(token, adminPassphrase.value, id)
+            }.onSuccess {
+                showToast("Notification deleted")
+                loadAdminAll()
+                refreshAccountData()
+            }.onFailure { showToast(it.message ?: "Delete failed") }
         }
     }
 

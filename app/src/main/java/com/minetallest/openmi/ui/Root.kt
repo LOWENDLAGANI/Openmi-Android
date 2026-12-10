@@ -65,7 +65,7 @@ private data class NavDest(
 )
 
 private val MAIN_DESTS = listOf(
-    NavDest(MainTab.CHAT, "Chat", Sym.AutoAwesome, Sym.AutoAwesome),
+    NavDest(MainTab.CHAT, "Chat", OpenmiLogoVector, OpenmiLogoVector),
     NavDest(MainTab.TERMINAL, "Shell", Sym.Terminal, Sym.Terminal),
     NavDest(MainTab.WORKSPACE, "Files", Sym.Folder, Sym.FolderFilled),
     NavDest(MainTab.SETTINGS, "Settings", Sym.Settings, Sym.SettingsFilled),
@@ -135,6 +135,9 @@ fun OpenmiRoot(
                             }
                             if (vm.showAccountSheet) {
                                 AccountQuickSheet(vm = vm, android = android, onDismiss = { vm.showAccountSheet = false })
+                            }
+                            if (vm.showNotificationsSheet) {
+                                NotificationsInboxSheet(vm = vm, android = android, onDismiss = { vm.showNotificationsSheet = false })
                             }
                             if (vm.showPaletteMaker) {
                                 PaletteMakerSheet(
@@ -1075,3 +1078,126 @@ private fun ByokProvidersSheet(vm: MainViewModel, onDismiss: () -> Unit) = Openm
         },
     )
 }
+
+@Composable
+private fun NotificationsInboxSheet(
+    vm: MainViewModel,
+    android: AndroidBridge,
+    onDismiss: () -> Unit,
+) = OpenmiSheet(onDismiss) {
+    val cs = MaterialTheme.colorScheme
+    val items = vm.userNotifications
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            SheetTitle(
+                "Notifications",
+                Sym.Notifications,
+                if (vm.unreadNotificationsCount > 0) "${vm.unreadNotificationsCount} unread" else "All caught up",
+            )
+        }
+        if (vm.unreadNotificationsCount > 0) {
+            TextButton(onClick = { vm.haptic(H.SELECTION); vm.markAllNotificationsRead() }) {
+                Text("Mark all read")
+            }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+
+    if (items.isEmpty()) {
+        EmptyState(Sym.Notifications, "No notifications yet", "Global broadcasts and direct messages from Openmi appear here.")
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items.forEachIndexed { idx, n ->
+                val accent = when (n.severity) {
+                    "critical" -> cs.error
+                    "warning" -> Caution
+                    "success" -> Safe
+                    else -> cs.primary
+                }
+                GroupItem(
+                    i = idx,
+                    n = items.size,
+                    selected = !n.isRead,
+                    onClick = {
+                        vm.markNotificationRead(n.id)
+                        if (n.actionUrl.startsWith("http://") || n.actionUrl.startsWith("https://")) {
+                            android.openUrl(n.actionUrl)
+                        }
+                    },
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        TonalIcon(
+                            if (n.isGlobal) Sym.Campaign else Sym.Notifications,
+                            accent,
+                            size = 36.dp,
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    n.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (n.isRead) FontWeight.Medium else FontWeight.Bold,
+                                    ),
+                                    color = cs.onSurface,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = accent.copy(alpha = 0.15f),
+                                ) {
+                                    Text(
+                                        if (n.isGlobal) "GLOBAL" else "DIRECT",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                            if (n.body.isNotBlank()) {
+                                Text(
+                                    n.body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                            if (n.actionUrl.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(top = 2.dp),
+                                ) {
+                                    Icon(Sym.OpenInNew, null, tint = cs.primary, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        n.actionUrl,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (!n.isRead) {
+                            Box(
+                                Modifier
+                                    .padding(top = 6.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.primary),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

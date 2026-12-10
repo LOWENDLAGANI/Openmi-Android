@@ -100,7 +100,7 @@ fun LinuxSetupScreen(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Sym.AutoAwesome, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                        Icon(OpenmiLogoVector, null, tint = cs.primary, modifier = Modifier.size(18.dp))
                         Text(
                             "Full AI Coding Environment",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),

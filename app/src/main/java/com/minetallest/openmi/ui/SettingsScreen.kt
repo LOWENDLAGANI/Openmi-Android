@@ -68,7 +68,7 @@ fun SettingsScreen(
                     .background(cs.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Sym.SettingsFilled, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(21.dp))
+                Icon(OpenmiLogoVector, "Openmi", tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text("Settings", style = MaterialTheme.typography.headlineSmallEmphasized)

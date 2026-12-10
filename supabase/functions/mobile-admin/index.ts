@@ -1,7 +1,7 @@
 // Supabase Edge Function: mobile-admin
-// Powers the in-app Admin Panel inside Openmi-Android's About screen while sharing the
+// Powers the in-app Admin Panel inside Openmi-Android while sharing the
 // existing Openmi-cli Supabase database (`app_settings`, `user_credits`, `payment_requests`,
-// `app_announcements`).
+// `app_announcements`, `app_notifications`, `admin_audit_logs`).
 //
 // Authorization:
 //   Requires a valid Supabase user JWT AND at least one of:
@@ -109,6 +109,21 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "forbidden", message: "Administrator access required." }, 403);
   }
 
+  // Best-effort audit logger (never breaks an admin action if table isn't migrated yet)
+  const recordAudit = async (act: string, target: string, details: Record<string, unknown> = {}) => {
+    try {
+      await admin.from("admin_audit_logs").insert({
+        actor_id: caller.id,
+        actor_email: callerEmail || caller.id,
+        action: act,
+        target,
+        details,
+      });
+    } catch {
+      // ignore if migration not yet applied
+    }
+  };
+
   // ==================== DASHBOARD ====================
   if (action === "dashboard") {
     const [{ data: usersPage }, { data: creditRows }, { data: payRows }] = await Promise.all([
@@ -127,6 +142,11 @@ Deno.serve(async (req: Request) => {
     let activePaid = 0;
     let activeUltra = 0;
     let totalTokens = 0;
+    let bannedUsers = 0;
+    for (const u of authUsers) {
+      const bannedUntil = (u as { banned_until?: string | null }).banned_until;
+      if (bannedUntil && Date.parse(bannedUntil) > nowMs) bannedUsers++;
+    }
     for (const r of creditRows ?? []) {
       totalTokens += Number(r.total_tokens_used ?? 0);
       const uMs = r.ultra_until ? Date.parse(r.ultra_until) : 0;
@@ -148,12 +168,15 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       total_users: authUsers.length,
+      banned_users: bannedUsers,
       active_paid_users: activePaid,
       active_ultra_users: activeUltra,
       total_tokens_used: totalTokens,
       total_revenue_myr: Math.round(revenue * 100) / 100,
       pending_payments: pending,
       ai_enabled: cfgRow ? cfgRow.ai_enabled !== false : true,
+      maintenance_mode: Boolean(cfgRow?.maintenance_mode ?? false),
+      topup_paused: Boolean(cfgRow?.topup_paused ?? false),
       recent_payments: recentPayments,
     });
   }
@@ -166,7 +189,7 @@ Deno.serve(async (req: Request) => {
       admin
         .from("user_credits")
         .select(
-          "user_id, plan, quota_wallet, pass_quota_remaining, pass_quota_total, wallet_credit, total_tokens_used, paid_until, ultra_until",
+          "user_id, plan, quota_wallet, pass_quota_remaining, pass_quota_total, wallet_credit, total_tokens_used, daily_tokens_used, debt_units, paid_until, ultra_until",
         ),
     ]);
     const creditMap = new Map((creditRows ?? []).map((r) => [r.user_id, r]));
@@ -176,21 +199,29 @@ Deno.serve(async (req: Request) => {
         if (!q) return true;
         return (u.email ?? "").toLowerCase().includes(q) || u.id.toLowerCase().includes(q);
       })
-      .slice(0, 80)
+      .slice(0, 100)
       .map((u) => {
         const c = creditMap.get(u.id);
         const bannedUntil = (u as { banned_until?: string | null }).banned_until;
         const isBanned = Boolean(bannedUntil && Date.parse(bannedUntil) > nowMs);
+        const uEmail = (u.email ?? "").trim().toLowerCase();
+        const uIsAdmin =
+          String(u.app_metadata?.role ?? "").toLowerCase() === "admin" ||
+          u.app_metadata?.is_admin === true ||
+          (Boolean(uEmail) && (envEmails.includes(uEmail) || dbAdminEmails.includes(uEmail)));
         return {
           id: u.id,
           email: u.email ?? "",
           plan: c?.plan ?? "free",
           is_banned: isBanned,
+          is_admin: uIsAdmin,
           quota_wallet: Number(c?.quota_wallet ?? 0),
           pass_quota_remaining: Number(c?.pass_quota_remaining ?? 0),
           pass_quota_total: Number(c?.pass_quota_total ?? 0),
           wallet_credit: Number(c?.wallet_credit ?? 0),
           total_tokens_used: Number(c?.total_tokens_used ?? 0),
+          daily_tokens_used: Number(c?.daily_tokens_used ?? 0),
+          debt_units: Number(c?.debt_units ?? 0),
           paid_until: c?.paid_until ?? null,
           ultra_until: c?.ultra_until ?? null,
           created_at: u.created_at ?? "",
@@ -207,7 +238,29 @@ Deno.serve(async (req: Request) => {
       ban_duration: banned ? "876000h" : "none",
     });
     if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit(banned ? "ban_user" : "unban_user", targetId, { banned });
     return jsonResponse({ ok: true });
+  }
+
+  if (action === "set_user_role") {
+    const targetId = String(body.user_id ?? "").trim();
+    const makeAdmin = Boolean(body.is_admin);
+    if (!targetId) return jsonResponse({ error: "invalid_user" }, 400);
+    const { data: existing, error: getErr } = await admin.auth.admin.getUserById(targetId);
+    if (getErr || !existing?.user) {
+      return jsonResponse({ error: "not_found", message: getErr?.message ?? "User not found." }, 404);
+    }
+    const prevMeta = (existing.user.app_metadata ?? {}) as Record<string, unknown>;
+    const { error } = await admin.auth.admin.updateUserById(targetId, {
+      app_metadata: {
+        ...prevMeta,
+        role: makeAdmin ? "admin" : "user",
+        is_admin: makeAdmin,
+      },
+    });
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("set_user_role", existing.user.email ?? targetId, { is_admin: makeAdmin });
+    return jsonResponse({ ok: true, is_admin: makeAdmin });
   }
 
   if (action === "grant_quota") {
@@ -221,7 +274,51 @@ Deno.serve(async (req: Request) => {
       p_note: note,
     });
     if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("grant_quota", targetId, { units_delta: delta, note });
     return jsonResponse(data ?? { ok: true });
+  }
+
+  if (action === "adjust_coins") {
+    const targetId = String(body.user_id ?? "").trim();
+    const delta = Math.trunc(Number(body.coin_delta ?? 0));
+    const note = String(body.note ?? "Admin coin adjustment").trim();
+    if (!targetId) return jsonResponse({ error: "invalid_user" }, 400);
+    const { data, error } = await admin.rpc("admin_adjust_wallet_coins", {
+      p_user_id: targetId,
+      p_coin_delta: delta,
+      p_note: note,
+    });
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("adjust_coins", targetId, { coin_delta: delta, note });
+    return jsonResponse(data ?? { ok: true });
+  }
+
+  if (action === "reset_user_usage") {
+    const targetId = String(body.user_id ?? "").trim();
+    const clearDebt = body.clear_debt !== false;
+    const note = String(body.note ?? "Admin reset usage").trim();
+    if (!targetId) return jsonResponse({ error: "invalid_user" }, 400);
+    const { data, error } = await admin.rpc("admin_reset_user_usage", {
+      p_user_id: targetId,
+      p_clear_debt: clearDebt,
+      p_note: note,
+    });
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("reset_user_usage", targetId, { clear_debt: clearDebt, note });
+    return jsonResponse(data ?? { ok: true });
+  }
+
+  if (action === "user_ledger") {
+    const targetId = String(body.user_id ?? "").trim();
+    if (!targetId) return jsonResponse({ error: "invalid_user" }, 400);
+    const { data, error } = await admin
+      .from("credit_ledger")
+      .select("id, kind, coin_delta, unit_delta, reference, note, created_at")
+      .eq("user_id", targetId)
+      .order("created_at", { ascending: false })
+      .limit(25);
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse({ entries: data ?? [] });
   }
 
   if (action === "set_pass") {
@@ -239,6 +336,7 @@ Deno.serve(async (req: Request) => {
       p_note: note,
     });
     if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("set_pass", targetId, { tier, days, bundle_units: bundleUnits, note });
     return jsonResponse(data ?? { ok: true });
   }
 
@@ -246,6 +344,7 @@ Deno.serve(async (req: Request) => {
   if (action === "approve_payment" || action === "reject_payment") {
     const paymentId = String(body.payment_id ?? "").trim();
     const note = String(body.note ?? "").trim();
+    const notifyUser = body.notify_user !== false;
     if (!paymentId) return jsonResponse({ error: "invalid_payment_id" }, 400);
 
     const { data: reqRow, error: fetchErr } = await admin
@@ -266,6 +365,20 @@ Deno.serve(async (req: Request) => {
         })
         .eq("id", paymentId);
       if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+      await recordAudit("reject_payment", paymentId, { user_id: reqRow.user_id, note });
+      if (notifyUser) {
+        try {
+          await admin.from("app_notifications").insert({
+            target_user_id: reqRow.user_id,
+            title: "Payment Request Rejected",
+            body: note || `Your payment request (${reqRow.intent_code || reqRow.reference}) could not be verified.`,
+            severity: "warning",
+            created_by: callerEmail || caller.id,
+          });
+        } catch {
+          // ignore if notifications table not yet migrated
+        }
+      }
       return jsonResponse({ ok: true });
     }
 
@@ -297,6 +410,26 @@ Deno.serve(async (req: Request) => {
       })
       .eq("id", paymentId);
 
+    await recordAudit("approve_payment", paymentId, {
+      user_id: reqRow.user_id,
+      plan_id: reqRow.plan_id,
+      bundle_units: bundleUnits,
+    });
+
+    if (notifyUser) {
+      try {
+        await admin.from("app_notifications").insert({
+          target_user_id: reqRow.user_id,
+          title: "Payment Approved!",
+          body: `Your ${reqRow.plan_id} bundle (${Math.round(bundleUnits / 1_000_000)}M tokens, ${days} days) is now active.`,
+          severity: "success",
+          created_by: callerEmail || caller.id,
+        });
+      } catch {
+        // ignore if notifications table not yet migrated
+      }
+    }
+
     return jsonResponse({ ok: true });
   }
 
@@ -304,8 +437,19 @@ Deno.serve(async (req: Request) => {
   const sanitizeSettings = (row: Record<string, unknown> | null) => {
     const r = row ?? {};
     const rawModels = Array.isArray(r.models) ? (r.models as Record<string, unknown>[]) : [];
+    const rawAdminEmails = Array.isArray(r.admin_emails)
+      ? (r.admin_emails as string[]).map((e) => String(e).trim().toLowerCase()).filter(Boolean)
+      : [];
     return {
       ai_enabled: r.ai_enabled !== false,
+      maintenance_mode: Boolean(r.maintenance_mode ?? false),
+      maintenance_message: String(r.maintenance_message ?? ""),
+      min_app_version: String(r.min_app_version ?? ""),
+      force_update: Boolean(r.force_update ?? false),
+      signups_enabled: r.signups_enabled !== false,
+      byok_enabled: r.byok_enabled !== false,
+      linux_terminal_enabled: r.linux_terminal_enabled !== false,
+      admin_emails: rawAdminEmails,
       llm_base_url: String(r.llm_base_url ?? "https://openrouter.ai/api/v1"),
       llm_api_key_hint: maskApiKey(String(r.llm_api_key ?? "")),
       llm_default_model: String(r.llm_default_model ?? "openai/gpt-4o-mini"),
@@ -321,6 +465,7 @@ Deno.serve(async (req: Request) => {
       free_max_steps: Number(r.free_max_steps ?? 40),
       paid_max_steps: Number(r.paid_max_steps ?? 70),
       payment_link: String(r.payment_link ?? "https://sociabuzz.com/minetallestmc/tribe"),
+      pay_url: String(r.pay_url ?? "https://www.openmi.space/pay"),
       topup_paused: Boolean(r.topup_paused ?? false),
       models: rawModels.map((m) => ({
         id: String(m.id ?? ""),
@@ -350,6 +495,22 @@ Deno.serve(async (req: Request) => {
 
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (typeof body.ai_enabled === "boolean") patch.ai_enabled = body.ai_enabled;
+    if (typeof body.maintenance_mode === "boolean") patch.maintenance_mode = body.maintenance_mode;
+    if (typeof body.maintenance_message === "string") patch.maintenance_message = body.maintenance_message.trim().slice(0, 500);
+    if (typeof body.min_app_version === "string") patch.min_app_version = body.min_app_version.trim().slice(0, 32);
+    if (typeof body.force_update === "boolean") patch.force_update = body.force_update;
+    if (typeof body.signups_enabled === "boolean") patch.signups_enabled = body.signups_enabled;
+    if (typeof body.byok_enabled === "boolean") patch.byok_enabled = body.byok_enabled;
+    if (typeof body.linux_terminal_enabled === "boolean") patch.linux_terminal_enabled = body.linux_terminal_enabled;
+    if (Array.isArray(body.admin_emails)) {
+      patch.admin_emails = Array.from(
+        new Set(
+          (body.admin_emails as unknown[])
+            .map((e) => String(e ?? "").trim().toLowerCase())
+            .filter((e) => e.includes("@")),
+        ),
+      );
+    }
     if (typeof body.llm_base_url === "string" && body.llm_base_url.trim()) {
       patch.llm_base_url = body.llm_base_url.trim().replace(/\/+$/, "");
     }
@@ -372,6 +533,9 @@ Deno.serve(async (req: Request) => {
     if (typeof body.paid_max_steps === "number") patch.paid_max_steps = Math.max(1, Math.floor(body.paid_max_steps));
     if (typeof body.payment_link === "string" && /^https?:\/\//i.test(body.payment_link.trim())) {
       patch.payment_link = body.payment_link.trim();
+    }
+    if (typeof body.pay_url === "string" && /^https?:\/\//i.test(body.pay_url.trim())) {
+      patch.pay_url = body.pay_url.trim();
     }
     if (typeof body.topup_paused === "boolean") patch.topup_paused = body.topup_paused;
 
@@ -405,7 +569,98 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
     if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("save_settings", "app_settings", { keys: Object.keys(patch).filter((k) => k !== "llm_api_key") });
     return jsonResponse(sanitizeSettings(saved as Record<string, unknown>));
+  }
+
+  // ==================== NOTIFICATIONS (GLOBAL & PER-USER) ====================
+  if (action === "list_notifications") {
+    const { data, error } = await admin
+      .from("app_notifications")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse({ notifications: data ?? [] });
+  }
+
+  if (action === "send_notification") {
+    const title = String(body.title ?? "").trim();
+    const msgBody = String(body.body ?? "").trim();
+    const severity = ["info", "success", "warning", "critical"].includes(String(body.severity))
+      ? String(body.severity)
+      : "info";
+    const actionUrl = String(body.action_url ?? "").trim().slice(0, 500);
+    const expiresHours = Number(body.expires_in_hours ?? 0);
+    let targetUserId = typeof body.target_user_id === "string" && body.target_user_id.trim()
+      ? body.target_user_id.trim()
+      : null;
+    let targetEmail = String(body.target_email ?? "").trim().toLowerCase();
+
+    if (!title) return jsonResponse({ error: "invalid_title", message: "Notification title is required." }, 400);
+
+    // If an email was supplied without user_id, resolve it
+    if (!targetUserId && targetEmail) {
+      const { data: usersPage } = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 });
+      const matched = (usersPage?.users ?? []).find(
+        (u) => (u.email ?? "").trim().toLowerCase() === targetEmail,
+      );
+      if (!matched) {
+        return jsonResponse({ error: "user_not_found", message: `No user found for '${targetEmail}'.` }, 404);
+      }
+      targetUserId = matched.id;
+      targetEmail = matched.email ?? targetEmail;
+    } else if (targetUserId && !targetEmail) {
+      const { data: uData } = await admin.auth.admin.getUserById(targetUserId);
+      targetEmail = uData?.user?.email ?? "";
+    }
+
+    const expiresAt =
+      Number.isFinite(expiresHours) && expiresHours > 0
+        ? new Date(Date.now() + expiresHours * 3600_000).toISOString()
+        : null;
+
+    const { data, error } = await admin
+      .from("app_notifications")
+      .insert({
+        target_user_id: targetUserId,
+        target_email: targetEmail,
+        title,
+        body: msgBody,
+        severity,
+        action_url: actionUrl,
+        created_by: callerEmail || caller.id,
+        expires_at: expiresAt,
+      })
+      .select("*")
+      .single();
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("send_notification", targetEmail || targetUserId || "global", {
+      title,
+      severity,
+      global: targetUserId === null,
+    });
+    return jsonResponse({ notification: data });
+  }
+
+  if (action === "delete_notification") {
+    const id = String(body.id ?? "").trim();
+    if (!id) return jsonResponse({ error: "invalid_id" }, 400);
+    const { error } = await admin.from("app_notifications").delete().eq("id", id);
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("delete_notification", id, {});
+    return jsonResponse({ ok: true });
+  }
+
+  // ==================== AUDIT LOGS ====================
+  if (action === "list_audit_logs") {
+    const { data, error } = await admin
+      .from("admin_audit_logs")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    return jsonResponse({ logs: data ?? [] });
   }
 
   // ==================== ANNOUNCEMENTS ====================
@@ -435,6 +690,7 @@ Deno.serve(async (req: Request) => {
       : admin.from("app_announcements").insert(row).select("*").single();
     const { data, error } = await q;
     if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("save_announcement", id ?? "new", { title: row.title, is_active: row.is_active });
     return jsonResponse({ announcement: data });
   }
 
@@ -443,6 +699,7 @@ Deno.serve(async (req: Request) => {
     if (!id) return jsonResponse({ error: "invalid_id" }, 400);
     const { error } = await admin.from("app_announcements").delete().eq("id", id);
     if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+    await recordAudit("delete_announcement", id, {});
     return jsonResponse({ ok: true });
   }
 

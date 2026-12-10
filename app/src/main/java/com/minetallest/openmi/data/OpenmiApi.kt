@@ -250,6 +250,44 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }.getOrDefault(emptyList())
     }
 
+    suspend fun fetchUserNotifications(accessToken: String, userId: String): List<AppNotification> = withContext(Dispatchers.IO) {
+        runCatching {
+            val notifReq = authedRequest(
+                "$baseUrl/rest/v1/app_notifications?order=created_at.desc&limit=30",
+                accessToken,
+            ).get().build()
+            val notifArr = executeJson(notifReq).jsonArray
+            val list = notifArr.mapNotNull {
+                runCatching { json.decodeFromJsonElement(AppNotification.serializer(), it) }.getOrNull()
+            }
+            if (list.isEmpty()) return@runCatching emptyList()
+
+            val readsReq = authedRequest(
+                "$baseUrl/rest/v1/user_notification_reads?select=notification_id&user_id=eq.${Uri.encode(userId)}",
+                accessToken,
+            ).get().build()
+            val readIds = runCatching {
+                executeJson(readsReq).jsonArray
+                    .mapNotNull { it.jsonObject["notification_id"]?.jsonPrimitive?.contentOrNull }
+                    .toSet()
+            }.getOrDefault(emptySet())
+
+            list.map { it.copy(isRead = it.id in readIds) }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun markNotificationRead(accessToken: String, userId: String, notificationId: String) = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("user_id", userId)
+            put("notification_id", notificationId)
+        }.toString()
+        val req = authedRequest("$baseUrl/rest/v1/user_notification_reads", accessToken)
+            .header("Prefer", "resolution=ignore-duplicates,return=minimal")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        runCatching { executeJson(req) }
+    }
+
     // ==================== Streaming AI Chat (/functions/v1/chat) ====================
 
     suspend fun streamChat(
@@ -363,6 +401,15 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         executeJson(adminRequest(accessToken, passphrase, payload))
     }
 
+    suspend fun adminSetUserRole(accessToken: String, passphrase: String, targetUserId: String, isAdmin: Boolean) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "set_user_role")
+            put("user_id", targetUserId)
+            put("is_admin", isAdmin)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
     suspend fun adminGrantQuota(accessToken: String, passphrase: String, targetUserId: String, unitsDelta: Long, note: String) = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("action", "grant_quota")
@@ -371,6 +418,36 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("note", note)
         }
         executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminAdjustCoins(accessToken: String, passphrase: String, targetUserId: String, coinDelta: Long, note: String) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "adjust_coins")
+            put("user_id", targetUserId)
+            put("coin_delta", coinDelta)
+            put("note", note)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminResetUserUsage(accessToken: String, passphrase: String, targetUserId: String, clearDebt: Boolean, note: String) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "reset_user_usage")
+            put("user_id", targetUserId)
+            put("clear_debt", clearDebt)
+            put("note", note)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminUserLedger(accessToken: String, passphrase: String, targetUserId: String): List<AdminLedgerEntry> = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "user_ledger")
+            put("user_id", targetUserId)
+        }
+        val obj = executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject
+        val arr = obj["entries"]?.jsonArray ?: return@withContext emptyList()
+        arr.mapNotNull { runCatching { json.decodeFromJsonElement(AdminLedgerEntry.serializer(), it) }.getOrNull() }
     }
 
     suspend fun adminGrantPass(
@@ -398,6 +475,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("action", if (approve) "approve_payment" else "reject_payment")
             put("payment_id", paymentId)
             put("note", note)
+            put("notify_user", true)
         }
         executeJson(adminRequest(accessToken, passphrase, payload))
     }
@@ -416,6 +494,16 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         val payload = buildJsonObject {
             put("action", "save_settings")
             put("ai_enabled", settings.aiEnabled)
+            put("maintenance_mode", settings.maintenanceMode)
+            put("maintenance_message", settings.maintenanceMessage)
+            put("min_app_version", settings.minAppVersion)
+            put("force_update", settings.forceUpdate)
+            put("signups_enabled", settings.signupsEnabled)
+            put("byok_enabled", settings.byokEnabled)
+            put("linux_terminal_enabled", settings.linuxTerminalEnabled)
+            putJsonArray("admin_emails") {
+                settings.adminEmails.forEach { add(it.trim().lowercase()) }
+            }
             put("llm_base_url", settings.llmBaseUrl)
             if (!newGlobalApiKey.isNullOrBlank()) put("llm_api_key", newGlobalApiKey.trim())
             put("llm_default_model", settings.llmDefaultModel)
@@ -431,6 +519,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("free_max_steps", settings.freeMaxSteps)
             put("paid_max_steps", settings.paidMaxSteps)
             put("payment_link", settings.paymentLink)
+            put("pay_url", settings.payUrl)
             put("topup_paused", settings.topupPaused)
             putJsonArray("models") {
                 settings.models.forEach { m ->
@@ -450,6 +539,56 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             }
         }
         json.decodeFromJsonElement(AdminAppSettings.serializer(), executeJson(adminRequest(accessToken, passphrase, payload)))
+    }
+
+    suspend fun adminListNotifications(accessToken: String, passphrase: String): List<AppNotification> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject { put("action", "list_notifications") }
+            val obj = executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject
+            val arr = obj["notifications"]?.jsonArray ?: return@runCatching emptyList()
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement(AppNotification.serializer(), it) }.getOrNull() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun adminSendNotification(
+        accessToken: String,
+        passphrase: String,
+        targetUserId: String?,
+        targetEmail: String?,
+        title: String,
+        body: String,
+        severity: String,
+        actionUrl: String = "",
+        expiresInHours: Int = 0,
+    ) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "send_notification")
+            if (!targetUserId.isNullOrBlank()) put("target_user_id", targetUserId.trim())
+            if (!targetEmail.isNullOrBlank()) put("target_email", targetEmail.trim())
+            put("title", title.trim())
+            put("body", body.trim())
+            put("severity", severity)
+            if (actionUrl.isNotBlank()) put("action_url", actionUrl.trim())
+            if (expiresInHours > 0) put("expires_in_hours", expiresInHours)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminDeleteNotification(accessToken: String, passphrase: String, id: String) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "delete_notification")
+            put("id", id)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminListAuditLogs(accessToken: String, passphrase: String): List<AdminAuditLog> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject { put("action", "list_audit_logs") }
+            val obj = executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject
+            val arr = obj["logs"]?.jsonArray ?: return@runCatching emptyList()
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement(AdminAuditLog.serializer(), it) }.getOrNull() }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun adminListAnnouncements(accessToken: String, passphrase: String): List<Announcement> = withContext(Dispatchers.IO) {
