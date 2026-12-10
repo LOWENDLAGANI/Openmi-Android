@@ -41,6 +41,7 @@ private enum class AdminSection(val label: String) {
 fun AdminScreen(
     vm: MainViewModel,
     onBack: () -> Unit,
+    onLaunchCustomTab: (String) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     var section by rememberSaveable { mutableStateOf(AdminSection.OVERVIEW) }
@@ -122,7 +123,7 @@ fun AdminScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (activeSection) {
-                    AdminSection.OVERVIEW -> AdminOverviewTab(vm)
+                    AdminSection.OVERVIEW -> AdminOverviewTab(vm, onLaunchCustomTab)
                     AdminSection.USERS -> AdminUsersTab(vm)
                     AdminSection.NOTIFY -> AdminNotificationsTab(vm)
                     AdminSection.PLANS -> AdminPlansTab(vm)
@@ -136,10 +137,15 @@ fun AdminScreen(
 }
 
 @Composable
-private fun AdminOverviewTab(vm: MainViewModel) {
+private fun AdminOverviewTab(
+    vm: MainViewModel,
+    onLaunchCustomTab: (String) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val stats = vm.adminDashboard ?: AdminDashboardStats()
     val cfg = vm.adminAppSettings ?: AdminAppSettings()
+    var reviewingPayment by remember { mutableStateOf<AdminPaymentRow?>(null) }
+    var showWebhookSim by rememberSaveable { mutableStateOf(false) }
 
     // Live Service Quick Controls
     SectionTitle("Live Kill Switches", subtitle = "Instant global controls synced to Supabase")
@@ -225,7 +231,58 @@ private fun AdminOverviewTab(vm: MainViewModel) {
         AdminMetricCard("Revenue (MYR)", "RM ${"%.2f".format(stats.totalRevenueMyr)}", Sym.Payments, Caution, Modifier.weight(1f))
     }
 
-    SectionTitle("Recent SociaBuzz & Manual Payments", subtitle = "${stats.pendingPayments} pending review · auto-notifies user")
+    // 30-Day Financial KPIs (Revenue, Est. COGS, Gross Margin)
+    stats.financialKpis?.let { kpi ->
+        val marginColor = when {
+            kpi.estGrossMarginPct >= 50.0 -> Safe
+            kpi.estGrossMarginPct >= 0.0 -> Caution
+            else -> cs.error
+        }
+        SectionTitle(
+            "${kpi.windowDays}-Day Financial KPIs",
+            subtitle = "COGS @ \$${"%.2f".format(kpi.cogsUsdPerMillionUnits)}/1M units · ${"%.2f".format(kpi.myrPerUsd)} MYR/USD",
+        )
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = cs.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("30d Revenue", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        Text("RM ${"%.2f".format(kpi.grossRevenueMyr)}", style = MaterialTheme.typography.titleMediumEmphasized)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Est. COGS", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        Text("RM ${"%.2f".format(kpi.estCogsMyr)}", style = MaterialTheme.typography.titleMediumEmphasized)
+                        Text("\$${"%.2f".format(kpi.estCogsUsd)} USD", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("Gross Margin", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        Surface(shape = CircleShape, color = marginColor.copy(alpha = 0.16f)) {
+                            Text(
+                                "${"%.1f".format(kpi.estGrossMarginPct)}%",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = marginColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "30d billed token volume: ${formatTokens(kpi.totalUnits30d)} units",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
+    SectionTitle(
+        "Recent SociaBuzz & Manual Payments",
+        subtitle = "${stats.pendingPayments} pending review · notifies via app + email",
+    )
     if (stats.recentPayments.isEmpty()) {
         EmptyState(Sym.Payments, "No recent payments")
     } else {
@@ -241,14 +298,15 @@ private fun AdminOverviewTab(vm: MainViewModel) {
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val coinsInfo = if (p.creditGranted > 0) " · +${p.creditGranted} coins" else ""
                                 Text(
-                                    "RM ${"%.2f".format(p.amountMyr)} · ${p.source.ifBlank { "manual" }} · ${p.intentCode.ifBlank { p.reference }}",
+                                    "RM ${"%.2f".format(p.amountMyr)} · ${p.source.ifBlank { "manual" }} · ${p.intentCode.ifBlank { p.reference }}$coinsInfo",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant,
                                 )
                             }
                             val badge = when (p.status) {
-                                "approved" -> Safe
+                                "approved", "converted" -> Safe
                                 "rejected" -> cs.error
                                 else -> Caution
                             }
@@ -256,14 +314,42 @@ private fun AdminOverviewTab(vm: MainViewModel) {
                                 Text(p.status.uppercase(), style = MaterialTheme.typography.labelSmall, color = badge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                             }
                         }
-                        if (p.status == "pending") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                        if (p.note.isNotBlank()) {
+                            Text(
+                                "Note: ${p.note}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (p.decisionNote.isNotBlank()) {
+                            Text(
+                                "Decision: ${p.decisionNote}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!p.receiptUrl.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = { onLaunchCustomTab(p.receiptUrl) },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(Sym.OpenInNew, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Receipt")
+                                }
+                            }
+                            if (p.status == "pending") {
                                 Button(
-                                    onClick = { vm.adminDecidePayment(p.id, true) },
+                                    onClick = { reviewingPayment = p },
                                     enabled = !vm.adminBusy,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f),
-                                ) { Text("Approve & Grant") }
+                                ) { Text("Review & Approve") }
                                 OutlinedButton(
                                     onClick = { vm.adminDecidePayment(p.id, false) },
                                     enabled = !vm.adminBusy,
@@ -276,6 +362,302 @@ private fun AdminOverviewTab(vm: MainViewModel) {
                 }
             }
         }
+    }
+
+    // SociaBuzz Webhook Simulator
+    SectionTitle(
+        "SociaBuzz Webhook Simulator",
+        subtitle = "Test automated MYR matching, underpayment flagging, and email triggers",
+    )
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Simulate incoming webhook", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                TextButton(onClick = { showWebhookSim = !showWebhookSim }) {
+                    Text(if (showWebhookSim) "Hide" else "Open")
+                }
+            }
+
+            AnimatedVisibility(showWebhookSim) {
+                var simEmail by rememberSaveable { mutableStateOf("") }
+                var simAmount by rememberSaveable { mutableStateOf("29.00") }
+                var simCurrency by rememberSaveable { mutableStateOf("MYR") }
+                var simMessage by rememberSaveable { mutableStateOf("") }
+                var simTxId by rememberSaveable { mutableStateOf("") }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = simEmail,
+                        onValueChange = { simEmail = it },
+                        label = { Text("Supporter Email") },
+                        placeholder = { Text("user@example.com") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = simAmount,
+                            onValueChange = { simAmount = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                            label = { Text("Amount") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = simCurrency,
+                            onValueChange = { if (it.length <= 4) simCurrency = it.uppercase() },
+                            label = { Text("Currency") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.width(104.dp),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = simMessage,
+                        onValueChange = { simMessage = it },
+                        label = { Text("Message (include OM-XXXXXX code)") },
+                        placeholder = { Text("OM-ABC123") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = simTxId,
+                        onValueChange = { simTxId = it },
+                        label = { Text("External TX ID (optional)") },
+                        placeholder = { Text("Auto-generated SIM-...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            val amt = simAmount.toDoubleOrNull() ?: 0.0
+                            vm.adminSimulateWebhook(
+                                supporterEmail = simEmail,
+                                amount = amt,
+                                currency = simCurrency,
+                                message = simMessage,
+                                externalId = simTxId,
+                            )
+                        },
+                        enabled = !vm.adminSimWebhookBusy && (simAmount.toDoubleOrNull() ?: -1.0) >= 0.0,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (vm.adminSimWebhookBusy) {
+                            LoadingIndicator(Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Simulating…")
+                        } else {
+                            Icon(Sym.PlayArrow, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Run Webhook Simulation")
+                        }
+                    }
+
+                    vm.adminSimWebhookResult?.let { jsonOut ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = cs.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                jsonOut,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    reviewingPayment?.let { p ->
+        AdminPaymentReviewSheet(
+            payment = p,
+            vm = vm,
+            onOpenReceipt = onLaunchCustomTab,
+            onDismiss = { reviewingPayment = null },
+        )
+    }
+}
+
+@Composable
+private fun AdminPaymentReviewSheet(
+    payment: AdminPaymentRow,
+    vm: MainViewModel,
+    onOpenReceipt: (String) -> Unit,
+    onDismiss: () -> Unit,
+) = OpenmiSheet(onDismiss) {
+    val close = LocalSheetClose.current
+    val cs = MaterialTheme.colorScheme
+    val isWalletTopup = payment.planId == "wallet-topup"
+    val defaultCoins = when {
+        isWalletTopup -> payment.amountMyr.toInt().coerceAtLeast(1)
+        payment.planId == "ultra-30" -> 5
+        payment.planId == "pass-30" -> 3
+        else -> 2
+    }
+    var selectedOverridePlan by remember { mutableStateOf<String?>(null) }
+    var bonusCoinsText by remember { mutableStateOf(defaultCoins.toString()) }
+    var decisionNote by remember { mutableStateOf("") }
+
+    SheetTitle(
+        title = "Review Payment",
+        icon = Sym.Payments,
+        subtitle = "${payment.userEmail.ifBlank { payment.userId.take(12) }} · RM ${"%.2f".format(payment.amountMyr)}",
+    )
+    Spacer(Modifier.height(10.dp))
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Requested plan: ${payment.planId}", style = MaterialTheme.typography.labelLarge)
+            Text("Reference: ${payment.reference}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+            if (payment.intentCode.isNotBlank()) {
+                Text("Intent code: ${payment.intentCode}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+            }
+            if (payment.note.isNotBlank()) {
+                Text("Supporter / webhook note: ${payment.note}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
+    }
+
+    if (!payment.receiptUrl.isNullOrBlank()) {
+        Spacer(Modifier.height(10.dp))
+        FilledTonalButton(
+            onClick = { onOpenReceipt(payment.receiptUrl) },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Sym.OpenInNew, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Preview Signed Receipt")
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Text("Plan Override (optional)", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FilterChip(
+            selected = selectedOverridePlan == null,
+            onClick = { selectedOverridePlan = null },
+            label = { Text("Keep ${payment.planId}") },
+        )
+        listOf("pass-15", "pass-30", "ultra-30", "wallet-topup").filter { it != payment.planId }.forEach { pid ->
+            FilterChip(
+                selected = selectedOverridePlan == pid,
+                onClick = {
+                    selectedOverridePlan = pid
+                    if (pid == "pass-15") bonusCoinsText = "2"
+                    else if (pid == "pass-30") bonusCoinsText = "3"
+                    else if (pid == "ultra-30") bonusCoinsText = "5"
+                },
+                label = { Text(pid) },
+            )
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+    OutlinedTextField(
+        value = bonusCoinsText,
+        onValueChange = { bonusCoinsText = it.filter { ch -> ch.isDigit() } },
+        label = { Text("Bonus Coins (or Coins to Convert)") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = decisionNote,
+        onValueChange = { if (it.length <= 500) decisionNote = it },
+        label = { Text("Operator Note (emailed & shown to user)") },
+        placeholder = { Text("Optional note…") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    Spacer(Modifier.height(14.dp))
+    val coinsVal = bonusCoinsText.toIntOrNull()?.coerceIn(0, 100000) ?: 0
+    if (!isWalletTopup || selectedOverridePlan != null) {
+        Button(
+            onClick = {
+                vm.adminReviewPayment(
+                    paymentId = payment.id,
+                    decision = "approved",
+                    decisionNote = decisionNote,
+                    creditGranted = coinsVal,
+                    overridePlanId = selectedOverridePlan,
+                )
+                close()
+            },
+            enabled = !vm.adminBusy,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+            val eff = selectedOverridePlan ?: payment.planId
+            Text("Approve as $eff (+$coinsVal coins)")
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(
+            onClick = {
+                if (coinsVal <= 0) {
+                    vm.showToast("Enter positive coins to convert.")
+                    return@FilledTonalButton
+                }
+                vm.adminReviewPayment(
+                    paymentId = payment.id,
+                    decision = "converted",
+                    decisionNote = decisionNote,
+                    creditGranted = coinsVal,
+                    overridePlanId = null,
+                )
+                close()
+            },
+            enabled = !vm.adminBusy,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f),
+        ) { Text(if (isWalletTopup) "Credit Coins" else "Convert to Coins") }
+
+        OutlinedButton(
+            onClick = {
+                vm.adminReviewPayment(
+                    paymentId = payment.id,
+                    decision = "rejected",
+                    decisionNote = decisionNote,
+                    creditGranted = 0,
+                    overridePlanId = null,
+                )
+                close()
+            },
+            enabled = !vm.adminBusy,
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
+            modifier = Modifier.weight(1f),
+        ) { Text("Reject") }
     }
 }
 

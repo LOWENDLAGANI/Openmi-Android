@@ -10,6 +10,7 @@
 //   3. Header `X-Openmi-Admin-Passphrase` matching env `ADMIN_PASSPHRASE` (timing-safe)
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { notifyPaymentReview } from "../_shared/email.ts";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -126,15 +127,31 @@ Deno.serve(async (req: Request) => {
 
   // ==================== DASHBOARD ====================
   if (action === "dashboard") {
-    const [{ data: usersPage }, { data: creditRows }, { data: payRows }] = await Promise.all([
-      admin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
-      admin.from("user_credits").select("user_id, plan, paid_until, ultra_until, total_tokens_used"),
-      admin
-        .from("payment_requests")
-        .select("id, user_id, plan_id, amount_myr, reference, status, source, intent_code, decision_note, created_at")
-        .order("created_at", { ascending: false })
-        .limit(40),
-    ]);
+    const since30dIso = new Date(Date.now() - 30 * 86400_000).toISOString();
+    const [{ data: usersPage }, { data: creditRows }, { data: payRows }, { data: rev30Rows }, { data: usage30Rows }] =
+      await Promise.all([
+        admin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+        admin.from("user_credits").select("user_id, plan, paid_until, ultra_until, total_tokens_used"),
+        admin
+          .from("payment_requests")
+          .select(
+            "id, user_id, plan_id, amount_myr, reference, note, receipt_path, status, source, intent_code, credit_granted, decision_note, created_at",
+          )
+          .order("created_at", { ascending: false })
+          .limit(50),
+        admin
+          .from("payment_requests")
+          .select("amount_myr, status, created_at")
+          .in("status", ["approved", "converted"])
+          .gte("created_at", since30dIso)
+          .limit(5000),
+        admin
+          .from("credit_ledger")
+          .select("unit_delta, wallet_delta, created_at")
+          .eq("kind", "token_charge")
+          .gte("created_at", since30dIso)
+          .limit(10000),
+      ]);
 
     const authUsers = usersPage?.users ?? [];
     const emailById = new Map<string, string>(authUsers.map((u) => [u.id, u.email ?? ""]));
@@ -157,14 +174,50 @@ Deno.serve(async (req: Request) => {
 
     let revenue = 0;
     let pending = 0;
-    const recentPayments = (payRows ?? []).map((p) => {
-      if (p.status === "approved") revenue += Number(p.amount_myr ?? 0);
-      if (p.status === "pending") pending++;
-      return {
-        ...p,
-        user_email: emailById.get(p.user_id) ?? "",
-      };
-    });
+    const rawPayments = payRows ?? [];
+    const recentPayments = await Promise.all(
+      rawPayments.map(async (p, idx) => {
+        if (p.status === "approved" || p.status === "converted") revenue += Number(p.amount_myr ?? 0);
+        if (p.status === "pending") pending++;
+        let receiptUrl: string | null = null;
+        if (p.receipt_path && (p.status === "pending" || idx < 20)) {
+          try {
+            const { data: signed } = await admin.storage
+              .from("receipts")
+              .createSignedUrl(String(p.receipt_path), 600);
+            receiptUrl = signed?.signedUrl ?? null;
+          } catch {
+            receiptUrl = null;
+          }
+        }
+        return {
+          ...p,
+          user_email: emailById.get(p.user_id) ?? "",
+          receipt_url: receiptUrl,
+        };
+      }),
+    );
+
+    const cogsUsdPerM = Number(cfgRow?.cogs_usd_per_million_units ?? 0.5);
+    const myrPerUsd = Number(cfgRow?.myr_per_usd ?? 4.45);
+    const grossRevenueMyr30d = (rev30Rows ?? []).reduce(
+      (sum, r) => sum + Math.max(0, Number(r.amount_myr ?? 0)),
+      0,
+    );
+    const totalUnits30d = (usage30Rows ?? []).reduce((sum, r) => {
+      const u = Number(r.unit_delta);
+      const fallback = Number(r.wallet_delta);
+      const val = Number.isFinite(u) && u !== 0 ? Math.abs(u) : Math.abs(fallback || 0);
+      return sum + val;
+    }, 0);
+    const estCogsUsd30d = (totalUnits30d / 1_000_000) * cogsUsdPerM;
+    const estCogsMyr30d = estCogsUsd30d * myrPerUsd;
+    const estGrossMarginPct =
+      grossRevenueMyr30d > 0
+        ? ((grossRevenueMyr30d - estCogsMyr30d) / grossRevenueMyr30d) * 100
+        : totalUnits30d > 0
+          ? -100
+          : 100;
 
     return jsonResponse({
       total_users: authUsers.length,
@@ -177,6 +230,16 @@ Deno.serve(async (req: Request) => {
       ai_enabled: cfgRow ? cfgRow.ai_enabled !== false : true,
       maintenance_mode: Boolean(cfgRow?.maintenance_mode ?? false),
       topup_paused: Boolean(cfgRow?.topup_paused ?? false),
+      financial_kpis: {
+        window_days: 30,
+        gross_revenue_myr: Math.round(grossRevenueMyr30d * 100) / 100,
+        total_units_30d: totalUnits30d,
+        est_cogs_usd: Math.round(estCogsUsd30d * 100) / 100,
+        est_cogs_myr: Math.round(estCogsMyr30d * 100) / 100,
+        est_gross_margin_pct: Math.round(estGrossMarginPct * 10) / 10,
+        cogs_usd_per_million_units: cogsUsdPerM,
+        myr_per_usd: myrPerUsd,
+      },
       recent_payments: recentPayments,
     });
   }
@@ -340,12 +403,91 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(data ?? { ok: true });
   }
 
-  // ==================== PAYMENTS REVIEW ====================
-  if (action === "approve_payment" || action === "reject_payment") {
-    const paymentId = String(body.payment_id ?? "").trim();
-    const note = String(body.note ?? "").trim();
+  // ==================== PAYMENTS REVIEW & WEBHOOK SIMULATOR ====================
+  if (action === "simulate_webhook") {
+    const amountNum = Number(body.amount);
+    if (!Number.isFinite(amountNum) || amountNum < 0) {
+      return jsonResponse({ error: "invalid_amount", message: "Valid non-negative amount is required." }, 400);
+    }
+    const currency = String(body.currency ?? "MYR").trim().toUpperCase() || "MYR";
+    const supporterEmail = String(body.supporter_email ?? "").trim();
+    const message = String(body.message ?? "").trim();
+    const externalId =
+      String(body.external_id ?? "").trim() ||
+      `SIM-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const codeMatch = message.match(/\b(OM-[A-Z0-9]{6})\b/i);
+    const intentCode = codeMatch ? codeMatch[1].toUpperCase() : null;
+
+    const { data: simRes, error: simErr } = await admin.rpc("process_sociabuzz_webhook", {
+      p_external_id: externalId,
+      p_amount: amountNum,
+      p_currency: currency,
+      p_supporter_name: "Admin Simulator",
+      p_supporter_email: supporterEmail,
+      p_message: message,
+      p_intent_code: intentCode,
+      p_raw_payload: {
+        simulated: true,
+        id: externalId,
+        amount_raw: amountNum,
+        currency,
+        email_supporter: supporterEmail,
+        message,
+      },
+    });
+    if (simErr) {
+      return jsonResponse({ error: "db_error", message: simErr.message }, 500);
+    }
+
+    if (simRes?.status === "auto_approved" && simRes?.user_id) {
+      await notifyPaymentReview(admin, {
+        userId: String(simRes.user_id),
+        decision: "approved",
+        planId: String(simRes.plan_id ?? "pass-30"),
+        reference: externalId,
+        paidUntil: simRes.paid_until ?? null,
+        creditGranted: Number(simRes.credit_granted ?? 0),
+        unitsGranted: Number(simRes.units_granted ?? 0),
+        decisionNote: `Simulated SociaBuzz payment (${currency} ${amountNum}) verified.`,
+      });
+    }
+
+    await recordAudit("simulate_webhook", externalId, {
+      amount: amountNum,
+      currency,
+      supporter_email: supporterEmail,
+      status: simRes?.status ?? "unknown",
+    });
+
+    return jsonResponse({ ok: true, external_id: externalId, result: simRes });
+  }
+
+  if (action === "review_payment" || action === "approve_payment" || action === "reject_payment") {
+    const paymentId = String(body.payment_id ?? body.id ?? "").trim();
+    const note = String(body.decision_note ?? body.note ?? "").trim().slice(0, 500);
     const notifyUser = body.notify_user !== false;
     if (!paymentId) return jsonResponse({ error: "invalid_payment_id" }, 400);
+
+    const decision =
+      action === "approve_payment"
+        ? "approved"
+        : action === "reject_payment"
+          ? "rejected"
+          : String(body.decision ?? "").trim().toLowerCase();
+    if (!["approved", "rejected", "converted"].includes(decision)) {
+      return jsonResponse({ error: "invalid_decision", message: "Decision must be approved, rejected, or converted." }, 400);
+    }
+
+    const creditRaw = body.credit_granted;
+    const bonusCredit =
+      creditRaw !== undefined && creditRaw !== null && creditRaw !== ""
+        ? Math.min(100000, Math.max(0, Math.floor(Number(creditRaw) || 0)))
+        : null;
+
+    const overridePlanRaw = String(body.override_plan_id ?? "").trim();
+    const overridePlan = ["pass-15", "pass-30", "ultra-30", "wallet-topup"].includes(overridePlanRaw)
+      ? overridePlanRaw
+      : null;
 
     const { data: reqRow, error: fetchErr } = await admin
       .from("payment_requests")
@@ -361,86 +503,152 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    if (action === "reject_payment") {
-      const { error } = await admin
-        .from("payment_requests")
-        .update({
-          status: "rejected",
-          decided_by: callerEmail || caller.id,
-          decided_at: new Date().toISOString(),
-          decision_note: note || "Rejected by admin",
-        })
-        .eq("id", paymentId)
-        .eq("status", "pending");
-      if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
-      await recordAudit("reject_payment", paymentId, { user_id: reqRow.user_id, note });
-      if (notifyUser) {
-        try {
-          await admin.from("app_notifications").insert({
-            target_user_id: reqRow.user_id,
-            title: "Payment Request Rejected",
-            body: note || `Your payment request (${reqRow.intent_code || reqRow.reference}) could not be verified.`,
-            severity: "warning",
-            created_by: callerEmail || caller.id,
+    // Prefer atomic review_payment_request RPC (supports override_plan_id, bonus credits, convert-to-coins)
+    const { data: rpcRes, error: rpcErr } = await admin.rpc("review_payment_request", {
+      p_id: paymentId,
+      p_decision: decision,
+      p_note: note,
+      p_credit: bonusCredit,
+      p_decided_by: callerEmail || caller.id,
+      p_override_plan_id: overridePlan,
+    });
+
+    let effectivePlan = overridePlan || String(reqRow.plan_id ?? "pass-30");
+    let finalCredit = bonusCredit ?? 0;
+    let finalUnits = 0;
+    let finalPaidUntil: string | null = null;
+
+    if (!rpcErr && rpcRes) {
+      effectivePlan = String(rpcRes.request?.plan_id ?? effectivePlan);
+      finalCredit = Number(rpcRes.credit_granted ?? finalCredit);
+      finalUnits = Number(rpcRes.units_granted ?? 0);
+      finalPaidUntil = rpcRes.paid_until ? String(rpcRes.paid_until) : null;
+    } else {
+      // Graceful fallback if review_payment_request RPC is not yet deployed
+      if (decision === "rejected") {
+        const { error } = await admin
+          .from("payment_requests")
+          .update({
+            status: "rejected",
+            decided_by: callerEmail || caller.id,
+            decided_at: new Date().toISOString(),
+            decision_note: note || "Rejected by admin",
+          })
+          .eq("id", paymentId)
+          .eq("status", "pending");
+        if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
+      } else if (decision === "converted" || effectivePlan === "wallet-topup") {
+        const coinsToAdd = bonusCredit !== null ? bonusCredit : Math.max(1, Math.floor(Number(reqRow.amount_myr ?? 0)));
+        finalCredit = coinsToAdd;
+        const { error: coinErr } = await admin.rpc("admin_adjust_wallet_coins", {
+          p_user_id: reqRow.user_id,
+          p_coin_delta: coinsToAdd,
+          p_note: note || `Converted payment ${reqRow.reference} to +${coinsToAdd} coins`,
+        });
+        if (coinErr) return jsonResponse({ error: "db_error", message: coinErr.message }, 500);
+        const { error: updateErr } = await admin
+          .from("payment_requests")
+          .update({
+            status: decision,
+            plan_id: effectivePlan,
+            credit_granted: coinsToAdd,
+            decided_by: callerEmail || caller.id,
+            decided_at: new Date().toISOString(),
+            decision_note: note || "Converted via Openmi Android Admin",
+          })
+          .eq("id", paymentId);
+        if (updateErr) return jsonResponse({ error: "db_error", message: updateErr.message }, 500);
+      } else {
+        const tier = effectivePlan === "ultra-30" ? "ultra" : "paid";
+        const days = effectivePlan === "pass-15" ? 15 : 30;
+        finalUnits =
+          effectivePlan === "pass-15"
+            ? Number(cfgRow?.pass_15_quota ?? 2_500_000)
+            : effectivePlan === "ultra-30"
+              ? Number(cfgRow?.ultra_30_quota ?? 15_000_000)
+              : Number(cfgRow?.pass_30_quota ?? 5_000_000);
+
+        const { error: grantErr } = await admin.rpc("admin_grant_custom_bundle", {
+          p_user_id: reqRow.user_id,
+          p_tier: tier,
+          p_days: days,
+          p_bundle_units: finalUnits,
+          p_note: `Approved payment ${reqRow.intent_code || reqRow.reference}`,
+        });
+        if (grantErr) return jsonResponse({ error: "db_error", message: grantErr.message }, 500);
+
+        if (bonusCredit && bonusCredit > 0) {
+          await admin.rpc("admin_adjust_wallet_coins", {
+            p_user_id: reqRow.user_id,
+            p_coin_delta: bonusCredit,
+            p_note: `Bonus coins for payment ${reqRow.reference}`,
           });
-        } catch {
-          // ignore if notifications table not yet migrated
         }
+
+        const { error: updateErr } = await admin
+          .from("payment_requests")
+          .update({
+            status: "approved",
+            plan_id: effectivePlan,
+            credit_granted: finalCredit,
+            decided_by: callerEmail || caller.id,
+            decided_at: new Date().toISOString(),
+            decision_note: note || "Approved via Openmi Android Admin",
+          })
+          .eq("id", paymentId);
+        if (updateErr) return jsonResponse({ error: "db_error", message: updateErr.message }, 500);
       }
-      return jsonResponse({ ok: true });
     }
 
-    // Approve & grant bundle corresponding to plan_id
-    const tier = reqRow.plan_id === "ultra-30" ? "ultra" : "paid";
-    const days = reqRow.plan_id === "pass-15" ? 15 : 30;
-    const bundleUnits =
-      reqRow.plan_id === "pass-15"
-        ? Number(cfgRow?.pass_15_quota ?? 2_500_000)
-        : reqRow.plan_id === "ultra-30"
-          ? Number(cfgRow?.ultra_30_quota ?? 15_000_000)
-          : Number(cfgRow?.pass_30_quota ?? 5_000_000);
-
-    const { error: grantErr } = await admin.rpc("admin_grant_custom_bundle", {
-      p_user_id: reqRow.user_id,
-      p_tier: tier,
-      p_days: days,
-      p_bundle_units: bundleUnits,
-      p_note: `Approved payment ${reqRow.intent_code || reqRow.reference}`,
-    });
-    if (grantErr) return jsonResponse({ error: "db_error", message: grantErr.message }, 500);
-
-    const { error: updateErr } = await admin
-      .from("payment_requests")
-      .update({
-        status: "approved",
-        decided_by: callerEmail || caller.id,
-        decided_at: new Date().toISOString(),
-        decision_note: note || "Approved via Openmi Android Admin",
-      })
-      .eq("id", paymentId);
-    if (updateErr) return jsonResponse({ error: "db_error", message: updateErr.message }, 500);
-
-    await recordAudit("approve_payment", paymentId, {
+    await recordAudit(`payment_${decision}`, paymentId, {
       user_id: reqRow.user_id,
-      plan_id: reqRow.plan_id,
-      bundle_units: bundleUnits,
+      plan_id: effectivePlan,
+      override_plan_id: overridePlan,
+      credit_granted: finalCredit,
+      units_granted: finalUnits,
+      note,
     });
 
     if (notifyUser) {
+      // 1. In-app notification
       try {
+        const title =
+          decision === "approved"
+            ? "Payment Approved!"
+            : decision === "converted"
+              ? "Payment Converted to Credits"
+              : "Payment Request Rejected";
+        const notifBody =
+          decision === "approved"
+            ? `Your ${effectivePlan} pass is now active.${finalCredit > 0 ? ` (+${finalCredit} bonus coins)` : ""}${note ? ` Note: ${note}` : ""}`
+            : decision === "converted"
+              ? `Your payment (${reqRow.reference}) was converted to +${finalCredit} wallet coins.${note ? ` Note: ${note}` : ""}`
+              : note || `Your payment request (${reqRow.intent_code || reqRow.reference}) could not be verified.`;
         await admin.from("app_notifications").insert({
           target_user_id: reqRow.user_id,
-          title: "Payment Approved!",
-          body: `Your ${reqRow.plan_id} bundle (${Math.round(bundleUnits / 1_000_000)}M tokens, ${days} days) is now active.`,
-          severity: "success",
+          title,
+          body: notifBody,
+          severity: decision === "rejected" ? "warning" : "success",
           created_by: callerEmail || caller.id,
         });
       } catch {
         // ignore if notifications table not yet migrated
       }
+
+      // 2. Transactional email notice via Resend
+      await notifyPaymentReview(admin, {
+        userId: String(reqRow.user_id),
+        decision,
+        planId: effectivePlan,
+        reference: String(reqRow.reference ?? ""),
+        paidUntil: finalPaidUntil,
+        creditGranted: finalCredit,
+        unitsGranted: finalUnits,
+        decisionNote: note,
+      });
     }
 
-    return jsonResponse({ ok: true });
+    return jsonResponse({ ok: true, result: rpcRes ?? { decision, plan_id: effectivePlan, credit_granted: finalCredit } });
   }
 
   // ==================== SETTINGS & AI PROVIDERS ====================

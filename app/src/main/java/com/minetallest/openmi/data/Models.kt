@@ -43,6 +43,7 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true,
     val autoDownloadOnWifi: Boolean = true,
     val commandTimeoutSec: Int = 30,
+    val selectedCountryCode: String = "", // "" = auto-detect from device; ISO2 = manual override
 )
 
 @Serializable
@@ -155,12 +156,22 @@ data class PaymentRequestInfo(
     @SerialName("plan_id") val planId: String = "",
     @SerialName("amount_myr") val amountMyr: Double = 0.0,
     val reference: String = "",
+    val note: String = "",
     val status: String = "pending",
     @SerialName("credit_granted") val creditGranted: Long = 0,
     val source: String? = null,
     @SerialName("intent_code") val intentCode: String? = null,
+    @SerialName("receipt_url") val receiptUrl: String? = null,
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("decision_note") val decisionNote: String = "",
     @SerialName("created_at") val createdAt: String = "",
+)
+
+data class ReceiptFileDraft(
+    val displayName: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+    val sizeBytes: Long,
 )
 
 @Serializable
@@ -266,6 +277,18 @@ sealed interface ChatStreamEvent {
 // ==================== Admin Panel Models ====================
 
 @Serializable
+data class AdminFinancialKpis(
+    @SerialName("window_days") val windowDays: Int = 30,
+    @SerialName("gross_revenue_myr") val grossRevenueMyr: Double = 0.0,
+    @SerialName("total_units_30d") val totalUnits30d: Long = 0,
+    @SerialName("est_cogs_usd") val estCogsUsd: Double = 0.0,
+    @SerialName("est_cogs_myr") val estCogsMyr: Double = 0.0,
+    @SerialName("est_gross_margin_pct") val estGrossMarginPct: Double = 100.0,
+    @SerialName("cogs_usd_per_million_units") val cogsUsdPerMillionUnits: Double = 0.5,
+    @SerialName("myr_per_usd") val myrPerUsd: Double = 4.45,
+)
+
+@Serializable
 data class AdminDashboardStats(
     @SerialName("total_users") val totalUsers: Int = 0,
     @SerialName("banned_users") val bannedUsers: Int = 0,
@@ -277,6 +300,7 @@ data class AdminDashboardStats(
     @SerialName("ai_enabled") val aiEnabled: Boolean = true,
     @SerialName("maintenance_mode") val maintenanceMode: Boolean = false,
     @SerialName("topup_paused") val topupPaused: Boolean = false,
+    @SerialName("financial_kpis") val financialKpis: AdminFinancialKpis? = null,
     @SerialName("recent_payments") val recentPayments: List<AdminPaymentRow> = emptyList(),
 )
 
@@ -288,9 +312,13 @@ data class AdminPaymentRow(
     @SerialName("plan_id") val planId: String = "",
     @SerialName("amount_myr") val amountMyr: Double = 0.0,
     val reference: String = "",
+    val note: String = "",
     val status: String = "pending",
     val source: String = "",
     @SerialName("intent_code") val intentCode: String = "",
+    @SerialName("receipt_url") val receiptUrl: String? = null,
+    @SerialName("receipt_path") val receiptPath: String? = null,
+    @SerialName("credit_granted") val creditGranted: Long = 0,
     @SerialName("decision_note") val decisionNote: String = "",
     @SerialName("created_at") val createdAt: String = "",
 )

@@ -46,6 +46,7 @@ import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
 import com.minetallest.openmi.data.LinkedIdentity
 import com.minetallest.openmi.data.REASONING_EFFORT_OPTIONS
+import com.minetallest.openmi.data.ReceiptFileDraft
 import com.minetallest.openmi.data.formatTokens
 import com.minetallest.openmi.data.normalizeReasoningEffort
 import com.minetallest.openmi.update.UpdateState
@@ -63,6 +64,7 @@ data class AndroidBridge(
     val pickDirectory: ((File?) -> Unit) -> Unit,
     val hasStorageAccess: () -> Boolean,
     val requestStorageAccess: () -> Unit,
+    val pickReceiptFile: ((ReceiptFileDraft?) -> Unit) -> Unit,
 )
 
 private data class NavDest(
@@ -350,6 +352,29 @@ private fun MainShell(
                     vm = vm,
                     onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
                     onLaunchCustomTab = android.openUrl,
+                    onOpenReceipt = { planId ->
+                        vm.haptic(H.LIGHT)
+                        vm.openReceiptDeepLink(planId)
+                    },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = vm.overlay == OverlayScreen.RECEIPT,
+            enter = slideInVertically(spOffset) { it / 5 } + fadeIn(fx),
+            exit = slideOutVertically(spOffset) { it / 5 } + fadeOut(fx),
+        ) {
+            Surface(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { scaleX = backScale; scaleY = backScale },
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                ReceiptScreen(
+                    vm = vm,
+                    android = android,
+                    onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
                 )
             }
         }
@@ -365,7 +390,11 @@ private fun MainShell(
                     .graphicsLayer { scaleX = backScale; scaleY = backScale },
                 color = MaterialTheme.colorScheme.surface,
             ) {
-                AdminScreen(vm = vm, onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE })
+                AdminScreen(
+                    vm = vm,
+                    onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
+                    onLaunchCustomTab = android.openUrl,
+                )
             }
         }
 

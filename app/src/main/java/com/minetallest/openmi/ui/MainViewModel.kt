@@ -45,7 +45,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 enum class MainTab { CHAT, TERMINAL, WORKSPACE, SETTINGS }
-enum class OverlayScreen { NONE, PLANS, ADMIN, ABOUT }
+enum class OverlayScreen { NONE, PLANS, RECEIPT, ADMIN, ABOUT }
 enum class H { LIGHT, MEDIUM, HEAVY, SELECTION, SUCCESS, WARNING, ERROR }
 
 private val HAPTICS = mapOf(
@@ -130,6 +130,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var activePaymentIntent by mutableStateOf<PaymentIntentInfo?>(null)
         private set
+    var awaitingCheckoutReturn by mutableStateOf(false)
+    var selectedPlanDeepLink by mutableStateOf<String?>(null)
+    var pendingPostAuthOverlay by mutableStateOf<OverlayScreen?>(null)
+        private set
+    var pendingPostAuthPlanId by mutableStateOf<String?>(null)
+        private set
+    var fxRates by mutableStateOf<Map<String, Double>>(CurrencyManager.FALLBACK_RATES_MYR)
+        private set
+    var fxRatesLive by mutableStateOf(false)
+        private set
+    private var fxLastFetchMs: Long = 0L
+    var receiptUploadBusy by mutableStateOf(false)
+        private set
+    var receiptCaptchaEnabled by mutableStateOf(false)
+        private set
     var userProviders by mutableStateOf<List<UserProviderInfo>>(emptyList())
         private set
     var announcements by mutableStateOf<List<Announcement>>(emptyList())
@@ -174,6 +189,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var selectedUserLedger by mutableStateOf<List<AdminLedgerEntry>>(emptyList())
         private set
+    var adminSimWebhookBusy by mutableStateOf(false)
+        private set
+    var adminSimWebhookResult by mutableStateOf<String?>(null)
+        private set
 
     init {
         bootstrap.checkStatus()
@@ -181,6 +200,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             store.updateSettings { it.copy(activeWorkspacePath = paths.projectsDir.absolutePath) }
         }
         ensureActiveConversation()
+        refreshFxRates()
         if (session.value.isSignedIn) {
             refreshAccountData()
         }
@@ -473,6 +493,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { s ->
                     store.saveSession(s)
                     refreshAccountData()
+                    consumePostAuthDestination()
                 }
                 .onFailure { err ->
                     authError = err.message ?: "Sign-in failed."
@@ -495,6 +516,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (s != null && s.isSignedIn) {
                         store.saveSession(s)
                         refreshAccountData()
+                        consumePostAuthDestination()
                         showToast("Welcome! 1,000,000 starter tokens ready.")
                     } else {
                         authNotice = "Verification email sent! Confirm your inbox, then sign in to claim your 1,000,000 free starter tokens."
@@ -534,6 +556,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             bindAccountNotice = "Account linked successfully."
                             showToast("Account bound successfully")
                         } else {
+                            consumePostAuthDestination()
                             showToast("Signed in as ${s.email}")
                         }
                     } else if (wasSignedIn) {
@@ -854,7 +877,149 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(dismissedAnnouncementIds = it.dismissedAnnouncementIds + id) }
     }
 
-    // ==================== Plans & SociaBuzz ====================
+    // ==================== Plans, Multi-Currency, Receipt & SociaBuzz ====================
+
+    fun activeCountry(): CountryCurrency {
+        val manual = settings.value.selectedCountryCode.trim()
+        val code = if (manual.isNotBlank()) manual else CurrencyManager.guessCountryFromDevice()
+        return CurrencyManager.getCountry(code)
+    }
+
+    fun isCountryManual(): Boolean = settings.value.selectedCountryCode.isNotBlank()
+
+    fun setCountryManual(iso2: String) {
+        val clean = iso2.trim().uppercase()
+        updateSettings { it.copy(selectedCountryCode = clean) }
+    }
+
+    fun resetCountryToAuto() {
+        updateSettings { it.copy(selectedCountryCode = "") }
+    }
+
+    fun refreshFxRates(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && fxRatesLive && now - fxLastFetchMs < CurrencyManager.FX_TTL_MS) return
+        viewModelScope.launch {
+            val live = api.fetchLiveFxRatesMyr()
+            if (live != null && live.isNotEmpty()) {
+                fxRates = CurrencyManager.FALLBACK_RATES_MYR + live + ("MYR" to 1.0)
+                fxRatesLive = true
+                fxLastFetchMs = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun openPayDeepLink(planId: String?) {
+        val cleanPlan = planId?.trim()?.takeIf { it in setOf("pass-15", "pass-30", "ultra-30", "wallet-topup") }
+        if (!session.value.isSignedIn) {
+            pendingPostAuthOverlay = OverlayScreen.PLANS
+            pendingPostAuthPlanId = cleanPlan
+            authNotice = if (cleanPlan != null) {
+                "Sign in to continue to checkout for $cleanPlan."
+            } else {
+                "Sign in to view plans and checkout."
+            }
+            return
+        }
+        selectedPlanDeepLink = cleanPlan
+        overlay = OverlayScreen.PLANS
+        refreshAccountData()
+    }
+
+    fun openReceiptDeepLink(planId: String? = null) {
+        val cleanPlan = planId?.trim()?.takeIf { it in setOf("pass-15", "pass-30", "ultra-30", "wallet-topup") }
+        if (!session.value.isSignedIn) {
+            pendingPostAuthOverlay = OverlayScreen.RECEIPT
+            pendingPostAuthPlanId = cleanPlan
+            authNotice = "Sign in to upload your proof of payment."
+            return
+        }
+        selectedPlanDeepLink = cleanPlan
+        overlay = OverlayScreen.RECEIPT
+        refreshAccountData()
+        refreshCaptchaConfig()
+    }
+
+    private fun consumePostAuthDestination() {
+        val dest = pendingPostAuthOverlay ?: return
+        val plan = pendingPostAuthPlanId
+        pendingPostAuthOverlay = null
+        pendingPostAuthPlanId = null
+        selectedPlanDeepLink = plan
+        overlay = dest
+        if (dest == OverlayScreen.RECEIPT) {
+            refreshCaptchaConfig()
+        }
+    }
+
+    fun refreshCaptchaConfig() {
+        viewModelScope.launch {
+            receiptCaptchaEnabled = api.fetchCaptchaEnabled()
+        }
+    }
+
+    fun uploadReceipt(
+        planId: String,
+        localAmount: Double,
+        reference: String,
+        rawNote: String,
+        file: ReceiptFileDraft,
+        turnstileToken: String = "",
+        onSuccess: () -> Unit = {},
+    ) {
+        if (receiptUploadBusy) return
+        if (!localAmount.isFinite() || localAmount <= 0.0) {
+            showToast("Please enter a valid payment amount greater than 0.")
+            return
+        }
+        if (reference.isBlank()) {
+            showToast("Please enter your SociaBuzz transaction reference.")
+            return
+        }
+        if (file.sizeBytes > 5L * 1024L * 1024L) {
+            showToast("Receipt file must be 5 MB or smaller.")
+            return
+        }
+
+        val country = activeCountry()
+        val convUnit = CurrencyManager.convertFromMyr(1.0, country.currency, fxRates)
+        val activeCurr = convUnit.currency
+        val amountMyr = kotlin.math.round(CurrencyManager.convertToMyr(localAmount, activeCurr, fxRates) * 100.0) / 100.0
+        val cleanNote = rawNote.trim()
+        val noteWithCurrency = if (activeCurr == "MYR") {
+            cleanNote
+        } else {
+            val tag = "[Paid ${CurrencyManager.formatMoney(localAmount, activeCurr)}]"
+            if (cleanNote.isBlank()) tag else "$tag $cleanNote"
+        }.take(500)
+
+        viewModelScope.launch {
+            receiptUploadBusy = true
+            runCatching {
+                val token = validAccessToken()
+                api.uploadPaymentReceipt(
+                    accessToken = token,
+                    planId = planId,
+                    amountMyr = amountMyr,
+                    reference = reference.trim(),
+                    note = noteWithCurrency,
+                    fileName = file.displayName,
+                    mimeType = file.mimeType,
+                    fileBytes = file.bytes,
+                    turnstileToken = turnstileToken,
+                )
+            }.onSuccess {
+                haptic(H.SUCCESS)
+                showToast("Receipt submitted! Your pass will activate once approved.")
+                refreshAccountData()
+                onSuccess()
+            }.onFailure { err ->
+                haptic(H.ERROR)
+                showToast(err.message ?: "Receipt upload failed")
+            }
+            receiptUploadBusy = false
+        }
+    }
 
     fun createSociaBuzzIntent(planId: String, onReady: (PaymentIntentInfo, String) -> Unit) {
         viewModelScope.launch {
@@ -1458,17 +1623,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun adminDecidePayment(paymentId: String, approve: Boolean) {
+        adminReviewPayment(
+            paymentId = paymentId,
+            decision = if (approve) "approved" else "rejected",
+            decisionNote = if (approve) "Approved in Openmi Android" else "Rejected in Openmi Android",
+        )
+    }
+
+    fun adminReviewPayment(
+        paymentId: String,
+        decision: String, // approved | rejected | converted
+        decisionNote: String = "",
+        creditGranted: Int? = null,
+        overridePlanId: String? = null,
+    ) {
         if (adminBusy) return
         viewModelScope.launch {
             adminBusy = true
             runCatching {
                 val token = validAccessToken()
-                api.adminDecidePayment(token, adminPassphrase.value, paymentId, approve, if (approve) "Approved in Openmi Android" else "Rejected in Openmi Android")
+                api.adminReviewPayment(
+                    accessToken = token,
+                    passphrase = adminPassphrase.value,
+                    paymentId = paymentId,
+                    decision = decision,
+                    decisionNote = decisionNote,
+                    creditGranted = creditGranted,
+                    overridePlanId = overridePlanId,
+                )
             }.onSuccess {
-                showToast(if (approve) "Payment approved & user notified" else "Payment rejected & user notified")
+                val msg = when (decision) {
+                    "approved" -> "Payment approved${overridePlanId?.let { " as $it" } ?: ""} & user notified"
+                    "converted" -> "Payment converted to credits & user notified"
+                    else -> "Payment rejected & user notified"
+                }
+                showToast(msg)
                 loadAdminAll()
             }.onFailure { showToast(it.message ?: "Payment decision failed") }
             adminBusy = false
+        }
+    }
+
+    fun adminSimulateWebhook(
+        supporterEmail: String,
+        amount: Double,
+        currency: String,
+        message: String,
+        externalId: String = "",
+    ) {
+        if (adminSimWebhookBusy) return
+        viewModelScope.launch {
+            adminSimWebhookBusy = true
+            adminSimWebhookResult = null
+            runCatching {
+                val token = validAccessToken()
+                api.adminSimulateWebhook(
+                    accessToken = token,
+                    passphrase = adminPassphrase.value,
+                    supporterEmail = supporterEmail,
+                    amount = amount,
+                    currency = currency,
+                    message = message,
+                    externalId = externalId,
+                )
+            }.onSuccess { resp ->
+                adminSimWebhookResult = resp.toString()
+                val status = resp["result"]?.let { elem ->
+                    (elem as? JsonObject)?.get("status")?.jsonPrimitive?.content
+                } ?: "done"
+                showToast("Webhook test: $status")
+                loadAdminAll()
+            }.onFailure { err ->
+                adminSimWebhookResult = """{"error":"${err.message ?: "Simulation failed"}"}"""
+                showToast(err.message ?: "Simulation failed")
+            }
+            adminSimWebhookBusy = false
         }
     }
 

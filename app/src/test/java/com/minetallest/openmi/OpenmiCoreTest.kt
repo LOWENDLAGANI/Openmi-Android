@@ -244,4 +244,29 @@ class OpenmiCoreTest {
         assertEquals("id-github-2", session.identities[1].identityId)
         assertEquals("devuser", session.identities[1].displayName)
     }
+
+    @Test
+    fun `CurrencyManager handles MYR, zero-decimal currencies, round-trip FX, and exotic USD fallback`() {
+        val myr = com.minetallest.openmi.data.CurrencyManager.formatFromMyr(29.0, "MYR")
+        assertTrue(myr.isMyr)
+        assertEquals("RM 29.00", myr.text)
+
+        assertTrue(com.minetallest.openmi.data.CurrencyManager.isZeroDecimalCurrency("IDR"))
+        assertTrue(com.minetallest.openmi.data.CurrencyManager.isZeroDecimalCurrency("JPY"))
+        assertFalse(com.minetallest.openmi.data.CurrencyManager.isZeroDecimalCurrency("USD"))
+
+        val usdConv = com.minetallest.openmi.data.CurrencyManager.convertFromMyr(29.0, "USD")
+        assertEquals("USD", usdConv.currency)
+        assertFalse(usdConv.fallbackToUsd)
+        val backToMyr = com.minetallest.openmi.data.CurrencyManager.convertToMyr(usdConv.amount, "USD")
+        assertEquals(29.0, backToMyr, 0.01)
+
+        val exotic = com.minetallest.openmi.data.CurrencyManager.convertFromMyr(29.0, "ZZZ")
+        assertEquals("USD", exotic.currency)
+        assertTrue(exotic.fallbackToUsd)
+
+        assertEquals("MY", com.minetallest.openmi.data.CurrencyManager.getCountry("my").code)
+        assertEquals("🇲🇾", com.minetallest.openmi.data.CurrencyManager.countryFlag("MY"))
+    }
 }
+

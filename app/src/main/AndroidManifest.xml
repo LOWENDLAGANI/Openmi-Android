@@ -39,7 +39,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Supabase OAuth PKCE deep link callback & launcher shortcuts -->
+            <!-- Supabase OAuth PKCE deep link callback, payment deep links & launcher shortcuts -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -49,6 +49,12 @@
                     android:scheme="openmi" />
                 <data
                     android:host="shortcut"
+                    android:scheme="openmi" />
+                <data
+                    android:host="pay"
+                    android:scheme="openmi" />
+                <data
+                    android:host="receipt"
                     android:scheme="openmi" />
             </intent-filter>
 

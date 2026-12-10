@@ -1,6 +1,7 @@
 package com.minetallest.openmi.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,38 +10,110 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.minetallest.openmi.data.CurrencyManager
 import com.minetallest.openmi.data.PaymentIntentInfo
 import com.minetallest.openmi.data.PlanInfo
 import com.minetallest.openmi.data.formatTokens
+import kotlinx.coroutines.delay
+
+private data class CheckoutSheetState(
+    val planId: String,
+    val payLink: String,
+    val isMyr: Boolean,
+    val intent: PaymentIntentInfo?,
+)
 
 @Composable
 fun PlansScreen(
     vm: MainViewModel,
     onBack: () -> Unit,
     onLaunchCustomTab: (String) -> Unit,
+    onOpenReceipt: (String?) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val c = vm.credits
     val ov = vm.paymentsOverview
+    val s by vm.settings.collectAsState()
+    val country = remember(s.selectedCountryCode) { vm.activeCountry() }
+    val fxRates = vm.fxRates
     val clipboard = LocalClipboardManager.current
 
-    var checkoutSheet by remember { mutableStateOf<Pair<PaymentIntentInfo, String>?>(null) }
-
-    LaunchedEffect(Unit) { vm.refreshAccountData() }
-
-    val plans = ov.plans.ifEmpty {
-        listOf(
-            PlanInfo("pass-30", "30-day Bundle", 29.0, 30, c.pass30Quota, c.pass30CoinCost),
-            PlanInfo("ultra-30", "Ultra 30-day Bundle", 89.0, 30, c.ultra30Quota, c.ultra30CoinCost),
-            PlanInfo("pass-15", "15-day Bundle", 14.99, 15, c.pass15Quota, c.pass15CoinCost),
+    var showCountryPicker by remember { mutableStateOf(false) }
+    var selectedPassId by rememberSaveable {
+        mutableStateOf(
+            if (vm.selectedPlanDeepLink == "pass-15") "pass-15" else "pass-30",
         )
+    }
+    var checkoutSheet by remember { mutableStateOf<CheckoutSheetState?>(null) }
+
+    LaunchedEffect(Unit) {
+        vm.refreshAccountData()
+        vm.refreshFxRates()
+    }
+
+    LaunchedEffect(vm.selectedPlanDeepLink) {
+        if (vm.selectedPlanDeepLink == "pass-15" || vm.selectedPlanDeepLink == "pass-30") {
+            selectedPassId = vm.selectedPlanDeepLink!!
+        }
+    }
+
+    val planById = remember(ov.plans, c.pass15Quota, c.pass30Quota, c.ultra30Quota, c.pass15CoinCost, c.pass30CoinCost, c.ultra30CoinCost) {
+        val defaults = linkedMapOf(
+            "pass-30" to PlanInfo("pass-30", "30-day pass", 29.0, 30, c.pass30Quota, c.pass30CoinCost),
+            "pass-15" to PlanInfo("pass-15", "15-day pass", 14.99, 15, c.pass15Quota, c.pass15CoinCost),
+            "ultra-30" to PlanInfo("ultra-30", "Ultra", 89.0, 30, c.ultra30Quota, c.ultra30CoinCost),
+        )
+        ov.plans.forEach { p -> defaults[p.id] = p }
+        defaults
+    }
+
+    val pass30 = planById["pass-30"]!!
+    val pass15 = planById["pass-15"]!!
+    val ultra30 = planById["ultra-30"]!!
+    val is15Day = selectedPassId == "pass-15"
+    val activePass = if (is15Day) pass15 else pass30
+
+    val passPrice = CurrencyManager.formatFromMyr(activePass.priceMyr, country.currency, fxRates)
+    val ultraPrice = CurrencyManager.formatFromMyr(ultra30.priceMyr, country.currency, fxRates)
+    val freePriceRaw = CurrencyManager.formatFromMyr(0.0, country.currency, fxRates).text
+    val freePriceText = freePriceRaw.replace(Regex("""([.,]00)(?=\s|$)"""), "")
+
+    val savingsMyr = (pass15.priceMyr * 2.0 - pass30.priceMyr).coerceAtLeast(0.0)
+    val savingsFormatted = if (savingsMyr > 0.0) {
+        CurrencyManager.formatFromMyr(savingsMyr, country.currency, fxRates).text
+    } else ""
+
+    val isMyrCurrency = passPrice.isMyr
+
+    fun startCheckout(plan: PlanInfo) {
+        vm.haptic(H.MEDIUM)
+        val payLink = ov.paymentLink.ifBlank { c.paymentLink }
+        if (!isMyrCurrency) {
+            checkoutSheet = CheckoutSheetState(
+                planId = plan.id,
+                payLink = payLink,
+                isMyr = false,
+                intent = null,
+            )
+        } else {
+            vm.createSociaBuzzIntent(plan.id) { intent, resolvedPayLink ->
+                checkoutSheet = CheckoutSheetState(
+                    planId = plan.id,
+                    payLink = resolvedPayLink,
+                    isMyr = true,
+                    intent = intent,
+                )
+            }
+        }
     }
 
     Column(
@@ -49,7 +122,7 @@ fun PlansScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Expressive Header
+        // Expressive Header with Country/Currency Selector
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -57,13 +130,24 @@ fun PlansScreen(
             FilledTonalIconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
                 Icon(Sym.ArrowBack, "Back")
             }
-            Spacer(Modifier.width(12.dp))
-            Text("Tokens & Bundles", style = MaterialTheme.typography.headlineSmallEmphasized, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "Plans & Billing",
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            CountryCurrencyPill(
+                country = country,
+                onClick = { showCountryPicker = true },
+            )
+            Spacer(Modifier.width(6.dp))
             FilledTonalIconButton(
-                onClick = { vm.haptic(H.LIGHT); vm.refreshAccountData() },
+                onClick = { vm.haptic(H.LIGHT); vm.refreshAccountData(); vm.refreshFxRates(force = true) },
                 shapes = IconButtonDefaults.shapes(),
             ) {
-                if (vm.isRefreshingAccount) LoadingIndicator(Modifier.size(22.dp))
+                if (vm.isRefreshingAccount) LoadingIndicator(Modifier.size(20.dp))
                 else Icon(Sym.Refresh, "Refresh")
             }
         }
@@ -76,6 +160,11 @@ fun PlansScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Paused checkout message
+            if (ov.topupPaused) {
+                PausedCheckoutBanner()
+            }
+
             // Expressive Wallet Balance Hero Card
             Surface(
                 shape = RoundedCornerShape(28.dp),
@@ -119,7 +208,7 @@ fun PlansScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
-                                    "Active 30-day Bundle: ${formatTokens(c.passQuotaRemaining)} / ${formatTokens(c.passQuotaTotal)}",
+                                    "Active Pass Bundle: ${formatTokens(c.passQuotaRemaining)} / ${formatTokens(c.passQuotaTotal)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = cs.onPrimaryContainer.copy(alpha = 0.9f),
                                 )
@@ -150,180 +239,399 @@ fun PlansScreen(
                     }
 
                     Text(
-                        "FIFO Order: Expiring 30-day bundle tokens are always spent first; your 1M starter & non-expiring wallet tokens are saved for last.",
+                        "FIFO Order: Expiring pass bundle tokens are always spent first; your 1M starter & non-expiring wallet tokens are saved for last.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onPrimaryContainer.copy(alpha = 0.85f),
                     )
                 }
             }
 
-            // SociaBuzz Token Bundles
-            SectionTitle(
-                "30-Day Token Bundles",
-                subtitle = "Pay via SociaBuzz (auto-credited via webhook) or request manual top-up",
-                modifier = Modifier.reveal(1),
-            )
+            // Operator Review / Pending Receipt Banner
+            PaymentReviewBanner(requests = ov.requests)
 
-            Column(Modifier.reveal(2)) {
-                plans.forEachIndexed { idx, plan ->
-                    GroupItem(idx, plans.size) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    Modifier
-                                        .size(44.dp)
-                                        .background(
-                                            (if (plan.id == "ultra-30") cs.tertiaryContainer else cs.primaryContainer),
-                                            MaterialShapes.Cookie6Sided.toShape(),
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        if (plan.id == "ultra-30") Sym.Diamond else Sym.Bolt,
-                                        null,
-                                        tint = if (plan.id == "ultra-30") cs.onTertiaryContainer else cs.onPrimaryContainer,
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(plan.name, style = MaterialTheme.typography.titleMediumEmphasized)
-                                    Text(
-                                        "${formatTokens(plan.bundleUnits)} tokens · Expires in ${plan.days} days",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant,
-                                    )
-                                }
+            // 15-day / 30-day Duration Switch with "Save RM X" note
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.reveal(1)) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = cs.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(4.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Surface(
+                            onClick = { vm.haptic(H.SELECTION); selectedPassId = "pass-15" },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (is15Day) cs.surface else cs.surfaceContainerHigh,
+                            border = if (is15Day) BorderStroke(1.dp, cs.outlineVariant) else null,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Text(
-                                    "RM ${"%.2f".format(plan.priceMyr)}",
-                                    style = MaterialTheme.typography.titleMediumEmphasized,
-                                    color = cs.primary,
+                                    "15-day pass",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (is15Day) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (is15Day) cs.onSurface else cs.onSurfaceVariant,
                                 )
                             }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = {
-                                        vm.haptic(H.MEDIUM)
-                                        vm.createSociaBuzzIntent(plan.id) { intent, payLink ->
-                                            checkoutSheet = intent to payLink
-                                        }
-                                    },
-                                    enabled = !ov.topupPaused,
-                                    shapes = ButtonDefaults.shapes(),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Sym.Payments, null, Modifier.size(17.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Pay via SociaBuzz")
-                                }
-
-                                if (c.walletCredit >= plan.coinCost) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            vm.haptic(H.MEDIUM)
-                                            vm.convertCoinsToPass(plan.id)
-                                        },
-                                        shapes = ButtonDefaults.shapes(),
-                                    ) {
-                                        Text("${plan.coinCost} Coins")
-                                    }
-                                }
-                            }
                         }
-                    }
-                }
-            }
 
-            // Recent Payment Requests
-            if (ov.requests.isNotEmpty()) {
-                SectionTitle("Recent Payments", modifier = Modifier.reveal(3))
-                Column(Modifier.reveal(4)) {
-                    ov.requests.forEachIndexed { idx, req ->
-                        GroupItem(idx, ov.requests.size) {
+                        Surface(
+                            onClick = { vm.haptic(H.SELECTION); selectedPassId = "pass-30" },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (!is15Day) cs.surface else cs.surfaceContainerHigh,
+                            border = if (!is15Day) BorderStroke(1.dp, cs.outlineVariant) else null,
+                            modifier = Modifier.weight(1f),
+                        ) {
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("${req.planId} · RM ${"%.2f".format(req.amountMyr)}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                Text(
+                                    "30-day pass",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (!is15Day) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (!is15Day) cs.onSurface else cs.onSurfaceVariant,
+                                )
+                                if (savingsFormatted.isNotBlank()) {
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
-                                        "${req.intentCode ?: req.reference} · ${req.createdAt.take(10)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant,
-                                    )
-                                }
-                                val badgeColor = when (req.status) {
-                                    "approved" -> Safe
-                                    "rejected" -> cs.error
-                                    else -> Caution
-                                }
-                                Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.16f)) {
-                                    Text(
-                                        req.status.uppercase(),
+                                        "Save $savingsFormatted",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = badgeColor,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        color = Safe,
+                                        maxLines = 1,
                                     )
                                 }
                             }
                         }
                     }
                 }
+                Text(
+                    if (savingsFormatted.isNotBlank()) {
+                        "30-day Paid Pass saves $savingsFormatted vs two 15-day passes."
+                    } else {
+                        "Choose a 15-day or 30-day Paid Pass."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
+
+            // 1. Free Plan Card with starter tokens
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = cs.surfaceContainer,
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth().reveal(2),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Free", style = MaterialTheme.typography.titleMediumEmphasized)
+                            Text(
+                                "Starter tier · no subscription",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(freePriceText, style = MaterialTheme.typography.titleLargeEmphasized)
+                            Text("/ one-time", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                    PlanFeatureRow("${formatTokens(ov.freeStarterQuota)} starter tokens (one-time)")
+                    PlanFeatureRow("Unlimited turns")
+                    PlanFeatureRow("Free models & BYOK")
+                }
+            }
+
+            // 2. Paid Pass Card (Popular, toggles between 15-day and 30-day)
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainerHigh,
+                border = BorderStroke(2.dp, cs.primary),
+                modifier = Modifier.fillMaxWidth().reveal(2),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(42.dp).background(cs.primaryContainer, MaterialShapes.Cookie6Sided.toShape()),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Sym.Bolt, null, tint = cs.onPrimaryContainer)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Paid Pass", style = MaterialTheme.typography.titleMediumEmphasized)
+                                Surface(shape = CircleShape, color = cs.primary.copy(alpha = 0.16f)) {
+                                    Text(
+                                        "POPULAR",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = cs.primary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                "${formatTokens(activePass.bundleUnits)} tokens · ${activePass.days} days · stacks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(passPrice.text, style = MaterialTheme.typography.titleLargeEmphasized, color = cs.primary)
+                            Text("/ ${activePass.days}d", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                    PlanFeatureRow("${formatTokens(activePass.bundleUnits)} tokens (${activePass.days}d)")
+                    PlanFeatureRow("Unlimited turns · All frontier models · One-time, stacks")
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { startCheckout(activePass) },
+                            enabled = !ov.topupPaused,
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Sym.Payments, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (ov.topupPaused) "Paused" else "Buy ${activePass.days}d Pass")
+                        }
+
+                        if (c.walletCredit >= activePass.coinCost) {
+                            FilledTonalButton(
+                                onClick = {
+                                    vm.haptic(H.MEDIUM)
+                                    vm.convertCoinsToPass(activePass.id)
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                            ) {
+                                Text("${activePass.coinCost} Coins")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Ultra Plan Card
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = cs.surfaceContainer,
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth().reveal(2),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(42.dp).background(cs.tertiaryContainer, MaterialShapes.Cookie6Sided.toShape()),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Sym.Diamond, null, tint = cs.onTertiaryContainer)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(ultra30.name, style = MaterialTheme.typography.titleMediumEmphasized)
+                            Text(
+                                "${formatTokens(ultra30.bundleUnits)} tokens · ${ultra30.days} days · priority",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(ultraPrice.text, style = MaterialTheme.typography.titleLargeEmphasized, color = cs.tertiary)
+                            Text("/ ${ultra30.days}d", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                    PlanFeatureRow("${formatTokens(ultra30.bundleUnits)} tokens (${ultra30.days}d)")
+                    PlanFeatureRow("Priority frontier models · Unlimited turns · One-time, stacks")
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { startCheckout(ultra30) },
+                            enabled = !ov.topupPaused,
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Sym.Payments, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (ov.topupPaused) "Paused" else "Buy Ultra")
+                        }
+
+                        if (c.walletCredit >= ultra30.coinCost) {
+                            FilledTonalButton(
+                                onClick = {
+                                    vm.haptic(H.MEDIUM)
+                                    vm.convertCoinsToPass(ultra30.id)
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                            ) {
+                                Text("${ultra30.coinCost} Coins")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // "Already paid? Upload receipt" entry point
+            Surface(
+                onClick = { onOpenReceipt(activePass.id) },
+                shape = RoundedCornerShape(20.dp),
+                color = cs.secondaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth().reveal(3),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TonalIcon(Sym.Upload, cs.secondary)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Already paid? Upload receipt",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Text(
+                            "Paid in local currency or forgot the OM code? Submit proof of payment for review.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Sym.ChevronRight, null, tint = cs.onSurfaceVariant)
+                }
+            }
+
+            // Payment History with receipt links & operator notes
+            PaymentHistorySection(
+                requests = ov.requests,
+                country = country,
+                fxRates = fxRates,
+                onOpenReceiptUrl = onLaunchCustomTab,
+            )
 
             Spacer(Modifier.height(16.dp))
         }
     }
 
-    checkoutSheet?.let { (intent, payLink) ->
+    // Country & Currency Picker Sheet
+    if (showCountryPicker) {
+        CountryPickerSheet(
+            currentCountry = country,
+            isManual = vm.isCountryManual(),
+            onSelect = { code ->
+                vm.setCountryManual(code)
+                showCountryPicker = false
+            },
+            onResetAuto = {
+                vm.resetCountryToAuto()
+                showCountryPicker = false
+            },
+            onDismiss = { showCountryPicker = false },
+        )
+    }
+
+    // SociaBuzz Checkout Sheet (MYR intent code + 3s countdown, or non-MYR manual verification)
+    checkoutSheet?.let { sheet ->
         OpenmiSheet(onDismiss = { checkoutSheet = null }) {
             val close = LocalSheetClose.current
-            SheetTitle("SociaBuzz Checkout", Sym.Payments, "Auto-credited instantly when payment completes")
-            Spacer(Modifier.height(14.dp))
-            Text(
-                "1. Copy your unique payment code below.\n2. Open SociaBuzz and paste the code into the message/note box.\n3. Complete payment — your tokens stack automatically via webhook!",
-                style = MaterialTheme.typography.bodyMedium,
-                color = cs.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(14.dp))
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = cs.secondaryContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        intent.code.ifBlank { "OM-CODE" },
-                        style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold),
-                        color = cs.onSecondaryContainer,
-                        modifier = Modifier.weight(1f),
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            vm.haptic(H.SELECTION)
-                            clipboard.setText(AnnotatedString(intent.code))
-                            vm.showToast("Copied ${intent.code}")
-                        },
-                        shapes = ButtonDefaults.shapes(),
-                    ) {
-                        Icon(Sym.ContentCopy, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy")
-                    }
+            var countdown by remember(sheet.planId, sheet.intent?.code) { mutableIntStateOf(3) }
+            LaunchedEffect(sheet.planId, sheet.intent?.code) {
+                while (countdown > 0) {
+                    delay(1000L)
+                    countdown--
                 }
             }
-            Spacer(Modifier.height(16.dp))
-            CtaButton(
-                text = "Open SociaBuzz Checkout",
-                icon = Sym.OpenInNew,
-                onClick = {
-                    clipboard.setText(AnnotatedString(intent.code))
-                    onLaunchCustomTab(payLink)
-                },
+
+            SheetTitle(
+                "SociaBuzz Checkout",
+                Sym.Payments,
+                if (sheet.isMyr) "Auto-credited instantly when MYR payment completes"
+                else "Manual verification (${country.currency}) · 10 min to 24 h",
             )
+            Spacer(Modifier.height(14.dp))
+
+            if (sheet.isMyr && sheet.intent != null) {
+                Text(
+                    "Paste your unique payment code below into the SociaBuzz Message box so your MYR purchase activates automatically after payment. If you forget the code or it doesn't activate within a minute, upload your receipt for manual review.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = cs.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            sheet.intent.code.ifBlank { "OM-CODE" },
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = cs.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                vm.haptic(H.SELECTION)
+                                clipboard.setText(AnnotatedString(sheet.intent.code))
+                                vm.showToast("Copied ${sheet.intent.code}")
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                        ) {
+                            Icon(Sym.ContentCopy, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy")
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    "Please enter the exact amount in ${country.currency}. Once the transaction is complete, submit your receipt or proof of payment for manual verification. This process typically takes between 10 minutes and 24 hours.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    sheet.intent?.code?.takeIf { it.isNotBlank() }?.let {
+                        clipboard.setText(AnnotatedString(it))
+                    }
+                    vm.awaitingCheckoutReturn = true
+                    onLaunchCustomTab(sheet.payLink)
+                },
+                enabled = countdown <= 0,
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+            ) {
+                Icon(Sym.OpenInNew, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (countdown > 0) "Open SociaBuzz Checkout (${countdown}s)"
+                    else "Open SociaBuzz Checkout",
+                )
+            }
             Spacer(Modifier.height(8.dp))
             CtaButton(
                 text = "I've Paid — Refresh Balance",
@@ -334,6 +642,26 @@ fun PlansScreen(
                     close()
                 },
             )
+            Spacer(Modifier.height(6.dp))
+            TextButton(
+                onClick = {
+                    close()
+                    onOpenReceipt(sheet.planId)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Sym.Upload, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Already paid? Upload receipt")
+            }
         }
+    }
+}
+
+@Composable
+private fun PlanFeatureRow(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(Sym.CheckSmall, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

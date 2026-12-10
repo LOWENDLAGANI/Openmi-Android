@@ -9,6 +9,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -247,6 +248,71 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         val obj = executeJson(req).jsonObject
         val intentElem = obj["intent"] ?: obj
         json.decodeFromJsonElement(PaymentIntentInfo.serializer(), intentElem)
+    }
+
+    suspend fun uploadPaymentReceipt(
+        accessToken: String,
+        planId: String,
+        amountMyr: Double,
+        reference: String,
+        note: String,
+        fileName: String,
+        mimeType: String,
+        fileBytes: ByteArray,
+        turnstileToken: String = "",
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val mediaType = runCatching { mimeType.toMediaType() }.getOrElse { "application/octet-stream".toMediaType() }
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("plan_id", planId)
+            .addFormDataPart("amount_myr", String.format(java.util.Locale.US, "%.2f", amountMyr))
+            .addFormDataPart("reference", reference.trim())
+            .addFormDataPart("note", note.trim().take(500))
+            .addFormDataPart("turnstile_token", turnstileToken.trim())
+            .addFormDataPart(
+                "receipt",
+                fileName.ifBlank { "receipt.png" },
+                fileBytes.toRequestBody(mediaType),
+            )
+            .build()
+        val req = authedRequest("$baseUrl/functions/v1/payments", accessToken)
+            .post(multipart)
+            .build()
+        executeJson(req).jsonObject
+    }
+
+    suspend fun fetchCaptchaEnabled(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/functions/v1/cli-auth/config")
+                .header("apikey", apiKey)
+                .get()
+                .build()
+            val obj = executeJson(req).jsonObject
+            obj["captcha_enabled"]?.jsonPrimitive?.booleanOrNull != false
+        }.getOrDefault(false)
+    }
+
+    suspend fun fetchLiveFxRatesMyr(): Map<String, Double>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(CurrencyManager.FX_API_URL)
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body.string()
+                val obj = json.parseToJsonElement(raw).jsonObject
+                if (obj["result"]?.jsonPrimitive?.contentOrNull != "success") return@use null
+                val ratesObj = obj["rates"]?.jsonObject ?: return@use null
+                buildMap {
+                    put("MYR", 1.0)
+                    ratesObj.forEach { (k, v) ->
+                        v.jsonPrimitive.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }?.let { put(k.uppercase(), it) }
+                    }
+                }
+            }
+        }.getOrNull()
     }
 
     suspend fun fetchProviders(accessToken: String): List<UserProviderInfo> = withContext(Dispatchers.IO) {
@@ -545,6 +611,47 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("notify_user", true)
         }
         executeJson(adminRequest(accessToken, passphrase, payload))
+    }
+
+    suspend fun adminReviewPayment(
+        accessToken: String,
+        passphrase: String,
+        paymentId: String,
+        decision: String, // approved | rejected | converted
+        decisionNote: String,
+        creditGranted: Int? = null,
+        overridePlanId: String? = null,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "review_payment")
+            put("payment_id", paymentId)
+            put("decision", decision)
+            put("decision_note", decisionNote.trim().take(500))
+            if (creditGranted != null) put("credit_granted", creditGranted)
+            if (!overridePlanId.isNullOrBlank()) put("override_plan_id", overridePlanId.trim())
+            put("notify_user", true)
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject
+    }
+
+    suspend fun adminSimulateWebhook(
+        accessToken: String,
+        passphrase: String,
+        supporterEmail: String,
+        amount: Double,
+        currency: String,
+        message: String,
+        externalId: String = "",
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "simulate_webhook")
+            put("supporter_email", supporterEmail.trim())
+            put("amount", amount)
+            put("currency", currency.trim().uppercase().ifBlank { "MYR" })
+            put("message", message.trim())
+            if (externalId.isNotBlank()) put("external_id", externalId.trim())
+        }
+        executeJson(adminRequest(accessToken, passphrase, payload)).jsonObject
     }
 
     suspend fun adminGetSettings(accessToken: String, passphrase: String): AdminAppSettings = withContext(Dispatchers.IO) {

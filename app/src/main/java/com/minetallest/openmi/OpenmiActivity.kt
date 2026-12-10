@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.IBinder
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -21,6 +22,7 @@ import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.minetallest.openmi.data.ReceiptFileDraft
 import com.minetallest.openmi.data.WorkspaceTransfer
 import com.minetallest.openmi.termux.OpenmiTerminalService
 import com.minetallest.openmi.ui.AndroidBridge
@@ -37,6 +39,20 @@ class OpenmiActivity : ComponentActivity() {
     private var pendingBackupDir: File? = null
     private var pendingRestoreDir: File? = null
     private var pendingDirectoryCallback: ((File?) -> Unit)? = null
+    private var pendingReceiptCallback: ((ReceiptFileDraft?) -> Unit)? = null
+
+    private val pickReceiptFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val cb = pendingReceiptCallback
+        pendingReceiptCallback = null
+        if (uri == null) {
+            cb?.invoke(null)
+            return@registerForActivityResult
+        }
+        val draft = readReceiptDraft(uri)
+        cb?.invoke(draft)
+    }
 
     private val importFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -139,6 +155,12 @@ class OpenmiActivity : ComponentActivity() {
             },
             hasStorageAccess = ::hasPhoneStorageAccess,
             requestStorageAccess = ::requestPhoneStorageAccess,
+            pickReceiptFile = { onPicked ->
+                pendingReceiptCallback = onPicked
+                pickReceiptFileLauncher.launch(
+                    arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf"),
+                )
+            },
         )
 
         setContent {
@@ -184,6 +206,8 @@ class OpenmiActivity : ComponentActivity() {
                     when (data.host) {
                         "auth-callback" -> vm.handleOAuthCallback(data)
                         "shortcut" -> vm.handleShortcut(data.lastPathSegment.orEmpty())
+                        "pay" -> vm.openPayDeepLink(data.getQueryParameter("plan"))
+                        "receipt" -> vm.openReceiptDeepLink(data.getQueryParameter("plan"))
                     }
                 }
             }
@@ -260,6 +284,73 @@ class OpenmiActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.workspaceRefreshTick++
+        if (vm.awaitingCheckoutReturn) {
+            vm.awaitingCheckoutReturn = false
+            vm.refreshAccountData()
+        }
+    }
+
+    private fun readReceiptDraft(uri: Uri): ReceiptFileDraft? {
+        val maxBytes = 5L * 1024L * 1024L
+        var displayName = "receipt"
+        var declaredSize = -1L
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) {
+                        val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0) displayName = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: displayName
+                        if (sizeIdx >= 0 && !c.isNull(sizeIdx)) declaredSize = c.getLong(sizeIdx)
+                    }
+                }
+        }
+        if (declaredSize > maxBytes) {
+            vm.showToast("Receipt file must be 5 MB or smaller.")
+            return null
+        }
+        val mime = (contentResolver.getType(uri) ?: inferReceiptMime(displayName)).lowercase()
+        val allowed = setOf("image/png", "image/jpeg", "image/webp", "application/pdf")
+        if (mime !in allowed) {
+            vm.showToast("Receipt must be PNG, JPEG, WEBP, or PDF.")
+            return null
+        }
+        val bytes = runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        vm.showToast("Receipt file must be 5 MB or smaller.")
+                        return null
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+        }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            vm.showToast("Could not read selected receipt file.")
+            return null
+        }
+        return ReceiptFileDraft(
+            displayName = displayName,
+            mimeType = mime,
+            bytes = bytes,
+            sizeBytes = bytes.size.toLong(),
+        )
+    }
+
+    private fun inferReceiptMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "pdf" -> "application/pdf"
+        else -> "application/octet-stream"
     }
 
     private fun hasPhoneStorageAccess(): Boolean {
