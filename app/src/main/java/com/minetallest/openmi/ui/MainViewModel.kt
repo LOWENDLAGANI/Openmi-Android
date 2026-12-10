@@ -25,6 +25,8 @@ import com.minetallest.openmi.termux.OpenmiTerminalService
 import com.minetallest.openmi.update.AppReleaseInfo
 import com.minetallest.openmi.update.UpdateState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -522,9 +524,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         stopAgent()
         store.clearSession()
+        store.saveAdminPassphrase("")
         hasAdminAccess = false
+        adminBackendMissing = false
         overlay = OverlayScreen.NONE
         credits = CreditStatus()
+        paymentsOverview = PaymentsOverview()
+        activePaymentIntent = null
+        userProviders = emptyList()
+        announcements = emptyList()
+        userNotifications = emptyList()
+        activeTodos = emptyList()
+        adminDashboard = null
+        adminUsers = emptyList()
+        adminAppSettings = null
+        adminAnnouncements = emptyList()
+        adminNotifications = emptyList()
+        adminAuditLogs = emptyList()
+        selectedUserLedger = emptyList()
         showToast("Signed out")
     }
 
@@ -718,11 +735,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return f
     }
 
+    fun activeProjectName(s: AppSettings = settings.value): String {
+        val dir = if (s.activeWorkspacePath.isNotBlank()) File(s.activeWorkspacePath) else paths.projectsDir
+        val canon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+        val matched = s.savedProjects.firstOrNull { it.path == canon }
+        if (matched != null && matched.name.isNotBlank()) return matched.name
+        val projectsCanon = runCatching { paths.projectsDir.canonicalPath }.getOrDefault(paths.projectsDir.absolutePath)
+        if (canon == projectsCanon) return "App Projects"
+        return dir.name.ifBlank { "Projects" }
+    }
+
     fun setWorkspaceDir(dir: File) {
         dir.mkdirs()
-        updateSettings { it.copy(activeWorkspacePath = dir.absolutePath) }
+        val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+        updateSettings { it.copy(activeWorkspacePath = canonical) }
         workspaceRefreshTick++
-        showToast("Project: ${dir.name}")
+        val label = settings.value.savedProjects.firstOrNull { it.path == canonical }?.name
+            ?: dir.name.ifBlank { "Projects" }
+        showToast("Selected project: $label")
     }
 
     fun createProject(name: String, dir: File): SavedProject {
@@ -742,8 +772,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         workspaceRefreshTick++
-        showToast("Project \"$cleanName\" ready")
+        showToast("Project \"$cleanName\" selected")
         return project
+    }
+
+    fun renameSavedProjectPath(oldDir: File, newDir: File) {
+        val oldCanon = runCatching { oldDir.canonicalPath }.getOrDefault(oldDir.absolutePath)
+        val newCanon = runCatching { newDir.canonicalPath }.getOrDefault(newDir.absolutePath)
+        updateSettings { s ->
+            val updatedProjects = s.savedProjects.map { proj ->
+                when {
+                    proj.path == oldCanon -> proj.copy(
+                        name = if (proj.name == oldDir.name) newDir.name else proj.name,
+                        path = newCanon,
+                    )
+                    proj.path.startsWith("$oldCanon/") -> proj.copy(
+                        path = newCanon + proj.path.removePrefix(oldCanon),
+                    )
+                    else -> proj
+                }
+            }
+            val updatedActive = when {
+                s.activeWorkspacePath == oldCanon -> newCanon
+                s.activeWorkspacePath.startsWith("$oldCanon/") -> newCanon + s.activeWorkspacePath.removePrefix(oldCanon)
+                else -> s.activeWorkspacePath
+            }
+            s.copy(savedProjects = updatedProjects, activeWorkspacePath = updatedActive)
+        }
+    }
+
+    fun removeSavedProjectByPath(dir: File) {
+        val canon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+        updateSettings { s ->
+            s.copy(
+                savedProjects = s.savedProjects.filterNot {
+                    it.path == canon || it.path.startsWith("$canon/")
+                },
+            )
+        }
     }
 
     fun removeSavedProject(id: String) {
@@ -797,9 +863,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun updateConversation(convId: String, transform: (ChatConversation) -> ChatConversation) {
-        val next = conversations.value.map { if (it.id == convId) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it }
-        store.saveConversations(next)
+    private fun updateConversation(
+        convId: String,
+        persist: Boolean = true,
+        transform: (ChatConversation) -> ChatConversation,
+    ) {
+        store.updateConversations(persist = persist) { list ->
+            list.map { if (it.id == convId) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it }
+        }
     }
 
     // ==================== Autonomous AI Chat & Always Auto-Run Loop ====================
@@ -810,10 +881,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shellEngine.cancelActiveCommand()
         isAgentRunning = false
         val conv = conversations.value.firstOrNull { it.id == activeConversationId } ?: return
-        updateConversation(conv.id) { c ->
+        updateConversation(conv.id, persist = true) { c ->
             c.copy(
                 messages = c.messages.map { m ->
-                    if (m.isStreaming) {
+                    val hasRunningTools = m.tools.any { it.isRunning }
+                    if (m.isStreaming || hasRunningTools) {
                         m.copy(
                             isStreaming = false,
                             tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
@@ -833,7 +905,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val userMsg = ChatMessage(id = UUID.randomUUID().toString(), role = "user", content = clean)
         val newTitle = if (conv.messages.isEmpty()) clean.take(42) else conv.title
 
-        updateConversation(convId) { c ->
+        updateConversation(convId, persist = true) { c ->
             c.copy(title = newTitle, messages = c.messages + userMsg)
         }
 
@@ -849,7 +921,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     role = "assistant",
                     error = e.message ?: "Request failed",
                 )
-                updateConversation(convId) { c -> c.copy(messages = c.messages + errMsg) }
+                updateConversation(convId, persist = true) { c -> c.copy(messages = c.messages + errMsg) }
             } finally {
                 isAgentRunning = false
                 refreshAccountData()
@@ -888,7 +960,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val assistantMsgId = UUID.randomUUID().toString()
-        updateConversation(convId) { c ->
+        updateConversation(convId, persist = true) { c ->
             c.copy(
                 messages = c.messages + ChatMessage(
                     id = assistantMsgId,
@@ -898,120 +970,142 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val token = validAccessToken()
-            val pendingTools = mutableListOf<ChatStreamEvent.ToolCall>()
-            val turnText = StringBuilder()
-            var streamError: String? = null
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val token = validAccessToken()
+                val pendingTools = mutableListOf<ChatStreamEvent.ToolCall>()
+                val turnText = StringBuilder()
+                var streamError: String? = null
 
-            api.streamChat(token, modelId, wireMessages) { event ->
-                when (event) {
-                    is ChatStreamEvent.ThinkingDelta -> {
-                        updateAssistantMessage(convId, assistantMsgId) { m ->
-                            m.copy(thinking = m.thinking + event.text)
+                api.streamChat(token, modelId, wireMessages) { event ->
+                    when (event) {
+                        is ChatStreamEvent.ThinkingDelta -> {
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.copy(thinking = m.thinking + event.text)
+                            }
                         }
-                    }
-                    is ChatStreamEvent.TextDelta -> {
-                        turnText.append(event.text)
-                        updateAssistantMessage(convId, assistantMsgId) { m ->
-                            m.copy(content = m.content + event.text)
+                        is ChatStreamEvent.TextDelta -> {
+                            turnText.append(event.text)
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.copy(content = m.content + event.text)
+                            }
                         }
-                    }
-                    is ChatStreamEvent.ToolCall -> {
-                        pendingTools += event
-                    }
-                    is ChatStreamEvent.Error -> {
-                        streamError = event.message
-                        updateAssistantMessage(convId, assistantMsgId) { m ->
-                            m.copy(error = event.message, isStreaming = false)
+                        is ChatStreamEvent.ToolCall -> {
+                            pendingTools += event
                         }
+                        is ChatStreamEvent.Error -> {
+                            streamError = event.message
+                            updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                                m.copy(error = event.message, isStreaming = false)
+                            }
+                        }
+                        is ChatStreamEvent.Done -> Unit
                     }
-                    is ChatStreamEvent.Done -> Unit
-                }
-            }
-
-            if (streamError != null) break
-
-            if (turnText.isNotEmpty()) {
-                wireMessages += buildJsonObject {
-                    put("role", "assistant")
-                    put("content", turnText.toString())
-                }
-            }
-
-            if (pendingTools.isEmpty()) break
-
-            // Always auto-run every tool call directly in embedded Termux!
-            for (tc in pendingTools) {
-                val (summary, inputPreview) = toolExecutor.summarizeCall(tc.toolName, tc.arguments)
-                val cmdTimeoutSec = if (tc.toolName == "run_command") {
-                    val reqMs = tc.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
-                    (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
-                } else 0
-                val item = ToolExecutionItem(
-                    callId = tc.callId,
-                    toolName = tc.toolName,
-                    summary = summary,
-                    inputPreview = inputPreview,
-                    isRunning = true,
-                    timeoutSec = cmdTimeoutSec,
-                )
-                updateAssistantMessage(convId, assistantMsgId) { m ->
-                    m.copy(tools = m.tools + item)
                 }
 
-                val started = System.currentTimeMillis()
-                val liveBuf = StringBuilder()
-                val execOut = toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir) { chunk ->
-                    liveBuf.append(chunk)
-                    val snapshot = liveBuf.toString().takeLast(6000)
-                    updateAssistantMessage(convId, assistantMsgId) { m ->
+                if (streamError != null) break
+
+                if (turnText.isNotEmpty()) {
+                    wireMessages += buildJsonObject {
+                        put("role", "assistant")
+                        put("content", turnText.toString())
+                    }
+                }
+
+                if (pendingTools.isEmpty()) break
+
+                // Always auto-run every tool call directly in embedded Termux!
+                for (tc in pendingTools) {
+                    val (summary, inputPreview) = toolExecutor.summarizeCall(tc.toolName, tc.arguments)
+                    val cmdTimeoutSec = if (tc.toolName == "run_command") {
+                        val reqMs = tc.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
+                        (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
+                    } else 0
+                    val item = ToolExecutionItem(
+                        callId = tc.callId,
+                        toolName = tc.toolName,
+                        summary = summary,
+                        inputPreview = inputPreview,
+                        isRunning = true,
+                        timeoutSec = cmdTimeoutSec,
+                    )
+                    updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                        m.copy(tools = m.tools + item)
+                    }
+
+                    val started = System.currentTimeMillis()
+                    val liveBuf = StringBuilder()
+                    val execOut = toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir) { chunk ->
+                        liveBuf.append(chunk)
+                        val snapshot = liveBuf.toString().takeLast(6000)
+                        updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                            m.copy(
+                                tools = m.tools.map { t ->
+                                    if (t.callId == tc.callId) t.copy(output = snapshot) else t
+                                },
+                            )
+                        }
+                    }
+                    val duration = System.currentTimeMillis() - started
+                    execOut.updatedTodos?.let { activeTodos = it }
+
+                    updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
                         m.copy(
                             tools = m.tools.map { t ->
-                                if (t.callId == tc.callId) t.copy(output = snapshot) else t
+                                if (t.callId == tc.callId) {
+                                    t.copy(
+                                        output = execOut.resultText,
+                                        exitCode = execOut.exitCode,
+                                        isRunning = false,
+                                        durationMs = duration,
+                                        timedOut = execOut.timedOut,
+                                    )
+                                } else t
                             },
                         )
                     }
-                }
-                val duration = System.currentTimeMillis() - started
-                execOut.updatedTodos?.let { activeTodos = it }
 
-                updateAssistantMessage(convId, assistantMsgId) { m ->
-                    m.copy(
-                        tools = m.tools.map { t ->
-                            if (t.callId == tc.callId) {
-                                t.copy(
-                                    output = execOut.resultText,
-                                    exitCode = execOut.exitCode,
-                                    isRunning = false,
-                                    durationMs = duration,
-                                    timedOut = execOut.timedOut,
-                                )
-                            } else t
-                        },
-                    )
+                    wireMessages += buildJsonObject {
+                        put("role", "tool")
+                        put("content", "Tool: ${tc.toolName} (${inputPreview})\n${execOut.resultText}")
+                    }
                 }
 
-                wireMessages += buildJsonObject {
-                    put("role", "tool")
-                    put("content", "Tool: ${tc.toolName} (${inputPreview})\n${execOut.resultText}")
+                // Add spacing if assistant starts writing again on the next turn
+                if (turnText.isNotEmpty()) {
+                    updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                        if (m.content.isNotBlank() && !m.content.endsWith("\n\n")) m.copy(content = m.content + "\n\n") else m
+                    }
                 }
             }
-
-            // Add spacing if assistant starts writing again on the next turn
-            if (turnText.isNotEmpty()) {
-                updateAssistantMessage(convId, assistantMsgId) { m ->
-                    if (m.content.isNotBlank() && !m.content.endsWith("\n\n")) m.copy(content = m.content + "\n\n") else m
-                }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                m.copy(
+                    error = e.message ?: "Request failed",
+                    isStreaming = false,
+                    tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
+                )
+            }
+        } finally {
+            updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                m.copy(
+                    isStreaming = false,
+                    tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
+                )
             }
         }
-
-        updateAssistantMessage(convId, assistantMsgId) { m -> m.copy(isStreaming = false) }
     }
 
-    private fun updateAssistantMessage(convId: String, msgId: String, transform: (ChatMessage) -> ChatMessage) {
-        updateConversation(convId) { c ->
+    private fun updateAssistantMessage(
+        convId: String,
+        msgId: String,
+        persist: Boolean = true,
+        transform: (ChatMessage) -> ChatMessage,
+    ) {
+        updateConversation(convId, persist = persist) { c ->
             c.copy(messages = c.messages.map { if (it.id == msgId) transform(it) else it })
         }
     }
@@ -1021,13 +1115,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun unlockAdminWithPassphrase(passphrase: String) {
         viewModelScope.launch {
             adminBusy = true
-            store.saveAdminPassphrase(passphrase.trim())
+            val cleanPass = passphrase.trim()
             runCatching {
                 val token = validAccessToken()
-                val ok = api.adminCheckAccess(token, passphrase.trim())
+                val ok = api.adminCheckAccess(token, cleanPass)
                 if (ok) {
+                    store.saveAdminPassphrase(cleanPass)
                     hasAdminAccess = true
                     adminBackendMissing = false
+                    overlay = OverlayScreen.ADMIN
                     loadAdminAll()
                     showToast("Admin access unlocked")
                 } else {
@@ -1052,12 +1148,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val token = validAccessToken()
                 val pass = adminPassphrase.value
-                adminDashboard = api.adminDashboard(token, pass)
-                adminUsers = api.adminSearchUsers(token, pass, userQuery)
-                adminAppSettings = api.adminGetSettings(token, pass)
-                adminAnnouncements = api.adminListAnnouncements(token, pass)
-                adminNotifications = api.adminListNotifications(token, pass)
-                adminAuditLogs = api.adminListAuditLogs(token, pass)
+                coroutineScope {
+                    val dashDef = async { api.adminDashboard(token, pass) }
+                    val usersDef = async { api.adminSearchUsers(token, pass, userQuery) }
+                    val settingsDef = async { api.adminGetSettings(token, pass) }
+                    val announcementsDef = async { runCatching { api.adminListAnnouncements(token, pass) }.getOrNull() }
+                    val notificationsDef = async { api.adminListNotifications(token, pass) }
+                    val auditDef = async { api.adminListAuditLogs(token, pass) }
+
+                    adminDashboard = dashDef.await()
+                    adminUsers = usersDef.await()
+                    adminAppSettings = settingsDef.await()
+                    announcementsDef.await()?.let { adminAnnouncements = it }
+                    adminNotifications = notificationsDef.await()
+                    adminAuditLogs = auditDef.await()
+                }
             }.onFailure { err ->
                 if (err is ApiException && err.statusCode == 404) {
                     adminBackendMissing = true
@@ -1165,7 +1270,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun adminDecidePayment(paymentId: String, approve: Boolean) {
+        if (adminBusy) return
         viewModelScope.launch {
+            adminBusy = true
             runCatching {
                 val token = validAccessToken()
                 api.adminDecidePayment(token, adminPassphrase.value, paymentId, approve, if (approve) "Approved in Openmi Android" else "Rejected in Openmi Android")
@@ -1173,15 +1280,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast(if (approve) "Payment approved & user notified" else "Payment rejected & user notified")
                 loadAdminAll()
             }.onFailure { showToast(it.message ?: "Payment decision failed") }
+            adminBusy = false
         }
     }
 
-    fun adminSaveAppSettings(updated: AdminAppSettings, newGlobalApiKey: String?) {
+    fun adminPatchAppSettings(fields: JsonObject, toastMessage: String = "Remote setting updated") {
         viewModelScope.launch {
             adminBusy = true
             runCatching {
                 val token = validAccessToken()
-                adminAppSettings = api.adminSaveSettings(token, adminPassphrase.value, updated, newGlobalApiKey)
+                adminAppSettings = api.adminPatchSettings(token, adminPassphrase.value, fields)
+            }.onSuccess {
+                showToast(toastMessage)
+                loadAdminAll()
+                refreshAccountData()
+            }.onFailure { showToast(it.message ?: "Failed to update setting") }
+            adminBusy = false
+        }
+    }
+
+    fun adminSaveAppSettings(
+        updated: AdminAppSettings,
+        newGlobalApiKey: String?,
+        includeStepLimits: Boolean = false,
+    ) {
+        viewModelScope.launch {
+            adminBusy = true
+            runCatching {
+                val token = validAccessToken()
+                adminAppSettings = api.adminSaveSettings(
+                    accessToken = token,
+                    passphrase = adminPassphrase.value,
+                    settings = updated,
+                    newGlobalApiKey = newGlobalApiKey,
+                    includeStepLimits = includeStepLimits,
+                )
             }.onSuccess {
                 showToast("Remote settings saved")
                 loadAdminAll()

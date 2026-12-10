@@ -22,6 +22,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.data.*
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 private enum class AdminSection(val label: String) {
     OVERVIEW("Dashboard"),
@@ -148,7 +153,13 @@ private fun AdminOverviewTab(vm: MainViewModel) {
             trailing = {
                 Switch(
                     checked = cfg.aiEnabled,
-                    onCheckedChange = { on -> vm.adminSaveAppSettings(cfg.copy(aiEnabled = on), null) },
+                    enabled = !vm.adminBusy,
+                    onCheckedChange = { on ->
+                        vm.adminPatchAppSettings(
+                            buildJsonObject { put("ai_enabled", on) },
+                            toastMessage = if (on) "AI Service enabled" else "AI Service paused",
+                        )
+                    },
                 )
             },
         )
@@ -161,7 +172,13 @@ private fun AdminOverviewTab(vm: MainViewModel) {
             trailing = {
                 Switch(
                     checked = cfg.maintenanceMode,
-                    onCheckedChange = { on -> vm.adminSaveAppSettings(cfg.copy(maintenanceMode = on), null) },
+                    enabled = !vm.adminBusy,
+                    onCheckedChange = { on ->
+                        vm.adminPatchAppSettings(
+                            buildJsonObject { put("maintenance_mode", on) },
+                            toastMessage = if (on) "Maintenance mode enabled" else "Maintenance mode disabled",
+                        )
+                    },
                 )
             },
         )
@@ -174,7 +191,13 @@ private fun AdminOverviewTab(vm: MainViewModel) {
             trailing = {
                 Switch(
                     checked = !cfg.topupPaused,
-                    onCheckedChange = { active -> vm.adminSaveAppSettings(cfg.copy(topupPaused = !active), null) },
+                    enabled = !vm.adminBusy,
+                    onCheckedChange = { active ->
+                        vm.adminPatchAppSettings(
+                            buildJsonObject { put("topup_paused", !active) },
+                            toastMessage = if (active) "Checkout enabled" else "Checkout paused",
+                        )
+                    },
                 )
             },
         )
@@ -237,11 +260,13 @@ private fun AdminOverviewTab(vm: MainViewModel) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = { vm.adminDecidePayment(p.id, true) },
+                                    enabled = !vm.adminBusy,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f),
                                 ) { Text("Approve & Grant") }
                                 OutlinedButton(
                                     onClick = { vm.adminDecidePayment(p.id, false) },
+                                    enabled = !vm.adminBusy,
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
                                 ) { Text("Reject") }
@@ -950,23 +975,25 @@ private fun AdminPlansTab(vm: MainViewModel) {
         icon = Sym.Save,
         loading = vm.adminBusy,
         onClick = {
-            vm.adminSaveAppSettings(
-                base.copy(
-                    freeStarterQuota = starterQuota.toLongOrNull() ?: base.freeStarterQuota,
-                    coinQuotaUnits = coinQuota.toLongOrNull() ?: base.coinQuotaUnits,
-                    pass15Quota = pass15Quota.toLongOrNull() ?: base.pass15Quota,
-                    pass30Quota = pass30Quota.toLongOrNull() ?: base.pass30Quota,
-                    ultra30Quota = ultra30Quota.toLongOrNull() ?: base.ultra30Quota,
-                    pass15CoinCost = pass15Cost.toIntOrNull() ?: base.pass15CoinCost,
-                    pass30CoinCost = pass30Cost.toIntOrNull() ?: base.pass30CoinCost,
-                    ultra30CoinCost = ultra30Cost.toIntOrNull() ?: base.ultra30CoinCost,
-                    paymentLink = paymentLink.trim(),
-                    payUrl = payUrl.trim(),
-                    topupPaused = topupPaused,
-                    freeMaxSteps = freeSteps.toIntOrNull() ?: base.freeMaxSteps,
-                    paidMaxSteps = paidSteps.toIntOrNull() ?: base.paidMaxSteps,
-                ),
-                newGlobalApiKey = null,
+            val nextFreeSteps = freeSteps.toIntOrNull() ?: base.freeMaxSteps
+            val nextPaidSteps = paidSteps.toIntOrNull() ?: base.paidMaxSteps
+            vm.adminPatchAppSettings(
+                buildJsonObject {
+                    put("free_starter_quota", starterQuota.toLongOrNull() ?: base.freeStarterQuota)
+                    put("coin_quota_units", coinQuota.toLongOrNull() ?: base.coinQuotaUnits)
+                    put("pass_15_quota", pass15Quota.toLongOrNull() ?: base.pass15Quota)
+                    put("pass_30_quota", pass30Quota.toLongOrNull() ?: base.pass30Quota)
+                    put("ultra_30_quota", ultra30Quota.toLongOrNull() ?: base.ultra30Quota)
+                    put("pass_15_coin_cost", pass15Cost.toIntOrNull() ?: base.pass15CoinCost)
+                    put("pass_30_coin_cost", pass30Cost.toIntOrNull() ?: base.pass30CoinCost)
+                    put("ultra_30_coin_cost", ultra30Cost.toIntOrNull() ?: base.ultra30CoinCost)
+                    put("payment_link", paymentLink.trim())
+                    put("pay_url", payUrl.trim())
+                    put("topup_paused", topupPaused)
+                    if (nextFreeSteps != base.freeMaxSteps) put("free_max_steps", nextFreeSteps)
+                    if (nextPaidSteps != base.paidMaxSteps) put("paid_max_steps", nextPaidSteps)
+                },
+                toastMessage = "Plans & limits saved",
             )
         },
     )
@@ -1079,15 +1106,32 @@ private fun AdminAiTab(vm: MainViewModel) {
         icon = Sym.Save,
         loading = vm.adminBusy,
         onClick = {
-            vm.adminSaveAppSettings(
-                base.copy(
-                    aiEnabled = aiEnabled,
-                    llmBaseUrl = baseUrl.trim(),
-                    llmDefaultModel = defaultModel.trim(),
-                    systemPrompt = systemPrompt.trim(),
-                    models = modelsList,
-                ),
-                newGlobalApiKey = newApiKey.trim().takeIf { it.isNotBlank() },
+            val cleanKey = newApiKey.trim()
+            vm.adminPatchAppSettings(
+                buildJsonObject {
+                    put("ai_enabled", aiEnabled)
+                    put("llm_base_url", baseUrl.trim())
+                    if (cleanKey.isNotBlank()) put("llm_api_key", cleanKey)
+                    put("llm_default_model", defaultModel.trim())
+                    put("system_prompt", systemPrompt.trim())
+                    putJsonArray("models") {
+                        modelsList.forEach { m ->
+                            addJsonObject {
+                                put("id", m.id)
+                                put("label", m.label.ifBlank { m.id })
+                                put("display_name", m.displayName)
+                                put("description", m.description)
+                                put("base_url", m.baseUrl)
+                                if (m.apiKey.isNotBlank()) put("api_key", m.apiKey)
+                                put("context_window", m.contextWindow)
+                                put("token_multiplier", m.tokenMultiplier)
+                                put("credit_cost", m.creditCost)
+                                put("paid_only", m.paidOnly)
+                            }
+                        }
+                    }
+                },
+                toastMessage = "AI & provider config saved",
             )
             newApiKey = ""
         },
@@ -1293,18 +1337,20 @@ private fun AdminSystemTab(vm: MainViewModel) {
         icon = Sym.Save,
         loading = vm.adminBusy,
         onClick = {
-            vm.adminSaveAppSettings(
-                base.copy(
-                    maintenanceMode = maintenanceMode,
-                    maintenanceMessage = maintenanceMessage.trim(),
-                    minAppVersion = minAppVersion.trim(),
-                    forceUpdate = forceUpdate,
-                    signupsEnabled = signupsEnabled,
-                    byokEnabled = byokEnabled,
-                    linuxTerminalEnabled = linuxTerminalEnabled,
-                    adminEmails = adminEmails,
-                ),
-                newGlobalApiKey = null,
+            vm.adminPatchAppSettings(
+                buildJsonObject {
+                    put("maintenance_mode", maintenanceMode)
+                    put("maintenance_message", maintenanceMessage.trim())
+                    put("min_app_version", minAppVersion.trim())
+                    put("force_update", forceUpdate)
+                    put("signups_enabled", signupsEnabled)
+                    put("byok_enabled", byokEnabled)
+                    put("linux_terminal_enabled", linuxTerminalEnabled)
+                    putJsonArray("admin_emails") {
+                        adminEmails.forEach { add(it.trim().lowercase()) }
+                    }
+                },
+                toastMessage = "System controls saved",
             )
         },
     )

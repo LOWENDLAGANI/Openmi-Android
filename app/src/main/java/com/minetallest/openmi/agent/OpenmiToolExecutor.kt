@@ -156,14 +156,15 @@ class OpenmiToolExecutor(
 
     private fun execReadFile(args: JsonObject, workspaceDir: File): ToolExecutionOutput {
         val file = resolvePath(workspaceDir, args.str("path"))
-        if (!file.exists()) return ToolExecutionOutput("Error: File not found: ${file.path}")
-        if (file.isDirectory) return ToolExecutionOutput("Error: Path is a directory: ${file.path}")
+        if (!file.exists()) return ToolExecutionOutput("Error: File not found: ${file.path}", exitCode = 1)
+        if (file.isDirectory) return ToolExecutionOutput("Error: Path is a directory: ${file.path}", exitCode = 1)
         val lines = file.readLines()
         val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
         val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 400).coerceIn(1, 1000)
         val slice = lines.drop(offset - 1).take(limit)
         val formatted = slice.mapIndexed { idx, line -> "${offset + idx}: $line" }.joinToString("\n")
-        val header = "File: ${file.name} (lines $offset..${offset + slice.size - 1} of ${lines.size})"
+        val rangeLabel = if (slice.isEmpty()) "0 lines of ${lines.size}" else "lines $offset..${offset + slice.size - 1} of ${lines.size}"
+        val header = "File: ${file.name} ($rangeLabel)"
         return ToolExecutionOutput("$header\n${OpenmiShellEngine.capOutput(formatted)}", exitCode = 0)
     }
 
@@ -252,8 +253,8 @@ class OpenmiToolExecutor(
             runCatching {
                 if (contextLines == 0) {
                     file.useLines { seq ->
-                        seq.forEachIndexed { idx, line ->
-                            if (matches.size >= maxResults) return@forEachIndexed
+                        for ((idx, line) in seq.withIndex()) {
+                            if (matches.size >= maxResults) break
                             if (matcher(line)) {
                                 matches.add("$relPath:${idx + 1}: ${line.take(240)}")
                             }
@@ -261,8 +262,8 @@ class OpenmiToolExecutor(
                     }
                 } else {
                     val allLines = file.readLines()
-                    allLines.forEachIndexed { idx, line ->
-                        if (matches.size >= maxResults) return@forEachIndexed
+                    for ((idx, line) in allLines.withIndex()) {
+                        if (matches.size >= maxResults) break
                         if (matcher(line)) {
                             val start = (idx - contextLines).coerceAtLeast(0)
                             val end = (idx + contextLines).coerceAtMost(allLines.lastIndex)

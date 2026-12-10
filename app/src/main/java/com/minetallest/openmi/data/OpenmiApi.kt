@@ -3,6 +3,7 @@ package com.minetallest.openmi.data
 import android.net.Uri
 import com.minetallest.openmi.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -307,28 +308,35 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             .build()
 
         val call = http.newCall(req)
-        call.execute().use { resp ->
-            if (!resp.isSuccessful) {
-                val errText = resp.body.string()
-                val errObj = runCatching { json.parseToJsonElement(errText).jsonObject }.getOrNull()
-                val code = errObj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
-                val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull
-                    ?: errText.take(300).ifBlank { "Request failed (${resp.code})" }
-                throw ApiException(resp.code, code, msg)
-            }
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errText = resp.body.string()
+                    val errObj = runCatching { json.parseToJsonElement(errText).jsonObject }.getOrNull()
+                    val code = errObj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
+                    val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull
+                        ?: errText.take(300).ifBlank { "Request failed (${resp.code})" }
+                    throw ApiException(resp.code, code, msg)
+                }
 
-            val reader = BufferedReader(InputStreamReader(resp.body.byteStream(), Charsets.UTF_8))
-            var line: String?
-            while (currentCoroutineContext().isActive) {
-                line = reader.readLine() ?: break
-                val trimmed = line.trim()
-                if (!trimmed.startsWith("data:")) continue
-                val dataStr = trimmed.removePrefix("data:").trim()
-                if (dataStr.isEmpty() || dataStr == "[DONE]") continue
-                val event = parseSseEvent(dataStr) ?: continue
-                onEvent(event)
-                if (event is ChatStreamEvent.Done || event is ChatStreamEvent.Error) break
+                val reader = BufferedReader(InputStreamReader(resp.body.byteStream(), Charsets.UTF_8))
+                var line: String?
+                while (currentCoroutineContext().isActive) {
+                    line = reader.readLine() ?: break
+                    val trimmed = line.trim()
+                    if (!trimmed.startsWith("data:")) continue
+                    val dataStr = trimmed.removePrefix("data:").trim()
+                    if (dataStr.isEmpty() || dataStr == "[DONE]") continue
+                    val event = parseSseEvent(dataStr) ?: continue
+                    onEvent(event)
+                    if (event is ChatStreamEvent.Done || event is ChatStreamEvent.Error) break
+                }
             }
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 
@@ -485,11 +493,26 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         json.decodeFromJsonElement(AdminAppSettings.serializer(), executeJson(adminRequest(accessToken, passphrase, payload)))
     }
 
+    suspend fun adminPatchSettings(
+        accessToken: String,
+        passphrase: String,
+        fields: JsonObject,
+    ): AdminAppSettings = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", "save_settings")
+            fields.forEach { (k, v) ->
+                if (k != "action") put(k, v)
+            }
+        }
+        json.decodeFromJsonElement(AdminAppSettings.serializer(), executeJson(adminRequest(accessToken, passphrase, payload)))
+    }
+
     suspend fun adminSaveSettings(
         accessToken: String,
         passphrase: String,
         settings: AdminAppSettings,
         newGlobalApiKey: String? = null,
+        includeStepLimits: Boolean = false,
     ): AdminAppSettings = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("action", "save_settings")
@@ -516,8 +539,10 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("pass_30_coin_cost", settings.pass30CoinCost)
             put("ultra_30_coin_cost", settings.ultra30CoinCost)
             put("coin_quota_units", settings.coinQuotaUnits)
-            put("free_max_steps", settings.freeMaxSteps)
-            put("paid_max_steps", settings.paidMaxSteps)
+            if (includeStepLimits) {
+                put("free_max_steps", settings.freeMaxSteps)
+                put("paid_max_steps", settings.paidMaxSteps)
+            }
             put("payment_link", settings.paymentLink)
             put("pay_url", settings.payUrl)
             put("topup_paused", settings.topupPaused)

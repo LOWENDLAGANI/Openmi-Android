@@ -53,7 +53,6 @@ import com.minetallest.openmi.data.ToolExecutionItem
 import com.minetallest.openmi.data.formatTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 
 private val WAITING_LINES = listOf(
     "Thinking…",
@@ -313,6 +312,9 @@ fun ChatScreen(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val activeProjectLabel = remember(s.activeWorkspacePath, s.savedProjects) {
+                            vm.activeProjectName(s)
+                        }
                         Surface(
                             onClick = {
                                 vm.haptic(H.SELECTION)
@@ -320,19 +322,20 @@ fun ChatScreen(
                                 vm.currentTab = MainTab.WORKSPACE
                             },
                             shape = Pill,
-                            color = cs.surfaceContainerHigh,
+                            color = cs.primaryContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f)),
                             modifier = Modifier.weight(1f),
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(Sym.Folder, null, tint = cs.primary, modifier = Modifier.size(15.dp))
+                                Icon(Sym.CheckCircle, "Selected project", tint = cs.primary, modifier = Modifier.size(15.dp))
                                 Text(
-                                    File(vm.activeWorkspaceDir().absolutePath).name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurface,
+                                    activeProjectLabel,
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                    color = cs.onPrimaryContainer,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -729,24 +732,28 @@ fun ChatScreen(
                             cs.surfaceContainerHigh.copy(alpha = 0.88f)
                         }
 
+                        val composerProjectLabel = remember(s.activeWorkspacePath, s.savedProjects) {
+                            vm.activeProjectName(s)
+                        }
                         Surface(
                             onClick = { vm.haptic(H.SELECTION); vm.currentTab = MainTab.WORKSPACE },
                             shape = Pill,
-                            color = pillBg,
+                            color = cs.primaryContainer.copy(alpha = if (s.isOled) 0.35f else 0.72f),
+                            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.5f)),
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                Icon(Sym.Folder, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                                Icon(Sym.CheckCircle, "Selected project", tint = cs.primary, modifier = Modifier.size(14.dp))
                                 Text(
-                                    File(vm.activeWorkspaceDir().absolutePath).name,
+                                    composerProjectLabel,
                                     style = MaterialTheme.typography.labelMediumEmphasized,
-                                    color = cs.onSurface,
+                                    color = cs.onPrimaryContainer,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 120.dp),
+                                    modifier = Modifier.widthIn(max = 136.dp),
                                 )
                             }
                         }

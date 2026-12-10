@@ -50,14 +50,47 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY_ADMIN_PASS, passphrase).apply()
     }
 
-    fun saveConversations(list: List<ChatConversation>) {
-        // Keep last 40 conversations, trimming streaming flags when persisting
-        val trimmed = list.take(40).map { conv ->
-            conv.copy(messages = conv.messages.takeLast(80).map { it.copy(isStreaming = false) })
+    fun saveConversations(list: List<ChatConversation>, persist: Boolean = true) {
+        val capped = list.take(40).map { conv ->
+            conv.copy(messages = conv.messages.takeLast(80))
         }
-        _conversations.value = trimmed
+        _conversations.value = capped
+        if (persist) {
+            persistConversations(capped)
+        }
+    }
+
+    @Synchronized
+    fun updateConversations(
+        persist: Boolean = true,
+        transform: (List<ChatConversation>) -> List<ChatConversation>,
+    ) {
+        val capped = transform(_conversations.value).take(40).map { conv ->
+            conv.copy(messages = conv.messages.takeLast(80))
+        }
+        _conversations.value = capped
+        if (persist) {
+            persistConversations(capped)
+        }
+    }
+
+    private fun persistConversations(list: List<ChatConversation>) {
+        // Strip transient streaming/running flags before writing to disk
+        val persisted = list.map { conv ->
+            conv.copy(
+                messages = conv.messages.map { m ->
+                    m.copy(
+                        isStreaming = false,
+                        tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false) else t },
+                    )
+                },
+            )
+        }
         prefs.edit()
-            .putString(KEY_CONVERSATIONS, json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ChatConversation.serializer()), trimmed))
+            .putString(
+                KEY_CONVERSATIONS,
+                json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ChatConversation.serializer()), persisted),
+            )
             .apply()
     }
 

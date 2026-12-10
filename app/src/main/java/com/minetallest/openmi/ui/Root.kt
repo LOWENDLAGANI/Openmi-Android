@@ -886,7 +886,6 @@ private fun AdminUnlockDialog(
                     vm.haptic(H.SUCCESS)
                     onDismiss()
                     vm.unlockAdminWithPassphrase(pass)
-                    vm.overlay = OverlayScreen.ADMIN
                 },
                 enabled = pass.isNotBlank(),
                 shapes = ButtonDefaults.shapes(),

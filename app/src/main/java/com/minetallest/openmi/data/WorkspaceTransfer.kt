@@ -53,6 +53,7 @@ object WorkspaceTransfer {
         context.contentResolver.openOutputStream(destUri)?.use { rawOut ->
             ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
                 sourceDir.walkTopDown()
+                    .onEnter { it.name != ".git" && it.name != "node_modules" && it.name != "build" }
                     .filter { it.isFile && it.length() <= 64L * 1024L * 1024L }
                     .forEach { file ->
                         val rel = runCatching { basePath.relativize(file.canonicalFile.toPath()).toString() }

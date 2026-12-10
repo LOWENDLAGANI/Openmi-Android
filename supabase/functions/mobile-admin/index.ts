@@ -354,6 +354,13 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
     if (fetchErr || !reqRow) return jsonResponse({ error: "not_found", message: "Payment not found." }, 404);
 
+    if (reqRow.status !== "pending") {
+      return jsonResponse(
+        { error: "already_decided", message: `Payment is already ${reqRow.status}.` },
+        409,
+      );
+    }
+
     if (action === "reject_payment") {
       const { error } = await admin
         .from("payment_requests")
@@ -363,7 +370,8 @@ Deno.serve(async (req: Request) => {
           decided_at: new Date().toISOString(),
           decision_note: note || "Rejected by admin",
         })
-        .eq("id", paymentId);
+        .eq("id", paymentId)
+        .eq("status", "pending");
       if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
       await recordAudit("reject_payment", paymentId, { user_id: reqRow.user_id, note });
       if (notifyUser) {
@@ -392,15 +400,16 @@ Deno.serve(async (req: Request) => {
           ? Number(cfgRow?.ultra_30_quota ?? 15_000_000)
           : Number(cfgRow?.pass_30_quota ?? 5_000_000);
 
-    await admin.rpc("admin_grant_custom_bundle", {
+    const { error: grantErr } = await admin.rpc("admin_grant_custom_bundle", {
       p_user_id: reqRow.user_id,
       p_tier: tier,
       p_days: days,
       p_bundle_units: bundleUnits,
       p_note: `Approved payment ${reqRow.intent_code || reqRow.reference}`,
     });
+    if (grantErr) return jsonResponse({ error: "db_error", message: grantErr.message }, 500);
 
-    await admin
+    const { error: updateErr } = await admin
       .from("payment_requests")
       .update({
         status: "approved",
@@ -409,6 +418,7 @@ Deno.serve(async (req: Request) => {
         decision_note: note || "Approved via Openmi Android Admin",
       })
       .eq("id", paymentId);
+    if (updateErr) return jsonResponse({ error: "db_error", message: updateErr.message }, 500);
 
     await recordAudit("approve_payment", paymentId, {
       user_id: reqRow.user_id,
@@ -562,14 +572,24 @@ Deno.serve(async (req: Request) => {
         });
     }
 
+    // Only write columns that exist on the live app_settings row so missing/unmigrated
+    // columns (e.g. free_max_steps) never trigger PostgREST schema cache errors.
+    const safePatch: Record<string, unknown> = {};
+    const knownCols = cfgRow ? new Set(Object.keys(cfgRow as Record<string, unknown>)) : null;
+    for (const [k, v] of Object.entries(patch)) {
+      if (!knownCols || knownCols.has(k)) {
+        safePatch[k] = v;
+      }
+    }
+
     const { data: saved, error } = await admin
       .from("app_settings")
-      .update(patch)
+      .update(safePatch)
       .eq("id", 1)
       .select("*")
       .single();
     if (error) return jsonResponse({ error: "db_error", message: error.message }, 500);
-    await recordAudit("save_settings", "app_settings", { keys: Object.keys(patch).filter((k) => k !== "llm_api_key") });
+    await recordAudit("save_settings", "app_settings", { keys: Object.keys(safePatch).filter((k) => k !== "llm_api_key") });
     return jsonResponse(sanitizeSettings(saved as Record<string, unknown>));
   }
 

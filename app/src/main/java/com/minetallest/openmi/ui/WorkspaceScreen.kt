@@ -7,12 +7,14 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -306,7 +308,8 @@ fun WorkspaceScreen(
                 val isPhoneFolder = !proj.path.startsWith(homeCanon)
                 Surface(
                     shape = Pill,
-                    color = if (isSelected) cs.secondaryContainer else cs.surfaceContainerHigh,
+                    color = if (isSelected) cs.primaryContainer else cs.surfaceContainerHigh,
+                    border = if (isSelected) BorderStroke(1.5.dp, cs.primary) else null,
                     modifier = Modifier.springClick(
                         shape = Pill,
                         onLongClick = { projectActionTarget = proj },
@@ -319,22 +322,44 @@ fun WorkspaceScreen(
                     ),
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        Modifier.padding(
+                            start = if (isSelected) 8.dp else 12.dp,
+                            end = 12.dp,
+                            top = 7.dp,
+                            bottom = 7.dp,
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            if (isPhoneFolder) Sym.Smartphone else Sym.Folder,
-                            null,
-                            Modifier.size(15.dp),
-                            tint = if (isSelected) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                        )
+                        if (isSelected) {
+                            Box(
+                                Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Sym.Check,
+                                    contentDescription = "Selected",
+                                    modifier = Modifier.size(12.dp),
+                                    tint = cs.onPrimary,
+                                )
+                            }
+                        } else {
+                            Icon(
+                                if (isPhoneFolder) Sym.Smartphone else Sym.Folder,
+                                null,
+                                Modifier.size(15.dp),
+                                tint = cs.onSurfaceVariant,
+                            )
+                        }
                         Text(
                             proj.name,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             ),
-                            color = if (isSelected) cs.onSecondaryContainer else cs.onSurface,
+                            color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
                             maxLines = 1,
                         )
                     }
@@ -346,27 +371,53 @@ fun WorkspaceScreen(
                 Surface(
                     onClick = {
                         vm.haptic(H.SELECTION)
+                        vm.setWorkspaceDir(projectsDir)
                         currentDir = projectsDir
                         refreshTick++
                     },
                     shape = Pill,
-                    color = if (isAppProjectsActive) cs.secondaryContainer else cs.surfaceContainerHigh,
+                    color = if (isAppProjectsActive) cs.primaryContainer else cs.surfaceContainerHigh,
+                    border = if (isAppProjectsActive) BorderStroke(1.5.dp, cs.primary) else null,
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        Modifier.padding(
+                            start = if (isAppProjectsActive) 8.dp else 12.dp,
+                            end = 12.dp,
+                            top = 7.dp,
+                            bottom = 7.dp,
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            Sym.Folder,
-                            null,
-                            Modifier.size(15.dp),
-                            tint = if (isAppProjectsActive) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                        )
+                        if (isAppProjectsActive) {
+                            Box(
+                                Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Sym.Check,
+                                    contentDescription = "Selected",
+                                    modifier = Modifier.size(12.dp),
+                                    tint = cs.onPrimary,
+                                )
+                            }
+                        } else {
+                            Icon(
+                                Sym.Folder,
+                                null,
+                                Modifier.size(15.dp),
+                                tint = cs.onSurfaceVariant,
+                            )
+                        }
                         Text(
                             "App Projects",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isAppProjectsActive) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isAppProjectsActive) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (isAppProjectsActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
                         )
                     }
                 }
@@ -465,32 +516,49 @@ fun WorkspaceScreen(
         // 5. Clear Active Project Context Bar
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = if (isCurrentActive) cs.primaryContainer.copy(alpha = 0.55f) else cs.surfaceContainerHigh,
+            color = if (isCurrentActive) cs.primaryContainer.copy(alpha = 0.72f) else cs.surfaceContainerHigh,
+            border = if (isCurrentActive) BorderStroke(1.5.dp, cs.primary.copy(alpha = 0.65f)) else null,
             modifier = Modifier
                 .fillMaxWidth()
                 .readableWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             Row(
-                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    if (isCurrentActive) Sym.CheckCircle else Sym.AutoAwesome,
-                    null,
-                    Modifier.size(18.dp),
-                    tint = if (isCurrentActive) cs.primary else cs.onSurfaceVariant,
-                )
-                if (isCurrentActive) {
-                    Text(
-                        "Active project for Chat",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = cs.onPrimaryContainer,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(if (isCurrentActive) cs.primary else cs.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isCurrentActive) Sym.Check else Sym.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = if (isCurrentActive) cs.onPrimary else cs.primary,
                     )
+                }
+                if (isCurrentActive) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Selected: $friendlyTitle",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = cs.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "Active project for Chat & Shell",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onPrimaryContainer.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Surface(
                         onClick = {
                             vm.haptic(H.SELECTION)
@@ -528,7 +596,7 @@ fun WorkspaceScreen(
                     }
                 } else {
                     val activeProj = s.savedProjects.firstOrNull { it.path == activeCanon }
-                    val activeLabel = activeProj?.name ?: if (activeCanon == projectsCanon) "Projects" else activeDir.name
+                    val activeLabel = activeProj?.name ?: if (activeCanon == projectsCanon) "App Projects" else activeDir.name
                     Column(
                         Modifier
                             .weight(1f)
@@ -539,14 +607,14 @@ fun WorkspaceScreen(
                             .padding(vertical = 2.dp),
                     ) {
                         Text(
-                            "Chat is using: $activeLabel",
+                            "Selected: $activeLabel",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "Tap to jump back, or switch here",
+                            "Tap to jump back · or switch to this folder",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant,
                             maxLines = 1,
@@ -561,12 +629,18 @@ fun WorkspaceScreen(
                         shape = Pill,
                         color = cs.primary,
                     ) {
-                        Text(
-                            "Use Here",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = cs.onPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                        Row(
+                            Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Sym.Check, null, Modifier.size(14.dp), tint = cs.onPrimary)
+                            Text(
+                                "Select Here",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onPrimary,
+                            )
+                        }
                     }
                 }
             }
@@ -751,12 +825,23 @@ fun WorkspaceScreen(
                                     )
                                     if (isFolderActive) {
                                         Surface(shape = Pill, color = cs.primary) {
-                                            Text(
-                                                "Active",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = cs.onPrimary,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                            )
+                                            Row(
+                                                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(
+                                                    Sym.Check,
+                                                    contentDescription = "Selected",
+                                                    modifier = Modifier.size(12.dp),
+                                                    tint = cs.onPrimary,
+                                                )
+                                                Text(
+                                                    "Selected",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = cs.onPrimary,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1189,7 +1274,10 @@ fun WorkspaceScreen(
                             } else {
                                 val wasActive = canonicalOrAbs(target) == activeCanon
                                 if (target.renameTo(dest)) {
-                                    if (wasActive && dest.isDirectory) vm.setWorkspaceDir(dest)
+                                    if (dest.isDirectory) {
+                                        vm.renameSavedProjectPath(target, dest)
+                                        if (wasActive) vm.setWorkspaceDir(dest)
+                                    }
                                     vm.haptic(H.SUCCESS)
                                     vm.showToast("Renamed to $clean")
                                     refreshTick++
@@ -1231,6 +1319,7 @@ fun WorkspaceScreen(
                         val deleted = if (target.isDirectory) target.deleteRecursively() else target.delete()
                         if (deleted) {
                             vm.haptic(H.WARNING)
+                            if (target.isDirectory) vm.removeSavedProjectByPath(target)
                             if (wasActive) vm.setWorkspaceDir(projectsDir)
                             if (editingFile?.absolutePath == target.absolutePath) editingFile = null
                             vm.showToast("Deleted ${target.name}")

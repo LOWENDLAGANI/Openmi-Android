@@ -1,7 +1,7 @@
 -- Expanded Admin Controls, Per-User & Global Notifications, and Audit Logging
 -- Additive & idempotent migration on top of 20261205000001_openmi_android_admin.sql.
 
--- 1. Expand app_settings with remote maintenance, version gating, feature flags & pay_url
+-- 1. Expand app_settings with remote maintenance, version gating, feature flags, step limits & pay_url
 alter table public.app_settings
     add column if not exists maintenance_mode boolean not null default false,
     add column if not exists maintenance_message text not null default '',
@@ -10,7 +10,9 @@ alter table public.app_settings
     add column if not exists signups_enabled boolean not null default true,
     add column if not exists byok_enabled boolean not null default true,
     add column if not exists linux_terminal_enabled boolean not null default true,
-    add column if not exists pay_url text not null default 'https://www.openmi.space/pay';
+    add column if not exists pay_url text not null default 'https://www.openmi.space/pay',
+    add column if not exists free_max_steps integer not null default 40,
+    add column if not exists paid_max_steps integer not null default 70;
 
 -- 2. Global & Per-User Notifications table
 create table if not exists public.app_notifications (
