@@ -90,7 +90,7 @@ class SubAgentTest {
         var finalizeSeen = false
         val runner = OpenmiAgentRunner(
             stream = { msgs, _, onEvent ->
-                val last = msgs.last()["content"]?.jsonPrimitive?.content.orEmpty()
+                val last = msgs.lastOrNull()?.get("content")?.jsonPrimitive?.content.orEmpty()
                 if (last == SubAgents.FINALIZE_PROMPT) {
                     finalizeSeen = true
                     onEvent(ChatStreamEvent.TextDelta("partial summary"))
