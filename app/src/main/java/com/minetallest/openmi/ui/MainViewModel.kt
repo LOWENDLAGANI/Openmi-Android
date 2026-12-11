@@ -1184,10 +1184,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun ensureActiveConversation() {
-        if (conversations.value.isEmpty()) {
+        val top = conversations.value.firstOrNull()
+        if (top != null && top.messages.isEmpty()) {
+            activeConversationId = top.id
+        } else {
             createNewConversation()
-        } else if (activeConversationId.isBlank()) {
-            activeConversationId = conversations.value.first().id
         }
     }
 
