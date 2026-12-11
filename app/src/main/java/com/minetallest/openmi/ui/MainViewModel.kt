@@ -534,7 +534,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun oauthUrl(provider: String): String = api.buildOAuthAuthorizeUrl(provider)
+    fun oauthUrl(provider: String): String {
+        val started = api.buildOAuthAuthorizeUrl(provider)
+        store.savePendingOAuth(started.pendingPkce)
+        return started.authorizeUrl
+    }
 
     fun handleOAuthCallback(uri: Uri) {
         viewModelScope.launch {
@@ -546,7 +550,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 bindAccountError = null
                 bindAccountNotice = null
             }
-            runCatching { api.handleOAuthCallback(uri) }
+            val pendingPkce = store.consumePendingOAuth()
+            runCatching { api.handleOAuthCallback(uri, pendingPkce) }
                 .onSuccess { s ->
                     if (s != null && s.isSignedIn) {
                         val existingRefresh = session.value.refreshToken
@@ -625,9 +630,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val token = validAccessToken()
                 api.startLinkOAuthIdentity(token, provider)
-            }.onSuccess { url ->
+            }.onSuccess { started ->
+                store.savePendingOAuth(started.pendingPkce)
                 bindAccountBusy = false
-                onOpenUrl(url)
+                onOpenUrl(started.authorizeUrl)
             }.onFailure { err ->
                 bindAccountBusy = false
                 haptic(H.ERROR)

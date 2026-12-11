@@ -70,12 +70,22 @@ jobs:
           OPENMI_KEY_PASSWORD: ${{ secrets.OPENMI_KEY_PASSWORD }}
         run: ./gradlew :app:assembleDebug :app:assembleRelease
 
+      - name: Generate SHA-256 checksum for Release APK
+        id: sha256
+        run: |
+          cd app/build/outputs/apk/release
+          sha256sum app-release.apk > app-release.apk.sha256
+          HEX="$(awk '{print $1}' app-release.apk.sha256)"
+          echo "apk_sha256=$HEX" >> "$GITHUB_OUTPUT"
+          echo "Release APK SHA-256: $HEX"
+
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: openmi-android-apks
           path: |
             app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/*.sha256
             app/build/outputs/apk/debug/*.apk
 
       - name: Publish GitHub Release on tag
@@ -84,4 +94,8 @@ jobs:
         with:
           files: |
             app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/app-release.apk.sha256
+          body: |
+            ### Verification
+            `app-release.apk` SHA-256: `sha256:${{ steps.sha256.outputs.apk_sha256 }}`
           generate_release_notes: true

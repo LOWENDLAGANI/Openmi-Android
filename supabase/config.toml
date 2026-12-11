@@ -1,8 +1,0 @@
-project_id = "umjlmqeghfrfpduhkits"
-
-[functions.mobile-admin]
-verify_jwt = false
-
-[functions.payments]
-verify_jwt = false
-

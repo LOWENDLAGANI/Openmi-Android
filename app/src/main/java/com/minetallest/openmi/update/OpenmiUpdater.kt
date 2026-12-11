@@ -136,10 +136,12 @@ class OpenmiUpdater(private val context: Context) {
             val asset = pickReleaseApk(dto.assets)
                 ?: throw IllegalStateException("Release ${dto.tagName} has no APK asset")
 
-            val expectedSha = asset.digest
-                ?.trim()
-                ?.removePrefix("sha256:")
-                ?.takeIf { it.length == 64 }
+            if (!asset.browserDownloadUrl.startsWith("https://", ignoreCase = true)) {
+                throw IllegalStateException("Refusing non-HTTPS APK download URL")
+            }
+
+            val expectedSha = resolveExpectedSha256(asset, dto)
+                ?: throw IllegalStateException("Release ${dto.tagName} is missing a SHA-256 digest; refusing unverified update")
 
             val info = AppReleaseInfo(
                 versionTag = dto.tagName,
@@ -175,8 +177,14 @@ class OpenmiUpdater(private val context: Context) {
 
     suspend fun downloadRelease(release: AppReleaseInfo): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!release.apkUrl.startsWith("https://", ignoreCase = true)) {
+                throw IllegalStateException("Refusing non-HTTPS APK download URL")
+            }
+            val expectedSha = normalizeSha256Hex(release.sha256)
+                ?: throw IllegalStateException("Release ${release.versionTag} is missing a SHA-256 digest; refusing unverified update")
+
             val target = apkFileFor(release)
-            if (target.exists() && target.length() > 100_000L && verifySha256(target, release.sha256)) {
+            if (target.exists() && target.length() > 100_000L && verifySha256(target, expectedSha)) {
                 _state.value = UpdateState.ReadyToInstall(release, target)
                 return@runCatching target
             }
@@ -222,7 +230,7 @@ class OpenmiUpdater(private val context: Context) {
                 }
             }
 
-            if (!verifySha256(tmp, release.sha256)) {
+            if (!verifySha256(tmp, expectedSha)) {
                 tmp.delete()
                 throw IllegalStateException("Downloaded APK failed SHA-256 integrity check")
             }
@@ -287,8 +295,35 @@ class OpenmiUpdater(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    private fun resolveExpectedSha256(asset: GitHubReleaseAsset, release: GitHubReleaseDto): String? {
+        // 1. Native GitHub Releases API digest field (`sha256:<64-hex>`)
+        normalizeSha256Hex(asset.digest)?.let { return it }
+
+        // 2. Companion checksum asset (e.g., `app-release.apk.sha256` or `SHA256SUMS`)
+        val shaAsset = release.assets.firstOrNull { candidate ->
+            val n = candidate.name.lowercase()
+            candidate.browserDownloadUrl.startsWith("https://", ignoreCase = true) &&
+                (n == "${asset.name.lowercase()}.sha256" || n.endsWith(".sha256") || n == "sha256sums" || n == "sha256sums.txt")
+        }
+        if (shaAsset != null) {
+            val fetched = runCatching {
+                val req = Request.Builder()
+                    .url(shaAsset.browserDownloadUrl)
+                    .header("User-Agent", "Openmi-Android/${BuildConfig.VERSION_NAME}")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null else resp.body.string()
+                }
+            }.getOrNull()
+            extractSha256FromText(fetched, asset.name)?.let { return it }
+        }
+
+        // 3. Explicit `sha256:<64-hex>` digest published in the release body
+        return extractSha256FromReleaseBody(release.body)
+    }
+
     private fun verifySha256(file: File, expectedHex: String?): Boolean {
-        if (expectedHex.isNullOrBlank()) return true
+        val normalized = normalizeSha256Hex(expectedHex) ?: return false
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buf = ByteArray(16 * 1024)
@@ -299,10 +334,40 @@ class OpenmiUpdater(private val context: Context) {
             }
         }
         val actual = digest.digest().joinToString("") { "%02x".format(it) }
-        return actual.equals(expectedHex, ignoreCase = true)
+        return actual.equals(normalized, ignoreCase = true)
     }
 
     companion object {
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        private val BODY_SHA256_REGEX = Regex("sha256:([0-9a-fA-F]{64})", RegexOption.IGNORE_CASE)
+        private val SUMFILE_LINE_REGEX = Regex("^([0-9a-fA-F]{64})(?:\\s+\\*?(.+))?$")
+
+        internal fun normalizeSha256Hex(raw: String?): String? {
+            val clean = raw?.trim()?.removePrefix("sha256:")?.removePrefix("SHA256:")?.trim() ?: return null
+            return clean.lowercase().takeIf { SHA256_HEX_REGEX.matches(it) }
+        }
+
+        internal fun extractSha256FromReleaseBody(body: String?): String? {
+            if (body.isNullOrBlank()) return null
+            val match = BODY_SHA256_REGEX.find(body) ?: return null
+            return normalizeSha256Hex(match.groupValues[1])
+        }
+
+        internal fun extractSha256FromText(text: String?, apkName: String): String? {
+            if (text.isNullOrBlank()) return null
+            var fallback: String? = null
+            for (rawLine in text.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val m = SUMFILE_LINE_REGEX.matchEntire(line) ?: continue
+                val hex = m.groupValues[1].lowercase()
+                val fileRef = m.groupValues[2].trim().substringAfterLast('/')
+                if (fileRef.equals(apkName, ignoreCase = true)) return hex
+                if (fallback == null) fallback = hex
+            }
+            return fallback
+        }
+
         /** Compares semantic versions like "v1.2.0" vs "1.1.0". Returns true if remote > current. */
         fun isNewerVersion(remoteTag: String, currentVersion: String): Boolean {
             val r = parseSemver(remoteTag)

@@ -303,5 +303,46 @@ class OpenmiCoreTest {
         assertEquals("MY", com.minetallest.openmi.data.CurrencyManager.getCountry("my").code)
         assertEquals("🇲🇾", com.minetallest.openmi.data.CurrencyManager.countryFlag("MY"))
     }
+
+    @Test
+    fun `OpenmiApi PKCE generates valid S256 challenge and constant-time state verification`() {
+        // RFC 7636 Appendix B test vector
+        val rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        val rfcChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        assertEquals(rfcChallenge, OpenmiApi.computePkceChallenge(rfcVerifier))
+
+        val pkce = OpenmiApi.generatePkce()
+        assertTrue(pkce.codeVerifier.length >= 43)
+        assertTrue(pkce.state.length >= 32)
+        assertFalse(pkce.codeVerifier.contains("="))
+        assertTrue(OpenmiApi.constantTimeEquals(pkce.state, pkce.state))
+        assertFalse(OpenmiApi.constantTimeEquals(pkce.state, pkce.state + "x"))
+        assertFalse(OpenmiApi.constantTimeEquals("", ""))
+    }
+
+    @Test
+    fun `OpenmiUpdater SHA-256 parsing requires valid 64-char hex digest`() {
+        val sampleHex = "a".repeat(64)
+        assertEquals(sampleHex, com.minetallest.openmi.update.OpenmiUpdater.normalizeSha256Hex("sha256:$sampleHex"))
+        assertEquals(sampleHex, com.minetallest.openmi.update.OpenmiUpdater.normalizeSha256Hex(sampleHex.uppercase()))
+        assertEquals(null, com.minetallest.openmi.update.OpenmiUpdater.normalizeSha256Hex(null))
+        assertEquals(null, com.minetallest.openmi.update.OpenmiUpdater.normalizeSha256Hex(""))
+        assertEquals(null, com.minetallest.openmi.update.OpenmiUpdater.normalizeSha256Hex("not-a-sha"))
+
+        assertEquals(
+            sampleHex,
+            com.minetallest.openmi.update.OpenmiUpdater.extractSha256FromReleaseBody(
+                "### Verification\n`app-release.apk` SHA-256: `sha256:$sampleHex`",
+            ),
+        )
+        assertEquals(
+            sampleHex,
+            com.minetallest.openmi.update.OpenmiUpdater.extractSha256FromText(
+                "$sampleHex  app-release.apk\n",
+                "app-release.apk",
+            ),
+        )
+    }
 }
+
 

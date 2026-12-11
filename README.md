@@ -22,7 +22,7 @@ Licensed under **GNU GPL-3.0**.
   - Custom `com.minetallest.openmi` bootstrap built via GitHub Actions (`build-bootstrap.yml`)
 - **Tokens, Bundles & SociaBuzz**:
   - New accounts receive a **one-time 1,000,000 free starter token grant** (never expires)
-  - 15-day & 30-day token bundles (e.g., 25M / 50M / 200M) stack and are consumed **FIFO** (expiring bundles first, free 1M preserved last)
+  - 15-day (25M) and 30-day (50M / 200M Ultra) token bundles stack and are consumed **FIFO** (expiring bundles first, free 1M preserved last)
   - Built-in **SociaBuzz** `OM-XXXXXX` checkout flow + Coin redemption + manual admin grants
 - **In-App Admin Panel (inside the About screen)**:
   - Dashboard (users, active subscriptions, total tokens consumed, MYR revenue, pending SociaBuzz/manual payment approval)
@@ -39,7 +39,7 @@ When the model calls `spawn_agent`, Openmi runs a headless `explore` sub-agent w
 
 ## Building Locally
 
-Requires **JDK 21** and Android SDK (API 36 + NDK `28.2.13676358`).
+Requires **JDK 21** and Android SDK (API 37 + NDK `28.2.13676358`).
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -58,19 +58,21 @@ OPENMI_BOOTSTRAP_TAG=bootstrap-latest
 
 ## Setup Checklist
 
-### 1. Supabase Auth Redirect URL (Google & GitHub OAuth)
-In **Supabase Dashboard → Authentication → URL Configuration → Redirect URLs**, add:
+### 1. Supabase Auth Redirect URL (Google & GitHub OAuth with PKCE)
+Openmi-Android uses OAuth 2.0 **PKCE (S256)** with `state` verification. In **Supabase Dashboard → Authentication → URL Configuration → Redirect URLs**, add:
 ```text
 openmi://auth-callback
 ```
 
-### 2. Deploy Additive Admin Panel Backend (on your existing Openmi-cli Supabase project)
+### 2. Shared Openmi Cloud Backend (`LOWENDLAGANI/Openmi-cli`)
+All Supabase database migrations and shared Edge Functions (`payments`, `sociabuzz-webhook`, `mobile-admin`, `chat`, `credits`, `models`, etc.) are owned by **[LOWENDLAGANI/Openmi-cli](https://github.com/LOWENDLAGANI/Openmi-cli)** (`supabase/`). Do **not** run `supabase db push` from this Android repo; deploy migrations and Edge Functions from `Openmi-cli`:
 ```bash
+# Run from LOWENDLAGANI/Openmi-cli:
 supabase db push
-supabase functions deploy mobile-admin
+supabase functions deploy payments mobile-admin
 supabase secrets set OPENMI_ADMIN_EMAILS="you@example.com"
 ```
-(`ADMIN_PASSPHRASE` from your existing Openmi-cli project also unlocks the Admin Panel inside **About → Admin Portal**.)
+(`ADMIN_PASSPHRASE` in Supabase Secrets is the single source of truth shared by both the in-app **About → Admin Portal** and the Web Admin Panel.)
 
 ### 3. Build Your Custom Termux Bootstrap (`com.minetallest.openmi`)
 1. Go to **GitHub Actions → Build Custom Termux Bootstrap (`com.minetallest.openmi`) → Run workflow**.

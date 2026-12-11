@@ -108,28 +108,53 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         parseUserObject(userObj, accessToken = accessToken)
     }
 
-    fun buildOAuthAuthorizeUrl(provider: String, redirectTo: String = "openmi://auth-callback"): String {
-        return Uri.parse("$baseUrl/auth/v1/authorize")
+    data class OAuthStartResult(
+        val authorizeUrl: String,
+        val pendingPkce: PendingOAuthPkce,
+    )
+
+    fun buildOAuthAuthorizeUrl(
+        provider: String,
+        redirectTo: String = "openmi://auth-callback",
+    ): OAuthStartResult {
+        val pkce = generatePkce()
+        val redirectWithState = Uri.parse(redirectTo)
             .buildUpon()
-            .appendQueryParameter("provider", provider)
-            .appendQueryParameter("redirect_to", redirectTo)
+            .appendQueryParameter("state", pkce.state)
             .build()
             .toString()
+        val url = Uri.parse("$baseUrl/auth/v1/authorize")
+            .buildUpon()
+            .appendQueryParameter("provider", provider)
+            .appendQueryParameter("redirect_to", redirectWithState)
+            .appendQueryParameter("code_challenge", computePkceChallenge(pkce.codeVerifier))
+            .appendQueryParameter("code_challenge_method", "s256")
+            .build()
+            .toString()
+        return OAuthStartResult(authorizeUrl = url, pendingPkce = pkce)
     }
 
     /**
-     * Initiates Supabase manual OAuth identity linking for an already signed-in user.
-     * Returns the authorization URL to open in Custom Tabs.
+     * Initiates Supabase manual OAuth identity linking for an already signed-in user
+     * using PKCE (S256) and an anti-CSRF state parameter.
      */
     suspend fun startLinkOAuthIdentity(
         accessToken: String,
         provider: String,
         redirectTo: String = "openmi://auth-callback",
-    ): String = withContext(Dispatchers.IO) {
+    ): OAuthStartResult = withContext(Dispatchers.IO) {
+        val pkce = generatePkce()
+        val redirectWithState = Uri.parse(redirectTo)
+            .buildUpon()
+            .appendQueryParameter("state", pkce.state)
+            .build()
+            .toString()
         val url = Uri.parse("$baseUrl/auth/v1/user/identities/authorize")
             .buildUpon()
             .appendQueryParameter("provider", provider)
-            .appendQueryParameter("redirect_to", redirectTo)
+            .appendQueryParameter("redirect_to", redirectWithState)
+            .appendQueryParameter("code_challenge", computePkceChallenge(pkce.codeVerifier))
+            .appendQueryParameter("code_challenge_method", "s256")
             .appendQueryParameter("skip_http_redirect", "true")
             .build()
             .toString()
@@ -139,7 +164,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         if (authUrl.isBlank()) {
             throw ApiException(500, "link_url_missing", "Supabase did not return an authorization URL.")
         }
-        authUrl
+        OAuthStartResult(authorizeUrl = authUrl, pendingPkce = pkce)
     }
 
     /** Unlinks a secondary OAuth or email identity from the signed-in Supabase user. */
@@ -172,25 +197,54 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         parseUserObject(userObj, accessToken = accessToken)
     }
 
-    suspend fun handleOAuthCallback(uri: Uri): AuthSession? {
-        // Supabase implicit grant returns tokens in URL fragment (#access_token=...&refresh_token=...)
-        // Errors may appear in either fragment or query (?error=...&error_description=...).
+    suspend fun exchangeOAuthCodeForSession(authCode: String, codeVerifier: String): AuthSession = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("auth_code", authCode)
+            put("code_verifier", codeVerifier)
+        }.toString()
+        val req = Request.Builder()
+            .url("$baseUrl/auth/v1/token?grant_type=pkce")
+            .header("apikey", apiKey)
+            .header("Content-Type", "application/json")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        val obj = executeJson(req).jsonObject
+        parseAuthSession(obj)
+    }
+
+    suspend fun handleOAuthCallback(uri: Uri, pendingPkce: PendingOAuthPkce?): AuthSession? {
+        // Parse query and fragment parameters; errors may appear in either.
         val fragment = uri.fragment.orEmpty()
         val query = uri.encodedQuery.orEmpty()
-        val params = parseQueryPairs(query) + parseQueryPairs(fragment)
+        val queryParams = parseQueryPairs(query)
+        val fragmentParams = parseQueryPairs(fragment)
+        val params = queryParams + fragmentParams
+
         val oauthError = params["error_description"] ?: params["error"]
         if (!oauthError.isNullOrBlank()) {
             throw ApiException(400, params["error"] ?: "oauth_error", oauthError.replace('+', ' '))
         }
-        val accessToken = params["access_token"]
-        val refreshToken = params["refresh_token"].orEmpty()
-        val expiresIn = params["expires_in"]?.toLongOrNull() ?: 3600L
-        if (!accessToken.isNullOrBlank()) {
-            val user = fetchCurrentUser(accessToken)
-            return user.copy(
-                refreshToken = refreshToken,
-                expiresAtEpochSec = (System.currentTimeMillis() / 1000L) + expiresIn,
-            )
+
+        // Verify pending PKCE session and anti-CSRF state parameter (15-minute TTL).
+        if (pendingPkce == null || pendingPkce.codeVerifier.isBlank() || pendingPkce.state.isBlank()) {
+            throw ApiException(400, "oauth_state_missing", "No active OAuth sign-in session. Please try again.")
+        }
+        val ageMs = System.currentTimeMillis() - pendingPkce.createdAtMs
+        if (ageMs < 0L || ageMs > PKCE_TTL_MS) {
+            throw ApiException(400, "oauth_state_expired", "OAuth sign-in expired. Please try again.")
+        }
+        val returnedState = queryParams["state"].orEmpty()
+        if (!constantTimeEquals(returnedState, pendingPkce.state)) {
+            throw ApiException(400, "oauth_state_mismatch", "OAuth state verification failed. Please try signing in again.")
+        }
+
+        // Reject implicit fragment tokens — only PKCE authorization code exchange is accepted.
+        val code = queryParams["code"]?.trim().orEmpty()
+        if (code.isNotBlank()) {
+            return exchangeOAuthCodeForSession(code, pendingPkce.codeVerifier)
+        }
+        if (!fragmentParams["access_token"].isNullOrBlank()) {
+            throw ApiException(400, "implicit_grant_rejected", "Implicit OAuth tokens are not accepted; PKCE code flow is required.")
         }
         return null
     }
@@ -937,4 +991,54 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 else Uri.decode(part.substring(0, idx)) to Uri.decode(part.substring(idx + 1))
             }
             .toMap()
+
+    companion object {
+        internal const val PKCE_TTL_MS: Long = 15 * 60 * 1000L
+        private const val BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+        internal fun base64UrlNoPad(bytes: ByteArray): String {
+            val out = StringBuilder((bytes.size * 4 + 2) / 3)
+            var i = 0
+            while (i < bytes.size) {
+                val b0 = bytes[i].toInt() and 0xFF
+                val has1 = i + 1 < bytes.size
+                val has2 = i + 2 < bytes.size
+                val b1 = if (has1) bytes[i + 1].toInt() and 0xFF else 0
+                val b2 = if (has2) bytes[i + 2].toInt() and 0xFF else 0
+                out.append(BASE64URL_ALPHABET[b0 ushr 2])
+                out.append(BASE64URL_ALPHABET[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+                if (has1) out.append(BASE64URL_ALPHABET[((b1 and 0x0F) shl 2) or (b2 ushr 6)])
+                if (has2) out.append(BASE64URL_ALPHABET[b2 and 0x3F])
+                i += 3
+            }
+            return out.toString()
+        }
+
+        internal fun generatePkce(): PendingOAuthPkce {
+            val rng = java.security.SecureRandom()
+            val verifierBytes = ByteArray(64).also { rng.nextBytes(it) }
+            val stateBytes = ByteArray(32).also { rng.nextBytes(it) }
+            return PendingOAuthPkce(
+                codeVerifier = base64UrlNoPad(verifierBytes),
+                state = base64UrlNoPad(stateBytes),
+                createdAtMs = System.currentTimeMillis(),
+            )
+        }
+
+        internal fun computePkceChallenge(codeVerifier: String): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(codeVerifier.toByteArray(Charsets.US_ASCII))
+            return base64UrlNoPad(digest)
+        }
+
+        internal fun constantTimeEquals(a: String, b: String): Boolean {
+            if (a.isEmpty() || b.isEmpty()) return false
+            val ab = a.toByteArray(Charsets.UTF_8)
+            val bb = b.toByteArray(Charsets.UTF_8)
+            if (ab.size != bb.size) return false
+            var diff = 0
+            for (i in ab.indices) diff = diff or (ab[i].toInt() xor bb[i].toInt())
+            return diff == 0
+        }
+    }
 }
