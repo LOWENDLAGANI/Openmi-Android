@@ -1467,7 +1467,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text(m.displayName.ifBlank { m.label.ifBlank { m.id } }, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            "${m.id} · ${m.tokenMultiplier}x · ${if (m.paidOnly) "Paid" else "Free+Paid"}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
+                            "${m.id} · ${m.tokenMultiplier}x · ${if (m.ultraOnly) "Ultra Only" else if (m.paidOnly) "Paid+" else "Free"}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                             maxLines = 1,
@@ -1508,7 +1508,8 @@ private fun AdminAiTab(vm: MainViewModel) {
                                 put("context_window", m.contextWindow)
                                 put("token_multiplier", m.tokenMultiplier)
                                 put("credit_cost", m.creditCost)
-                                put("paid_only", m.paidOnly)
+                                put("paid_only", m.paidOnly || m.ultraOnly)
+                                put("ultra_only", m.ultraOnly)
                             }
                         }
                     }
@@ -1531,7 +1532,15 @@ private fun AdminAiTab(vm: MainViewModel) {
             var modelKey by remember(existing) { mutableStateOf("") }
             var multiplier by remember(existing) { mutableStateOf((existing?.tokenMultiplier ?: 1.0).toString()) }
             var ctxWin by remember(existing) { mutableStateOf((existing?.contextWindow ?: 128_000).toString()) }
-            var paidOnly by remember(existing) { mutableStateOf(existing?.paidOnly ?: false) }
+            var minPlan by remember(existing) {
+                mutableStateOf(
+                    when {
+                        existing?.ultraOnly == true -> "ultra"
+                        existing?.paidOnly == true -> "paid"
+                        else -> "free"
+                    }
+                )
+            }
 
             SheetTitle(
                 if (existing == null) "Add Model / Custom Provider" else "Edit Model",
@@ -1563,10 +1572,13 @@ private fun AdminAiTab(vm: MainViewModel) {
                 OutlinedTextField(value = multiplier, onValueChange = { multiplier = it }, label = { Text("Token Multiplier") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f))
                 OutlinedTextField(value = ctxWin, onValueChange = { ctxWin = it.filter(Char::isDigit) }, label = { Text("Context Window") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f))
             }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Paid Bundle Only", modifier = Modifier.weight(1f))
-                Switch(checked = paidOnly, onCheckedChange = { paidOnly = it })
+            Spacer(Modifier.height(10.dp))
+            Text("Minimum Plan", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice(on = minPlan == "free", label = "Free") { minPlan = "free" }
+                Choice(on = minPlan == "paid", label = "Paid+") { minPlan = "paid" }
+                Choice(on = minPlan == "ultra", label = "Ultra Only") { minPlan = "ultra" }
             }
             Spacer(Modifier.height(12.dp))
             CtaButton(
@@ -1584,7 +1596,8 @@ private fun AdminAiTab(vm: MainViewModel) {
                         apiKeyHint = existing?.apiKeyHint.orEmpty(),
                         contextWindow = ctxWin.toIntOrNull() ?: 128_000,
                         tokenMultiplier = multiplier.toDoubleOrNull() ?: 1.0,
-                        paidOnly = paidOnly,
+                        paidOnly = minPlan == "paid" || minPlan == "ultra",
+                        ultraOnly = minPlan == "ultra",
                     )
                     val editIdx = editingModelIndex
                     modelsList = if (editIdx != null && editIdx in modelsList.indices) {

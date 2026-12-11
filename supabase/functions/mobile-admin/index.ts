@@ -697,7 +697,8 @@ Deno.serve(async (req: Request) => {
         context_window: Number(m.context_window ?? 128_000),
         token_multiplier: Number(m.token_multiplier ?? 1.0),
         credit_cost: Number(m.credit_cost ?? 3),
-        paid_only: Boolean(m.paid_only ?? false),
+        paid_only: Boolean(m.ultra_only ?? false) || Boolean(m.paid_only ?? false),
+        ultra_only: Boolean(m.ultra_only ?? false),
       })),
     };
   };
@@ -775,7 +776,8 @@ Deno.serve(async (req: Request) => {
             context_window: Math.max(1000, Math.floor(Number(m.context_window ?? 128_000))),
             token_multiplier: Math.max(0, Number(m.token_multiplier ?? 1.0)),
             credit_cost: Math.max(0, Math.floor(Number(m.credit_cost ?? 3))),
-            paid_only: Boolean(m.paid_only ?? false),
+            paid_only: Boolean(m.ultra_only ?? false) || Boolean(m.paid_only ?? false),
+            ultra_only: Boolean(m.ultra_only ?? false),
             fallbacks: Array.isArray(prev?.fallbacks) ? prev.fallbacks : [],
           };
         });

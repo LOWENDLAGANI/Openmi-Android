@@ -738,7 +738,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                         put("context_window", m.contextWindow)
                         put("token_multiplier", m.tokenMultiplier)
                         put("credit_cost", m.creditCost)
-                        put("paid_only", m.paidOnly)
+                        put("paid_only", m.paidOnly || m.ultraOnly)
+                        put("ultra_only", m.ultraOnly)
                     }
                 }
             }

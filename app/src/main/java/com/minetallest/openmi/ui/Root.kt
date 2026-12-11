@@ -730,18 +730,37 @@ private fun GlobalSearchSheet(vm: MainViewModel, onDismiss: () -> Unit) = Openmi
     }
 
     if (matchedModels.isNotEmpty()) {
+        val isUltra = vm.credits.isUltra
+        val isPaid = isUltra || vm.credits.isPaid
         Text("AI Models", style = MaterialTheme.typography.labelLargeEmphasized, color = cs.primary, modifier = Modifier.padding(vertical = 4.dp))
         matchedModels.forEachIndexed { i, m ->
+            val lockedUltra = !m.isByok && m.ultraOnly && !isUltra
+            val lockedPaid = !m.isByok && !m.ultraOnly && m.paidOnly && !isPaid
             GroupItem(i, matchedModels.size, onClick = {
-                vm.updateSettings { it.copy(selectedModel = m.id) }
-                vm.showToast("Model: ${m.shownName}")
-                close()
+                if (lockedUltra) {
+                    vm.showToast("${m.shownName} requires an active Ultra Pass")
+                } else if (lockedPaid) {
+                    vm.showToast("${m.shownName} requires an active Paid or Ultra Pass")
+                } else {
+                    vm.updateSettings { it.copy(selectedModel = m.id) }
+                    vm.showToast("Model: ${m.shownName}")
+                    close()
+                }
             }) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Sym.AutoAwesome, null, tint = cs.secondary, modifier = Modifier.size(18.dp))
+                    Icon(if (m.ultraOnly || m.paidOnly) Sym.Diamond else Sym.AutoAwesome, null, tint = if (m.ultraOnly) cs.primary else cs.secondary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(m.shownName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Text("${m.tokenMultiplier}x", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    Text(
+                        when {
+                            lockedUltra -> "ULTRA · LOCKED"
+                            m.ultraOnly -> "ULTRA · ${m.tokenMultiplier}x"
+                            lockedPaid -> "PRO · LOCKED"
+                            else -> "${m.tokenMultiplier}x"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (lockedUltra || lockedPaid) cs.error else cs.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -1056,28 +1075,60 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
     }
 
     Spacer(Modifier.height(12.dp))
+    val isUltra = vm.credits.isUltra
+    val isPaid = isUltra || vm.credits.isPaid
     vm.models.forEachIndexed { idx, m ->
         val selected = s.selectedModel == m.id
+        val lockedUltra = !m.isByok && m.ultraOnly && !isUltra
+        val lockedPaid = !m.isByok && !m.ultraOnly && m.paidOnly && !isPaid
         GroupItem(idx, vm.models.size, selected = selected, onClick = {
-            vm.updateSettings { it.copy(selectedModel = m.id) }
-            vm.haptic(H.SUCCESS)
-            close()
+            if (lockedUltra) {
+                vm.haptic(H.WARNING)
+                vm.showToast("${m.shownName} requires an active Ultra Pass")
+            } else if (lockedPaid) {
+                vm.haptic(H.WARNING)
+                vm.showToast("${m.shownName} requires an active Paid or Ultra Pass")
+            } else {
+                vm.updateSettings { it.copy(selectedModel = m.id) }
+                vm.haptic(H.SUCCESS)
+                close()
+            }
         }) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TonalIcon(
-                    if (m.isByok) Sym.Key else if (m.paidOnly) Sym.Diamond else Sym.AutoAwesome,
-                    if (m.paidOnly) cs.tertiary else cs.primary,
+                    if (m.isByok) Sym.Key else if (m.ultraOnly || m.paidOnly) Sym.Diamond else Sym.AutoAwesome,
+                    if (m.ultraOnly) cs.primary else if (m.paidOnly) cs.tertiary else cs.primary,
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(m.shownName, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (m.paidOnly) {
-                            Surface(shape = CircleShape, color = cs.tertiaryContainer) {
-                                Text("PRO", style = MaterialTheme.typography.labelSmall, color = cs.onTertiaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        if (m.ultraOnly) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (lockedUltra) cs.errorContainer else cs.primaryContainer,
+                            ) {
+                                Text(
+                                    if (lockedUltra) "ULTRA · LOCKED" else "ULTRA",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (lockedUltra) cs.onErrorContainer else cs.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        } else if (m.paidOnly) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (lockedPaid) cs.errorContainer else cs.tertiaryContainer,
+                            ) {
+                                Text(
+                                    if (lockedPaid) "PRO · LOCKED" else "PRO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (lockedPaid) cs.onErrorContainer else cs.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
                             }
                         }
                         if (m.isByok) {

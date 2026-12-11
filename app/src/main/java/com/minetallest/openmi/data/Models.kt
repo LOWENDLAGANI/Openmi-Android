@@ -125,6 +125,7 @@ data class ModelInfo(
     @SerialName("token_multiplier") val tokenMultiplier: Double = 1.0,
     @SerialName("credit_cost") val creditCost: Int = 3,
     @SerialName("paid_only") val paidOnly: Boolean = false,
+    @SerialName("ultra_only") val ultraOnly: Boolean = false,
     @SerialName("display_name") val displayName: String? = null,
     val description: String? = null,
     @SerialName("is_byok") val isByok: Boolean = false,
@@ -384,6 +385,7 @@ data class AdminModelEntry(
     @SerialName("token_multiplier") val tokenMultiplier: Double = 1.0,
     @SerialName("credit_cost") val creditCost: Int = 3,
     @SerialName("paid_only") val paidOnly: Boolean = false,
+    @SerialName("ultra_only") val ultraOnly: Boolean = false,
 )
 
 @Serializable
