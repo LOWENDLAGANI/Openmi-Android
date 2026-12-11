@@ -40,6 +40,8 @@ class OpenmiActivity : ComponentActivity() {
     private var pendingRestoreDir: File? = null
     private var pendingDirectoryCallback: ((File?) -> Unit)? = null
     private var pendingReceiptCallback: ((ReceiptFileDraft?) -> Unit)? = null
+    private var wentToBackground = false
+    private var returningFromInternalPicker = false
 
     private val pickReceiptFileLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -137,25 +139,33 @@ class OpenmiActivity : ComponentActivity() {
             openUrl = ::openExternalUrl,
             installApk = ::installApkFile,
             pickFilesToImport = { dir ->
+                returningFromInternalPicker = true
                 pendingImportDir = dir
                 importFilesLauncher.launch(arrayOf("*/*"))
             },
             pickZipToExport = { dir ->
+                returningFromInternalPicker = true
                 pendingBackupDir = dir
                 exportZipLauncher.launch("openmi-${dir.name}-backup.zip")
             },
             pickZipToRestore = { dir ->
+                returningFromInternalPicker = true
                 pendingRestoreDir = dir
                 restoreZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
             },
             shareFile = ::shareWorkspaceFile,
             pickDirectory = { onPicked ->
+                returningFromInternalPicker = true
                 pendingDirectoryCallback = onPicked
                 pickDirectoryLauncher.launch(null)
             },
             hasStorageAccess = ::hasPhoneStorageAccess,
-            requestStorageAccess = ::requestPhoneStorageAccess,
+            requestStorageAccess = {
+                returningFromInternalPicker = true
+                requestPhoneStorageAccess()
+            },
             pickReceiptFile = { onPicked ->
+                returningFromInternalPicker = true
                 pendingReceiptCallback = onPicked
                 pickReceiptFileLauncher.launch(
                     arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf"),
@@ -169,6 +179,22 @@ class OpenmiActivity : ComponentActivity() {
                 android = bridge,
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (wentToBackground) {
+            wentToBackground = false
+            vm.startFreshChatOnReopen()
+        }
+        returningFromInternalPicker = false
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations && !returningFromInternalPicker) {
+            wentToBackground = true
+        }
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

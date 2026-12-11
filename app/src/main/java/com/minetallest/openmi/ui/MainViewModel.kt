@@ -1192,6 +1192,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startFreshChatOnReopen() {
+        if (isAgentRunning) return
+        val active = conversations.value.firstOrNull { it.id == activeConversationId }
+        if (active != null && active.messages.isEmpty()) return
+        ensureActiveConversation()
+    }
+
     fun createNewConversation(): ChatConversation {
         stopAgent()
         val conv = ChatConversation(
