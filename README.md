@@ -22,12 +22,12 @@ Licensed under **GNU GPL-3.0**.
   - Custom `com.minetallest.openmi` bootstrap built via GitHub Actions (`build-bootstrap.yml`)
 - **Tokens, Bundles & SociaBuzz**:
   - New accounts receive a **one-time 1,000,000 free starter token grant** (never expires)
-  - 30-day token bundles (e.g., 5M / 10M / 15M) stack and are consumed **FIFO** (expiring bundles first, free 1M preserved last)
+  - 15-day & 30-day token bundles (e.g., 25M / 50M / 200M) stack and are consumed **FIFO** (expiring bundles first, free 1M preserved last)
   - Built-in **SociaBuzz** `OM-XXXXXX` checkout flow + Coin redemption + manual admin grants
 - **In-App Admin Panel (inside the About screen)**:
   - Dashboard (users, active subscriptions, total tokens consumed, MYR revenue, pending SociaBuzz/manual payment approval)
   - User management (search, ban/unban, manual token grants/deductions, 30-day bundle pass grants/revokes)
-  - Plans & limits editor (1M starter amount, 5M/10M/15M bundle quotas, prices, SociaBuzz URL, max tool steps)
+  - Plans & limits editor (1M starter amount, 25M/50M/200M bundle quotas, prices, SociaBuzz URL, max tool steps)
   - AI Providers & Models editor (global + per-model custom base URLs, server-side API keys, default model, system prompt override)
   - Live in-app Announcements / Notices
 

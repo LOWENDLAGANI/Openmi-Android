@@ -388,7 +388,8 @@ Deno.serve(async (req: Request) => {
     const targetId = String(body.user_id ?? "").trim();
     const tier = String(body.tier ?? "paid").trim();
     const days = Math.max(0, Math.floor(Number(body.days ?? 30)));
-    const bundleUnits = Math.max(0, Math.floor(Number(body.bundle_units ?? 5_000_000)));
+    const defaultBundleUnits = tier.toLowerCase() === "ultra" ? 200_000_000 : 50_000_000;
+    const bundleUnits = Math.max(0, Math.floor(Number(body.bundle_units ?? defaultBundleUnits)));
     const note = String(body.note ?? "Admin manual bundle grant").trim();
     if (!targetId) return jsonResponse({ error: "invalid_user" }, 400);
     const { data, error } = await admin.rpc("admin_grant_custom_bundle", {
@@ -563,10 +564,10 @@ Deno.serve(async (req: Request) => {
         const days = effectivePlan === "pass-15" ? 15 : 30;
         finalUnits =
           effectivePlan === "pass-15"
-            ? Number(cfgRow?.pass_15_quota ?? 2_500_000)
+            ? Number(cfgRow?.pass_15_quota ?? 25_000_000)
             : effectivePlan === "ultra-30"
-              ? Number(cfgRow?.ultra_30_quota ?? 15_000_000)
-              : Number(cfgRow?.pass_30_quota ?? 5_000_000);
+              ? Number(cfgRow?.ultra_30_quota ?? 200_000_000)
+              : Number(cfgRow?.pass_30_quota ?? 50_000_000);
 
         const { error: grantErr } = await admin.rpc("admin_grant_custom_bundle", {
           p_user_id: reqRow.user_id,
@@ -673,9 +674,9 @@ Deno.serve(async (req: Request) => {
       llm_default_model: String(r.llm_default_model ?? "openai/gpt-4o-mini"),
       system_prompt: String(r.system_prompt ?? ""),
       free_starter_quota: Number(r.free_starter_quota ?? 1_000_000),
-      pass_15_quota: Number(r.pass_15_quota ?? 2_500_000),
-      pass_30_quota: Number(r.pass_30_quota ?? 5_000_000),
-      ultra_30_quota: Number(r.ultra_30_quota ?? 15_000_000),
+      pass_15_quota: Number(r.pass_15_quota ?? 25_000_000),
+      pass_30_quota: Number(r.pass_30_quota ?? 50_000_000),
+      ultra_30_quota: Number(r.ultra_30_quota ?? 200_000_000),
       pass_15_coin_cost: Number(r.pass_15_coin_cost ?? 15),
       pass_30_coin_cost: Number(r.pass_30_coin_cost ?? 29),
       ultra_30_coin_cost: Number(r.ultra_30_coin_cost ?? 89),

@@ -111,7 +111,7 @@ Deno.serve(async (req: Request) => {
       name: "30-day pass",
       price_myr: 29,
       days: 30,
-      bundle_units: Number(cfgRow?.pass_30_quota ?? 5_000_000),
+      bundle_units: Number(cfgRow?.pass_30_quota ?? 50_000_000),
       coin_cost: Number(cfgRow?.pass_30_coin_cost ?? 29),
     },
     {
@@ -119,7 +119,7 @@ Deno.serve(async (req: Request) => {
       name: "15-day pass",
       price_myr: 14.99,
       days: 15,
-      bundle_units: Number(cfgRow?.pass_15_quota ?? 2_500_000),
+      bundle_units: Number(cfgRow?.pass_15_quota ?? 25_000_000),
       coin_cost: Number(cfgRow?.pass_15_coin_cost ?? 15),
     },
     {
@@ -127,7 +127,7 @@ Deno.serve(async (req: Request) => {
       name: "Ultra",
       price_myr: 89,
       days: 30,
-      bundle_units: Number(cfgRow?.ultra_30_quota ?? 15_000_000),
+      bundle_units: Number(cfgRow?.ultra_30_quota ?? 200_000_000),
       coin_cost: Number(cfgRow?.ultra_30_coin_cost ?? 89),
     },
   ];

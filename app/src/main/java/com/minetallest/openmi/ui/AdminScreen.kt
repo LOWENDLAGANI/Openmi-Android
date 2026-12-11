@@ -780,7 +780,7 @@ private fun AdminUserManageSheet(
 ) = OpenmiSheet(onDismiss) {
     val close = LocalSheetClose.current
     val cs = MaterialTheme.colorScheme
-    var customUnits by remember { mutableStateOf("5000000") }
+    var customUnits by remember { mutableStateOf("50000000") }
     var customDays by remember { mutableStateOf("30") }
     var note by remember { mutableStateOf("Manual admin grant") }
     var showNotifyBox by remember { mutableStateOf(false) }
@@ -935,7 +935,7 @@ private fun AdminUserManageSheet(
                     user.id,
                     "paid",
                     customDays.toIntOrNull() ?: 30,
-                    customUnits.toLongOrNull() ?: 5_000_000L,
+                    customUnits.toLongOrNull() ?: 50_000_000L,
                     note,
                 )
                 close()
@@ -949,7 +949,7 @@ private fun AdminUserManageSheet(
                     user.id,
                     "ultra",
                     customDays.toIntOrNull() ?: 30,
-                    customUnits.toLongOrNull() ?: 10_000_000L,
+                    customUnits.toLongOrNull() ?: 200_000_000L,
                     note,
                 )
                 close()

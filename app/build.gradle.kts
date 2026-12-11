@@ -19,7 +19,7 @@ fun prop(key: String, default: String): String =
         ?: localProps?.getProperty(key)?.takeIf { it.isNotBlank() }
         ?: default
 
-val appVersionName = prop("OPENMI_VERSION_NAME", "1.4.1")
+val appVersionName = prop("OPENMI_VERSION_NAME", "1.4.2")
 val computedVersionCode = run {
     val overrideCode = System.getenv("OPENMI_VERSION_CODE")?.toIntOrNull()
     if (overrideCode != null && overrideCode > 0) {

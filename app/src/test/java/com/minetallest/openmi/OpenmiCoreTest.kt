@@ -27,6 +27,9 @@ class OpenmiCoreTest {
         assertEquals("1.00M", formatTokens(1_000_000L))
         assertEquals("5.00M", formatTokens(5_000_000L))
         assertEquals("15.0M", formatTokens(15_000_000L))
+        assertEquals("25.0M", formatTokens(25_000_000L))
+        assertEquals("50.0M", formatTokens(50_000_000L))
+        assertEquals("200.0M", formatTokens(200_000_000L))
         assertEquals("250.0K", formatTokens(250_000L))
         assertEquals("42", formatTokens(42L))
     }
@@ -40,13 +43,27 @@ class OpenmiCoreTest {
     }
 
     @Test
+    fun `CreditStatus and AdminAppSettings default to updated Paid and Ultra token quotas`() {
+        val status = CreditStatus()
+        assertEquals(1_000_000L, status.freeStarterQuota)
+        assertEquals(25_000_000L, status.pass15Quota)
+        assertEquals(50_000_000L, status.pass30Quota)
+        assertEquals(200_000_000L, status.ultra30Quota)
+
+        val adminSettings = com.minetallest.openmi.data.AdminAppSettings()
+        assertEquals(25_000_000L, adminSettings.pass15Quota)
+        assertEquals(50_000_000L, adminSettings.pass30Quota)
+        assertEquals(200_000_000L, adminSettings.ultra30Quota)
+    }
+
+    @Test
     fun `CreditStatus totalAvailableUnits combines pass bundle and non-expiring wallet minus debt`() {
         val status = CreditStatus(
-            passQuotaRemaining = 5_000_000L,
+            passQuotaRemaining = 50_000_000L,
             quotaWallet = 1_000_000L,
             debtUnits = 50_000L,
         )
-        assertEquals(5_950_000L, status.totalAvailableUnits)
+        assertEquals(50_950_000L, status.totalAvailableUnits)
     }
 
     @Test
