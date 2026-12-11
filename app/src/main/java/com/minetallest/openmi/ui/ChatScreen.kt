@@ -1465,6 +1465,7 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                             when {
                                 tool.timedOut -> Sym.Timer
                                 tool.toolName == "run_command" -> Sym.Terminal
+                                tool.toolName == "spawn_agent" -> Sym.TravelExplore
                                 else -> Sym.Build
                             },
                             null,
@@ -1487,6 +1488,8 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
 
                 val badgeText = when {
                     tool.isRunning && tool.toolName == "run_command" && tool.timeoutSec > 0 -> "${elapsedSec}s/${tool.timeoutSec}s"
+                    tool.isRunning && tool.toolName == "spawn_agent" ->
+                        "${tool.progressLog.lines().count { it.isNotBlank() }} steps"
                     tool.isRunning -> "…"
                     tool.timedOut -> "timeout"
                     tool.exitCode != null && tool.exitCode != 0 -> "exit ${tool.exitCode}"
@@ -1531,6 +1534,27 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                             color = cs.onSurfaceVariant,
                         )
                     }
+                    if (tool.progressLog.isNotBlank()) {
+                        var logOpen by remember(tool.callId) { mutableStateOf(tool.isRunning) }
+                        val steps = tool.progressLog.lines().count { it.isNotBlank() }
+                        Text(
+                            (if (logOpen) "▾ " else "▸ ") + "Progress log ($steps steps)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.primary,
+                            modifier = Modifier.springClick(RoundedCornerShape(6.dp)) { logOpen = !logOpen },
+                        )
+                        if (logOpen) {
+                            Text(
+                                tool.progressLog.trimEnd(),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
                     if (tool.output.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -1552,6 +1576,13 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                                 )
                             }
                         }
+                    }
+                    if (tool.subRequests > 0) {
+                        Text(
+                            "${tool.subRequests} request${if (tool.subRequests == 1) "" else "s"} billed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
                     }
                 }
             }

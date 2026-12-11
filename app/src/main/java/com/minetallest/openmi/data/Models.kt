@@ -43,6 +43,7 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true,
     val autoDownloadOnWifi: Boolean = true,
     val commandTimeoutSec: Int = 30,
+    val subAgentsEnabled: Boolean = true,
     val selectedCountryCode: String = "", // "" = auto-detect from device; ISO2 = manual override
 )
 
@@ -235,6 +236,8 @@ data class ToolExecutionItem(
     val durationMs: Long = 0L,
     val timedOut: Boolean = false,
     val timeoutSec: Int = 0,
+    val progressLog: String = "",
+    val subRequests: Int = 0,
 )
 
 @Serializable

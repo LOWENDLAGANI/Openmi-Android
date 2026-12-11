@@ -17,6 +17,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.minetallest.openmi.OpenmiApp
+import com.minetallest.openmi.agent.AgentHooks
+import com.minetallest.openmi.agent.OpenmiAgentRunner
+import com.minetallest.openmi.agent.RunConfig
+import com.minetallest.openmi.agent.SubAgents
+import com.minetallest.openmi.agent.ToolExecutionOutput
 import com.minetallest.openmi.data.*
 import com.minetallest.openmi.termux.BootstrapState
 import com.minetallest.openmi.termux.LinuxDistro
@@ -1290,7 +1295,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val wireMessages = mutableListOf<JsonObject>()
         wireMessages += buildJsonObject {
             put("role", "system")
-            put("content", toolExecutor.buildRuntimeSystemContext(workspaceDir))
+            put("content", toolExecutor.buildRuntimeSystemContext(workspaceDir) + "\n\n" + SubAgents.MAIN_AGENT_HINT)
         }
         val currentConv = conversations.value.firstOrNull { it.id == convId } ?: return
         for (msg in currentConv.messages.takeLast(30)) {
@@ -1323,113 +1328,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        try {
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val token = validAccessToken()
-                val pendingTools = mutableListOf<ChatStreamEvent.ToolCall>()
-                val turnText = StringBuilder()
-                var streamError: String? = null
-
-                api.streamChat(token, modelId, wireMessages, reasoningEffort) { event ->
-                    when (event) {
-                        is ChatStreamEvent.ThinkingDelta -> {
-                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                                m.copy(thinking = m.thinking + event.text)
-                            }
-                        }
-                        is ChatStreamEvent.TextDelta -> {
-                            turnText.append(event.text)
-                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                                m.copy(content = m.content + event.text)
-                            }
-                        }
-                        is ChatStreamEvent.ToolCall -> {
-                            pendingTools += event
-                        }
-                        is ChatStreamEvent.Error -> {
-                            streamError = event.message
-                            updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
-                                m.copy(error = event.message, isStreaming = false)
-                            }
-                        }
-                        is ChatStreamEvent.Done -> Unit
-                    }
-                }
-
-                if (streamError != null) break
-
-                if (turnText.isNotEmpty()) {
-                    wireMessages += buildJsonObject {
-                        put("role", "assistant")
-                        put("content", turnText.toString())
-                    }
-                }
-
-                if (pendingTools.isEmpty()) break
-
-                // Always auto-run every tool call directly in embedded Termux!
-                for (tc in pendingTools) {
-                    val (summary, inputPreview) = toolExecutor.summarizeCall(tc.toolName, tc.arguments)
-                    val cmdTimeoutSec = if (tc.toolName == "run_command") {
-                        val reqMs = tc.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
-                        (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
-                    } else 0
-                    val item = ToolExecutionItem(
-                        callId = tc.callId,
-                        toolName = tc.toolName,
-                        summary = summary,
-                        inputPreview = inputPreview,
-                        isRunning = true,
-                        timeoutSec = cmdTimeoutSec,
-                    )
-                    updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
-                        m.copy(tools = m.tools + item)
-                    }
-
-                    val started = System.currentTimeMillis()
-                    val liveBuf = StringBuilder()
-                    val execOut = toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir) { chunk ->
-                        liveBuf.append(chunk)
-                        val snapshot = liveBuf.toString().takeLast(6000)
+        val runner = OpenmiAgentRunner(
+            stream = { msgs, allowed, onEvent ->
+                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, onEvent)
+            },
+            executeTool = { tc, onLive ->
+                if (tc.toolName == "spawn_agent") {
+                    runExploreSubAgent(tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
                         updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
                             m.copy(
                                 tools = m.tools.map { t ->
-                                    if (t.callId == tc.callId) t.copy(output = snapshot) else t
+                                    if (t.callId == tc.callId) t.copy(progressLog = (t.progressLog + line + "\n").takeLast(6000)) else t
                                 },
                             )
                         }
                     }
-                    val duration = System.currentTimeMillis() - started
-                    execOut.updatedTodos?.let { activeTodos = it }
-
-                    updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
-                        m.copy(
-                            tools = m.tools.map { t ->
-                                if (t.callId == tc.callId) {
-                                    t.copy(
-                                        output = execOut.resultText,
-                                        exitCode = execOut.exitCode,
-                                        isRunning = false,
-                                        durationMs = duration,
-                                        timedOut = execOut.timedOut,
-                                    )
-                                } else t
-                            },
-                        )
-                    }
-
-                    wireMessages += buildJsonObject {
-                        put("role", "tool")
-                        put("content", "Tool: ${tc.toolName} (${inputPreview})\n${execOut.resultText}")
-                    }
+                } else {
+                    toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir, onLive)
                 }
+            },
+            summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+            parallelTools = setOf("spawn_agent"),
+        )
+        val liveBufs = mutableMapOf<String, StringBuilder>()
+        val hooks = object : AgentHooks {
+            override fun onThinking(text: String) {
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(thinking = m.thinking + text) }
+            }
 
+            override fun onText(text: String) {
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(content = m.content + text) }
+            }
+
+            override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
+                val cmdTimeoutSec = if (call.toolName == "run_command") {
+                    val reqMs = call.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
+                    (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
+                } else 0
+                val item = ToolExecutionItem(
+                    callId = call.callId,
+                    toolName = call.toolName,
+                    summary = summary,
+                    inputPreview = preview,
+                    isRunning = true,
+                    timeoutSec = cmdTimeoutSec,
+                )
+                updateAssistantMessage(convId, assistantMsgId, persist = true) { m -> m.copy(tools = m.tools + item) }
+            }
+
+            override fun onToolLive(callId: String, chunk: String) {
+                val buf = liveBufs.getOrPut(callId) { StringBuilder() }
+                buf.append(chunk)
+                val snapshot = buf.toString().takeLast(6000)
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                    m.copy(tools = m.tools.map { t -> if (t.callId == callId) t.copy(output = snapshot) else t })
+                }
+            }
+
+            override fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {
+                output.updatedTodos?.let { activeTodos = it }
+                updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                    m.copy(
+                        tools = m.tools.map { t ->
+                            if (t.callId == call.callId) {
+                                t.copy(
+                                    output = output.resultText,
+                                    exitCode = output.exitCode,
+                                    isRunning = false,
+                                    durationMs = durationMs,
+                                    timedOut = output.timedOut,
+                                    subRequests = output.subAgentRequests,
+                                )
+                            } else t
+                        },
+                    )
+                }
+            }
+
+            override fun onTurnEnd() {
                 // Add spacing if assistant starts writing again on the next turn
-                if (turnText.isNotEmpty()) {
-                    updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                        if (m.content.isNotBlank() && !m.content.endsWith("\n\n")) m.copy(content = m.content + "\n\n") else m
-                    }
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                    if (m.content.isNotBlank() && !m.content.endsWith("\n\n")) m.copy(content = m.content + "\n\n") else m
+                }
+            }
+        }
+
+        try {
+            val result = runner.run(wireMessages, RunConfig(), hooks)
+            result.error?.let { err ->
+                updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                    m.copy(
+                        error = err,
+                        isStreaming = false,
+                        tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
+                    )
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1450,6 +1442,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    private suspend fun runExploreSubAgent(
+        args: JsonObject,
+        workspaceDir: java.io.File,
+        modelId: String,
+        reasoningEffort: String,
+        onProgress: (String) -> Unit,
+    ): ToolExecutionOutput {
+        if (!settings.value.subAgentsEnabled) return ToolExecutionOutput(SubAgents.DISABLED_REFUSAL, exitCode = 1)
+        val req = SubAgents.parseSpawn(args, depth = 0)
+        val ok = when (req) {
+            is SubAgents.SpawnRequest.Refused -> return ToolExecutionOutput(req.message, exitCode = 1)
+            is SubAgents.SpawnRequest.Ok -> req
+        }
+        val child = OpenmiAgentRunner(
+            stream = { msgs, allowed, onEvent ->
+                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, onEvent)
+            },
+            executeTool = { tc, onLive -> toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir, onLive) },
+            summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+        )
+        val messages = listOf(
+            buildJsonObject {
+                put("role", "system")
+                put("content", SubAgents.EXPLORE_SYSTEM_PROMPT + "\n\n" + toolExecutor.buildRuntimeSystemContext(workspaceDir))
+            },
+            buildJsonObject {
+                put("role", "user")
+                put("content", SubAgents.buildChildPrompt(ok.prompt, ok.context))
+            },
+        )
+        val cfg = RunConfig(
+            allowedTools = SubAgents.EXPLORE_TOOLS,
+            maxIterations = SubAgents.MAX_SUBAGENT_ITERATIONS,
+            toolResultCap = SubAgents.MAX_TOOL_RESULT_CHARS,
+            maxHistoryChars = SubAgents.MAX_HISTORY_CHARS,
+            finalizeOnFailure = true,
+        )
+        val progressHooks = object : AgentHooks {
+            override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
+                onProgress("→ $summary ${preview.take(100)}")
+            }
+        }
+        val result = child.run(messages, cfg, progressHooks)
+        val summary = SubAgents.formatSummary(result.finalText)
+        val text = if (result.error != null) "$summary\n\n(sub-agent stopped early: ${result.error})" else summary
+        return ToolExecutionOutput(
+            text,
+            exitCode = if (result.error != null && result.finalText.isBlank()) 1 else 0,
+            subAgentRequests = result.requests,
+        )
     }
 
     private fun updateAssistantMessage(

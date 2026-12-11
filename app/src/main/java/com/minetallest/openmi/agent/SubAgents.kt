@@ -1,0 +1,103 @@
+package com.minetallest.openmi.agent
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+/** Read-only `explore` sub-agent definitions (mirrors Openmi-cli). `worker` is refused on Android. */
+object SubAgents {
+    val EXPLORE_TOOLS = listOf("read_file", "list_dir", "grep", "glob", "web_fetch")
+    const val MAX_SUBAGENT_ITERATIONS = 25
+    const val MAX_SUMMARY_CHARS = 16_000
+    /** Max sub-agents running concurrently within one turn. */
+    const val MAX_PARALLEL = 5
+    /** Per tool-result cap inside a child's history. */
+    const val MAX_TOOL_RESULT_CHARS = 8_000
+    /** Total child history budget (chars) before old tool outputs are elided. */
+    const val MAX_HISTORY_CHARS = 120_000
+
+    const val EXPLORE_SYSTEM_PROMPT =
+        "You are a focused read-only codebase exploration sub-agent. You can only read, search and " +
+            "fetch web pages; you cannot modify files or run commands.\n\n" +
+            "Working style:\n" +
+            "- Start broad with `glob`, `list_dir` and `grep`, then `read_file` only the relevant parts.\n" +
+            "- Batch independent tool calls in the same turn instead of one at a time.\n" +
+            "- Stop as soon as you can answer; do not read files you do not need.\n\n" +
+            "Final answer format (concise, no preamble):\n" +
+            "## Findings\n- bullet points with exact file paths and line numbers (path:line)\n" +
+            "## Answer\nA direct answer to the task.\n" +
+            "## Open questions\nAnything you could not determine (omit if none)."
+
+    const val MAIN_AGENT_HINT =
+        "Sub-agents: `spawn_agent` (subagent_type `explore`, read-only) delegates broad research. " +
+            "You may call it several times in one turn (up to $MAX_PARALLEL run in parallel). " +
+            "Optionally pass a `context` string with relevant facts you already know so the sub-agent " +
+            "does not rediscover them. Only its final summary is returned."
+
+    const val NESTED_REFUSAL = "nested spawn_agent calls are not permitted"
+    const val WORKER_REFUSAL =
+        "Only explore (read-only) sub-agents are available on Openmi Android. " +
+            "Do the edits yourself with the normal tools."
+    const val DISABLED_REFUSAL = "Sub-agents are disabled in Openmi settings. Do the research yourself with the normal tools."
+    const val NO_OUTPUT = "(sub-agent completed with no text output)"
+    const val FINALIZE_PROMPT =
+        "Your tool budget is exhausted. Do NOT call any more tools. Using only what you have already " +
+            "found, write your final summary now in the requested format and state what remains unexplored."
+    const val ELIDED = "[tool output elided to save context]"
+
+    sealed class SpawnRequest {
+        data class Ok(val prompt: String, val context: String = "") : SpawnRequest()
+        data class Refused(val message: String) : SpawnRequest()
+    }
+
+    fun parseSpawn(args: JsonObject, depth: Int): SpawnRequest {
+        if (depth >= 1) return SpawnRequest.Refused(NESTED_REFUSAL)
+        val prompt = args["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (prompt.isBlank()) return SpawnRequest.Refused("Error: prompt is required for spawn_agent.")
+        val type = args["subagent_type"]?.jsonPrimitive?.contentOrNull?.trim()?.ifBlank { null } ?: "explore"
+        if (type != "explore") return SpawnRequest.Refused(WORKER_REFUSAL)
+        val context = args["context"]?.let { (it as? JsonPrimitive)?.contentOrNull }?.trim().orEmpty()
+        return SpawnRequest.Ok(prompt, context)
+    }
+
+    fun buildChildPrompt(prompt: String, context: String): String =
+        if (context.isBlank()) prompt else "Context from the parent agent:\n$context\n\nTask:\n$prompt"
+
+    fun formatSummary(text: String?): String {
+        val t = text?.trim().orEmpty()
+        if (t.isEmpty()) return NO_OUTPUT
+        val body = if (t.length > MAX_SUMMARY_CHARS) t.take(MAX_SUMMARY_CHARS) + "\n…(truncated)" else t
+        return "[subagent:explore summary]\n$body"
+    }
+
+    fun capToolResult(text: String, cap: Int?): String =
+        if (cap == null || text.length <= cap) text
+        else text.take(cap) + "\n…(truncated, ${text.length - cap} chars omitted)"
+
+    private fun contentOf(o: JsonObject): String = o["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+    /**
+     * Elides the oldest tool outputs (never the first two messages) until the history
+     * fits [maxChars]. Returns true if anything changed.
+     */
+    fun trimHistory(wire: MutableList<JsonObject>, maxChars: Int): Boolean {
+        var total = wire.sumOf { contentOf(it).length }
+        var changed = false
+        var i = 2
+        while (total > maxChars && i < wire.size) {
+            val m = wire[i]
+            val isTool = m["role"]?.jsonPrimitive?.contentOrNull == "tool"
+            val len = contentOf(m).length
+            if (isTool && len > ELIDED.length) {
+                wire[i] = buildJsonObject { put("role", "tool"); put("content", ELIDED) }
+                total -= len - ELIDED.length
+                changed = true
+            }
+            i++
+        }
+        return changed
+    }
+}

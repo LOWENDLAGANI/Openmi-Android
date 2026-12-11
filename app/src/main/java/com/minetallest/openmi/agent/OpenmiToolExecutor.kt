@@ -17,13 +17,14 @@ data class ToolExecutionOutput(
     val exitCode: Int? = null,
     val updatedTodos: List<TodoItem>? = null,
     val timedOut: Boolean = false,
+    val subAgentRequests: Int = 0,
 )
 
 /**
  * Autonomous tool executor for Openmi's Android AI agent.
  * Implements all tools declared by the live Openmi-cli `/functions/v1/chat` Edge Function
  * (`run_command`, `read_task_output`, `read_file`, `write_file`, `edit_file`, `delete_file`,
- * `move_file`, `list_dir`, `grep`, `glob`, `todo_write`, `memory_write`, `web_fetch`).
+ * `move_file`, `list_dir`, `grep`, `glob`, `todo_write`, `memory_write`, `web_fetch`, plus `spawn_agent` (read-only explore only, handled by MainViewModel).
  * Always auto-runs commands directly inside Openmi's embedded Termux environment.
  */
 class OpenmiToolExecutor(
@@ -92,6 +93,7 @@ class OpenmiToolExecutor(
             "todo_write" -> "Tasks" to "${args["todos"]?.jsonArray?.size ?: 0} items"
             "memory_write" -> "Memory" to str("mode").ifBlank { "append" }
             "web_fetch" -> "Fetch" to str("url")
+            "spawn_agent" -> "Sub-agent" to "explore: " + str("prompt").take(60)
             else -> toolName to args.toString().take(120)
         }
     }

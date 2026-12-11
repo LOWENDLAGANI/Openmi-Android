@@ -242,7 +242,7 @@ fun SettingsScreen(
                 }
 
                 val hasDyn = Build.VERSION.SDK_INT >= 31
-                val toggleCount = if (hasDyn) 3 else 2
+                val toggleCount = if (hasDyn) 4 else 3
                 var idx = 0
                 if (hasDyn) {
                     val reveal = LocalThemeReveal.current
@@ -273,6 +273,18 @@ fun SettingsScreen(
                         PixelSwitch(
                             checked = s.hapticEnabled,
                             onCheckedChange = { on -> vm.updateSettings { it.copy(hapticEnabled = on) } },
+                        )
+                    },
+                )
+                SettingRow(
+                    i = idx++, n = toggleCount,
+                    icon = Sym.TravelExplore, iconColor = Safe,
+                    title = "Sub-agents",
+                    subtitle = "Let the AI delegate read-only research (extra requests are billed)",
+                    trailing = {
+                        PixelSwitch(
+                            checked = s.subAgentsEnabled,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(subAgentsEnabled = on) } },
                         )
                     },
                 )

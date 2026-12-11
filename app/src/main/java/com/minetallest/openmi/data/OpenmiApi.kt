@@ -410,12 +410,16 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         model: String,
         messages: List<JsonObject>,
         reasoningEffort: String = "auto",
+        allowedTools: List<String>? = null,
     ): JsonObject {
         val effort = normalizeReasoningEffort(reasoningEffort)
         return buildJsonObject {
             put("model", model)
             if (effort != "auto") {
                 put("reasoning_effort", effort)
+            }
+            if (allowedTools != null) {
+                putJsonArray("allowed_tools") { allowedTools.forEach { add(it) } }
             }
             putJsonArray("messages") { messages.forEach { add(it) } }
         }
@@ -426,9 +430,10 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         model: String,
         messages: List<JsonObject>,
         reasoningEffort: String = "auto",
+        allowedTools: List<String>? = null,
         onEvent: suspend (ChatStreamEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val payload = buildChatPayload(model, messages, reasoningEffort).toString()
+        val payload = buildChatPayload(model, messages, reasoningEffort, allowedTools).toString()
 
         val req = authedRequest("$baseUrl/functions/v1/chat", accessToken)
             .header("Accept", "text/event-stream")

@@ -33,6 +33,10 @@ Licensed under **GNU GPL-3.0**.
 
 ---
 
+## Read-only sub-agents (explore)
+
+When the model calls `spawn_agent`, Openmi runs a headless `explore` sub-agent with a fresh history and a read-only tool allowlist (`read_file`, `list_dir`, `grep`, `glob`, `web_fetch`). Up to 5 sub-agents run in parallel per turn, each with capped tool output and history, and a tool-free final summary if it runs out of budget. The model may pass an optional `context` string. Only the final summary returns to the main agent. Sub-agents can be turned off in Settings (each child request is billed). `worker` sub-agents and nested spawns are refused on Android.
+
 ## Building Locally
 
 Requires **JDK 21** and Android SDK (API 36 + NDK `28.2.13676358`).
