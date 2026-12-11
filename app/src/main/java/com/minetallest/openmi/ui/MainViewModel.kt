@@ -1268,9 +1268,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         isAgentRunning = true
         agentJob = viewModelScope.launch {
+            var wasCancelled = false
             try {
                 runAgentLoop(convId)
             } catch (e: kotlinx.coroutines.CancellationException) {
+                wasCancelled = true
                 throw e
             } catch (e: Exception) {
                 val errMsg = ChatMessage(
@@ -1281,8 +1283,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 updateConversation(convId, persist = true) { c -> c.copy(messages = c.messages + errMsg) }
             } finally {
                 isAgentRunning = false
-                refreshAccountData()
+                if (wasCancelled) {
+                    // Give the server's abort handler a moment to commit partial turn usage before fetching credits.
+                    viewModelScope.launch {
+                        delay(700)
+                        refreshCreditsOnly()
+                    }
+                } else {
+                    refreshAccountData()
+                }
             }
+        }
+    }
+
+    private fun applyTurnUsage(done: ChatStreamEvent.Done) {
+        val hasServerBalance = done.passQuotaRemaining != null || done.quotaWallet != null || done.debtUnits != null
+        if (hasServerBalance) {
+            credits = credits.copy(
+                passQuotaRemaining = done.passQuotaRemaining ?: credits.passQuotaRemaining,
+                quotaWallet = done.quotaWallet ?: credits.quotaWallet,
+                debtUnits = done.debtUnits ?: credits.debtUnits,
+            )
+        } else {
+            refreshCreditsOnly()
+        }
+    }
+
+    private fun refreshCreditsOnly() {
+        if (!session.value.isSignedIn) return
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.fetchCredits(token)
+            }.onSuccess { credits = it }
         }
     }
 
@@ -1411,6 +1444,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (m.content.isNotBlank() && !m.content.endsWith("\n\n")) m.copy(content = m.content + "\n\n") else m
                 }
             }
+
+            override fun onTurnUsage(done: ChatStreamEvent.Done) {
+                applyTurnUsage(done)
+            }
         }
 
         try {
@@ -1484,6 +1521,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val progressHooks = object : AgentHooks {
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
                 onProgress("→ $summary ${preview.take(100)}")
+            }
+
+            override fun onTurnUsage(done: ChatStreamEvent.Done) {
+                applyTurnUsage(done)
             }
         }
         val result = child.run(messages, cfg, progressHooks)

@@ -273,7 +273,13 @@ sealed interface ChatStreamEvent {
     data class ThinkingDelta(val text: String) : ChatStreamEvent
     data class TextDelta(val text: String) : ChatStreamEvent
     data class ToolCall(val callId: String, val toolName: String, val arguments: JsonObject) : ChatStreamEvent
-    data class Done(val finishReason: String?) : ChatStreamEvent
+    data class Done(
+        val finishReason: String?,
+        val chargedUnits: Long? = null,
+        val passQuotaRemaining: Long? = null,
+        val quotaWallet: Long? = null,
+        val debtUnits: Long? = null,
+    ) : ChatStreamEvent
     data class Error(val code: String, val message: String) : ChatStreamEvent
 }
 
@@ -411,7 +417,7 @@ data class AdminAppSettings(
     val models: List<AdminModelEntry> = emptyList(),
 )
 
-/** Helper to format large token counts cleanly (e.g. 1,000,000 -> "1.0M", 250,000 -> "250K"). */
+/** Helper to format large token counts cleanly (e.g. 1,000,000 -> "1.00M", 250,000 -> "250.0K"). */
 fun formatTokens(units: Long): String {
     val abs = kotlin.math.abs(units)
     val sign = if (units < 0) "-" else ""
@@ -424,6 +430,23 @@ fun formatTokens(units: Long): String {
         else -> "$sign$abs"
     }
 }
+
+/**
+ * Higher-precision formatter for live user token balances so per-turn deductions
+ * of ~1k+ tokens visibly tick down immediately (e.g. 1.000M -> 0.996M).
+ */
+fun formatTokenBalance(units: Long): String {
+    val abs = kotlin.math.abs(units)
+    val sign = if (units < 0) "-" else ""
+    return when {
+        abs >= 1_000_000L -> "$sign${String.format(java.util.Locale.US, "%.3f", abs / 1_000_000.0)}M"
+        abs >= 1_000L -> "$sign${String.format(java.util.Locale.US, "%.1f", abs / 1_000.0)}K"
+        else -> "$sign$abs"
+    }
+}
+
+/** Exact comma-separated token count (e.g. "942,048"). */
+fun formatExactTokens(units: Long): String = String.format(java.util.Locale.US, "%,d", units)
 
 /** Provider presets for easy configuration in Admin Panel and user BYOK settings. */
 val AI_PROVIDER_PRESETS: List<Pair<String, String>> = listOf(

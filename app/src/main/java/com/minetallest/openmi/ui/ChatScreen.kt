@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.minetallest.openmi.data.Announcement
 import com.minetallest.openmi.data.ChatMessage
 import com.minetallest.openmi.data.ToolExecutionItem
+import com.minetallest.openmi.data.formatTokenBalance
 import com.minetallest.openmi.data.formatTokens
 import com.minetallest.openmi.data.normalizeReasoningEffort
 import com.minetallest.openmi.data.reasoningEffortOption
@@ -359,7 +360,7 @@ fun ChatScreen(
                             ) {
                                 Icon(Sym.Bolt, null, tint = cs.primary, modifier = Modifier.size(15.dp))
                                 Text(
-                                    formatTokens(vm.credits.totalAvailableUnits),
+                                    formatTokenBalance(vm.credits.totalAvailableUnits),
                                     style = MaterialTheme.typography.labelMediumEmphasized,
                                     color = cs.onSurface,
                                 )
@@ -812,7 +813,7 @@ fun ChatScreen(
                             ) {
                                 Icon(Sym.Bolt, null, tint = cs.primary, modifier = Modifier.size(14.dp))
                                 Text(
-                                    formatTokens(vm.credits.totalAvailableUnits),
+                                    formatTokenBalance(vm.credits.totalAvailableUnits),
                                     style = MaterialTheme.typography.labelMediumEmphasized,
                                     color = cs.onSurface,
                                 )

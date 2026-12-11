@@ -33,6 +33,8 @@ interface AgentHooks {
     fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {}
     /** Called after a turn that produced text and ran tools. */
     fun onTurnEnd() {}
+    /** Called when a turn finishes streaming with server-reported usage/balance. */
+    fun onTurnUsage(done: ChatStreamEvent.Done) {}
 
     object None : AgentHooks
 }
@@ -63,7 +65,7 @@ class OpenmiAgentRunner(
                     is ChatStreamEvent.TextDelta -> { text.append(ev.text); hooks.onText(ev.text) }
                     is ChatStreamEvent.ToolCall -> calls += ev
                     is ChatStreamEvent.Error -> error = ev.message
-                    is ChatStreamEvent.Done -> Unit
+                    is ChatStreamEvent.Done -> hooks.onTurnUsage(ev)
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {

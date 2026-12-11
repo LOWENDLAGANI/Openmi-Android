@@ -493,7 +493,13 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 }
                 ChatStreamEvent.ToolCall(callId, toolName, argsObj)
             }
-            "done" -> ChatStreamEvent.Done(obj["finish_reason"]?.jsonPrimitive?.contentOrNull)
+            "done" -> ChatStreamEvent.Done(
+                finishReason = obj["finish_reason"]?.jsonPrimitive?.contentOrNull,
+                chargedUnits = obj["charged_units"]?.jsonPrimitive?.longOrNull,
+                passQuotaRemaining = obj["pass_quota_remaining"]?.jsonPrimitive?.longOrNull,
+                quotaWallet = obj["quota_wallet"]?.jsonPrimitive?.longOrNull,
+                debtUnits = obj["debt_units"]?.jsonPrimitive?.longOrNull,
+            )
             "error" -> ChatStreamEvent.Error(
                 code = obj["code"]?.jsonPrimitive?.contentOrNull ?: "error",
                 message = obj["message"]?.jsonPrimitive?.contentOrNull ?: "Unknown stream error",

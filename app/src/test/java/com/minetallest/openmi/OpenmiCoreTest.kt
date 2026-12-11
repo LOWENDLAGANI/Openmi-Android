@@ -6,6 +6,8 @@ import com.minetallest.openmi.data.ChatStreamEvent
 import com.minetallest.openmi.data.CreditStatus
 import com.minetallest.openmi.data.CustomPalette
 import com.minetallest.openmi.data.OpenmiApi
+import com.minetallest.openmi.data.formatExactTokens
+import com.minetallest.openmi.data.formatTokenBalance
 import com.minetallest.openmi.data.formatTokens
 import com.minetallest.openmi.termux.OpenmiShellEngine
 import com.minetallest.openmi.ui.PALETTES
@@ -27,6 +29,14 @@ class OpenmiCoreTest {
         assertEquals("15.0M", formatTokens(15_000_000L))
         assertEquals("250.0K", formatTokens(250_000L))
         assertEquals("42", formatTokens(42L))
+    }
+
+    @Test
+    fun `formatTokenBalance and formatExactTokens show fine-grained deductions`() {
+        assertEquals("1.000M", formatTokenBalance(1_000_000L))
+        assertEquals("14.994M", formatTokenBalance(14_994_000L))
+        assertEquals("996.5K", formatTokenBalance(996_500L))
+        assertEquals("942,048", formatExactTokens(942_048L))
     }
 
     @Test
@@ -60,8 +70,16 @@ class OpenmiCoreTest {
         assertEquals("run_command", toolCall.toolName)
         assertEquals("ls -la", toolCall.arguments["command"]?.jsonPrimitive?.content)
 
-        val done = api.parseSseEvent("""{"type":"done","finish_reason":"stop"}""")
+        val done = api.parseSseEvent(
+            """{"type":"done","finish_reason":"stop","charged_units":3500,"pass_quota_remaining":2496500,"quota_wallet":1000000,"debt_units":0}""",
+        )
         assertTrue(done is ChatStreamEvent.Done)
+        val doneEv = done as ChatStreamEvent.Done
+        assertEquals("stop", doneEv.finishReason)
+        assertEquals(3500L, doneEv.chargedUnits)
+        assertEquals(2_496_500L, doneEv.passQuotaRemaining)
+        assertEquals(1_000_000L, doneEv.quotaWallet)
+        assertEquals(0L, doneEv.debtUnits)
 
         val err = api.parseSseEvent("""{"type":"error","code":"rate_limited","message":"Slow down"}""")
         assertTrue(err is ChatStreamEvent.Error)

@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.data.CurrencyManager
 import com.minetallest.openmi.data.PaymentIntentInfo
 import com.minetallest.openmi.data.PlanInfo
+import com.minetallest.openmi.data.formatExactTokens
+import com.minetallest.openmi.data.formatTokenBalance
 import com.minetallest.openmi.data.formatTokens
 import kotlinx.coroutines.delay
 
@@ -191,11 +193,18 @@ fun PlansScreen(
                         }
                     }
 
-                    Text(
-                        formatTokens(c.totalAvailableUnits),
-                        style = MaterialTheme.typography.displayMediumEmphasized,
-                        color = cs.onPrimaryContainer,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            formatTokenBalance(c.totalAvailableUnits),
+                            style = MaterialTheme.typography.displayMediumEmphasized,
+                            color = cs.onPrimaryContainer,
+                        )
+                        Text(
+                            "${formatExactTokens(c.totalAvailableUnits)} tokens available",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onPrimaryContainer.copy(alpha = 0.8f),
+                        )
+                    }
 
                     if (c.passQuotaTotal > 0) {
                         var animReady by remember { mutableStateOf(false) }
@@ -208,7 +217,7 @@ fun PlansScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
-                                    "Active Pass Bundle: ${formatTokens(c.passQuotaRemaining)} / ${formatTokens(c.passQuotaTotal)}",
+                                    "Active Pass Bundle: ${formatTokenBalance(c.passQuotaRemaining)} / ${formatTokens(c.passQuotaTotal)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = cs.onPrimaryContainer.copy(alpha = 0.9f),
                                 )
@@ -230,7 +239,7 @@ fun PlansScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
                             Text("Free / Non-Expiring Wallet", style = MaterialTheme.typography.labelSmall, color = cs.onPrimaryContainer.copy(alpha = 0.78f))
-                            Text(formatTokens(c.quotaWallet), style = MaterialTheme.typography.titleMediumEmphasized, color = cs.onPrimaryContainer)
+                            Text(formatTokenBalance(c.quotaWallet), style = MaterialTheme.typography.titleMediumEmphasized, color = cs.onPrimaryContainer)
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("Reward Coins", style = MaterialTheme.typography.labelSmall, color = cs.onPrimaryContainer.copy(alpha = 0.78f))

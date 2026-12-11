@@ -47,6 +47,7 @@ import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
 import com.minetallest.openmi.data.LinkedIdentity
 import com.minetallest.openmi.data.REASONING_EFFORT_OPTIONS
 import com.minetallest.openmi.data.ReceiptFileDraft
+import com.minetallest.openmi.data.formatTokenBalance
 import com.minetallest.openmi.data.formatTokens
 import com.minetallest.openmi.data.normalizeReasoningEffort
 import com.minetallest.openmi.update.UpdateState
@@ -870,7 +871,7 @@ private fun AccountQuickSheet(
         i = 0, n = 5,
         icon = Sym.AccountBalanceWallet, iconColor = Safe,
         title = "Tokens & Plans",
-        subtitle = "${formatTokens(vm.credits.totalAvailableUnits)} · ${vm.credits.plan.uppercase()}",
+        subtitle = "${formatTokenBalance(vm.credits.totalAvailableUnits)} · ${vm.credits.plan.uppercase()}",
         onClick = { close(); vm.overlay = OverlayScreen.PLANS },
     )
     SettingRow(

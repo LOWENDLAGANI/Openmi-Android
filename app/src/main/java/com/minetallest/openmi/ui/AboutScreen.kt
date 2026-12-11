@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import com.minetallest.openmi.BuildConfig
+import com.minetallest.openmi.data.formatTokenBalance
 import com.minetallest.openmi.data.formatTokens
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -115,7 +116,7 @@ fun AboutScreen(
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(formatTokens(c.totalAvailableUnits) + " tokens", style = MaterialTheme.typography.titleLargeEmphasized, color = fg)
+                    Text(formatTokenBalance(c.totalAvailableUnits) + " tokens", style = MaterialTheme.typography.titleLargeEmphasized, color = fg)
                     Text(c.plan.uppercase(), style = MaterialTheme.typography.labelMedium, color = fg.copy(alpha = 0.85f))
                 }
                 Icon(Sym.ChevronRight, null, tint = fg)
@@ -181,7 +182,7 @@ fun AboutScreen(
                 i = 1, n = 3,
                 icon = Sym.AccountBalanceWallet, iconColor = Safe,
                 title = "Tokens & Plans",
-                subtitle = "${formatTokens(vm.credits.totalAvailableUnits)} · ${vm.credits.plan.uppercase()}",
+                subtitle = "${formatTokenBalance(vm.credits.totalAvailableUnits)} · ${vm.credits.plan.uppercase()}",
                 onClick = { vm.overlay = OverlayScreen.PLANS },
             )
             SettingRow(
