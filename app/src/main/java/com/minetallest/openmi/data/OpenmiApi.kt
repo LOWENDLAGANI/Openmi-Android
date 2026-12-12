@@ -794,6 +794,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                         put("credit_cost", m.creditCost)
                         put("paid_only", m.paidOnly || m.ultraOnly)
                         put("ultra_only", m.ultraOnly)
+                        m.supportsVision?.let { put("supports_vision", it) }
                     }
                 }
             }

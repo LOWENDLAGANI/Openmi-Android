@@ -1467,7 +1467,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text(m.displayName.ifBlank { m.label.ifBlank { m.id } }, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            "${m.id} · ${m.tokenMultiplier}x · ${if (m.ultraOnly) "Ultra Only" else if (m.paidOnly) "Paid+" else "Free"}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
+                            "${m.id} · ${m.tokenMultiplier}x · ${if (m.ultraOnly) "Ultra Only" else if (m.paidOnly) "Paid+" else "Free"}${if (m.isVisionCapable) " · Vision" else ""}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                             maxLines = 1,
@@ -1510,6 +1510,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                                 put("credit_cost", m.creditCost)
                                 put("paid_only", m.paidOnly || m.ultraOnly)
                                 put("ultra_only", m.ultraOnly)
+                                m.supportsVision?.let { put("supports_vision", it) }
                             }
                         }
                     }
@@ -1540,6 +1541,9 @@ private fun AdminAiTab(vm: MainViewModel) {
                         else -> "free"
                     }
                 )
+            }
+            var supportsVision by remember(existing) {
+                mutableStateOf(existing?.isVisionCapable ?: false)
             }
 
             SheetTitle(
@@ -1580,6 +1584,15 @@ private fun AdminAiTab(vm: MainViewModel) {
                 Choice(on = minPlan == "paid", label = "Paid+") { minPlan = "paid" }
                 Choice(on = minPlan == "ultra", label = "Ultra Only") { minPlan = "ultra" }
             }
+            Spacer(Modifier.height(10.dp))
+            SettingRow(
+                i = 0, n = 1,
+                icon = Sym.Image,
+                iconColor = if (supportsVision) cs.primary else cs.onSurfaceVariant,
+                title = "Supports Vision (Pictures)",
+                subtitle = if (supportsVision) "Users can attach photos & screenshots" else "Text & code files only",
+                trailing = { Switch(checked = supportsVision, onCheckedChange = { supportsVision = it }) },
+            )
             Spacer(Modifier.height(12.dp))
             CtaButton(
                 text = if (existing == null) "Add to Catalog" else "Update Model",
@@ -1598,6 +1611,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                         tokenMultiplier = multiplier.toDoubleOrNull() ?: 1.0,
                         paidOnly = minPlan == "paid" || minPlan == "ultra",
                         ultraOnly = minPlan == "ultra",
+                        supportsVision = supportsVision,
                     )
                     val editIdx = editingModelIndex
                     modelsList = if (editIdx != null && editIdx in modelsList.indices) {

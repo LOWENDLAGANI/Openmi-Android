@@ -130,8 +130,66 @@ data class ModelInfo(
     val description: String? = null,
     @SerialName("is_byok") val isByok: Boolean = false,
     @SerialName("provider_name") val providerName: String? = null,
+    @SerialName("supports_vision") val supportsVision: Boolean? = null,
 ) {
     val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: label.ifBlank { id }
+    val isVisionCapable: Boolean
+        get() = isVisionModel(
+            modelId = id,
+            label = label,
+            displayName = displayName,
+            explicitSupportsVision = supportsVision,
+            isByok = isByok,
+        )
+}
+
+/**
+ * Determines whether a model can accept inline image attachments (`image_url`).
+ * Respects explicit backend `supports_vision` metadata when present, and falls back
+ * to a curated family matcher for managed & BYOK models.
+ */
+fun isVisionModel(
+    modelId: String,
+    label: String = "",
+    displayName: String? = null,
+    explicitSupportsVision: Boolean? = null,
+    isByok: Boolean = false,
+): Boolean {
+    if (explicitSupportsVision != null) return explicitSupportsVision
+    val rawId = modelId.trim().lowercase()
+    val normId = if (rawId.startsWith("byok:")) rawId.substringAfterLast(':') else rawId
+    val haystack = listOf(normId, label.lowercase(), displayName.orEmpty().lowercase()).joinToString(" ")
+
+    if (normId.isBlank() || normId == "openmi-default") return true
+
+    // Explicit vision/multimodal tokens always win
+    val explicitVisionTokens = listOf("vision", "-vl", "_vl", " vl", "multimodal", "omni", "pixtral", "llava", "internvl", "qvq")
+    if (explicitVisionTokens.any { haystack.contains(it) }) return true
+
+    // Known text-only models that reject image_url payloads
+    val textOnlyTokens = listOf(
+        "deepseek-r1", "deepseek-reasoner", "deepseek-chat", "deepseek-coder", "deepseek-v3", "deepseek-v2",
+        "qwen2.5-coder", "qwen-2.5-coder", "qwen3-coder", "codestral", "mixtral",
+        "llama-3.1", "llama-3.3", "llama-3-", "llama3-",
+        "o1-mini", "o3-mini", "gpt-3.5", "command-r", "phi-3", "phi-4-mini",
+        "gemma-2-", "mistral-7b", "mistral-nemo",
+    )
+    if (textOnlyTokens.any { haystack.contains(it) }) return false
+
+    // Known multimodal / vision-capable families
+    val visionFamilies = listOf(
+        "gpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "gpt-4-turbo", "o1", "o3", "o4-mini",
+        "claude-3", "claude-4", "claude-sonnet", "claude-opus", "claude-haiku",
+        "gemini-1.5", "gemini-2", "gemini-2.5", "gemini-3", "gemini-flash", "gemini-pro",
+        "llama-3.2-11b", "llama-3.2-90b", "llama-4",
+        "grok-2", "grok-3", "grok-4",
+        "glm-4v", "glm-4.5v", "kimi-k2.5", "kimi-vl",
+        "mistral-small-3.1", "mistral-medium-3", "mistral-large-3",
+    )
+    if (visionFamilies.any { haystack.contains(it) }) return true
+
+    // Allow BYOK custom models by default unless they matched a known text-only family above
+    return isByok
 }
 
 @Serializable
@@ -242,12 +300,27 @@ data class ToolExecutionItem(
 )
 
 @Serializable
+data class ChatAttachment(
+    val id: String,
+    val kind: String, // "image" | "file"
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0L,
+    val localPath: String = "",
+    val textPreview: String = "",
+    val truncated: Boolean = false,
+) {
+    val isImage: Boolean get() = kind == "image"
+}
+
+@Serializable
 data class ChatMessage(
     val id: String,
     val role: String, // user | assistant | system
     val content: String = "",
     val thinking: String = "",
     val tools: List<ToolExecutionItem> = emptyList(),
+    val attachments: List<ChatAttachment> = emptyList(),
     val isStreaming: Boolean = false,
     val error: String? = null,
     val timestampMs: Long = System.currentTimeMillis(),
@@ -386,7 +459,17 @@ data class AdminModelEntry(
     @SerialName("credit_cost") val creditCost: Int = 3,
     @SerialName("paid_only") val paidOnly: Boolean = false,
     @SerialName("ultra_only") val ultraOnly: Boolean = false,
-)
+    @SerialName("supports_vision") val supportsVision: Boolean? = null,
+) {
+    val isVisionCapable: Boolean
+        get() = isVisionModel(
+            modelId = id,
+            label = label,
+            displayName = displayName,
+            explicitSupportsVision = supportsVision,
+            isByok = false,
+        )
+}
 
 @Serializable
 data class AdminAppSettings(
@@ -486,5 +569,15 @@ fun normalizeReasoningEffort(raw: String?): String = when (raw?.trim()?.lowercas
 fun reasoningEffortOption(raw: String?): ReasoningEffortOption {
     val norm = normalizeReasoningEffort(raw)
     return REASONING_EFFORT_OPTIONS.firstOrNull { it.id == norm } ?: REASONING_EFFORT_OPTIONS.first()
+}
+
+/** Human-readable file size formatter (e.g. "512 B", "14.2 KB", "1.8 MB"). */
+fun formatFileSize(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L)
+    return when {
+        b >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", b / (1024.0 * 1024.0))
+        b >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", b / 1024.0)
+        else -> "$b B"
+    }
 }
 

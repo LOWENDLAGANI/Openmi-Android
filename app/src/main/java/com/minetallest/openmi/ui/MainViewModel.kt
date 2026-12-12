@@ -167,6 +167,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var activeTodos by mutableStateOf<List<TodoItem>>(emptyList())
         private set
+    var pendingChatAttachments by mutableStateOf<List<ChatAttachment>>(emptyList())
+        private set
+    var isPreparingAttachment by mutableStateOf(false)
+        private set
     private var agentJob: Job? = null
 
     // Terminal service binding
@@ -1205,8 +1209,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ensureActiveConversation()
     }
 
+    fun activeModelInfo(): ModelInfo? {
+        val id = settings.value.selectedModel.ifBlank { "openmi-default" }
+        return models.firstOrNull { it.id == id }
+    }
+
+    fun isActiveModelVisionCapable(): Boolean {
+        val m = activeModelInfo()
+        return m?.isVisionCapable ?: isVisionModel(settings.value.selectedModel)
+    }
+
+    fun stageChatAttachmentsFromUris(uris: List<Uri>, forceImages: Boolean = false) {
+        if (uris.isEmpty()) return
+        val remaining = (ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE - pendingChatAttachments.size).coerceAtLeast(0)
+        if (remaining <= 0) {
+            haptic(H.WARNING)
+            showToast("You can attach up to ${ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE} items per message.")
+            return
+        }
+        val toProcess = uris.take(remaining)
+        viewModelScope.launch {
+            isPreparingAttachment = true
+            val added = mutableListOf<ChatAttachment>()
+            var lastError: String? = null
+            for (uri in toProcess) {
+                ChatAttachmentStore.prepareFromUri(app, uri, forceImage = forceImages)
+                    .onSuccess { added += it }
+                    .onFailure { err -> lastError = err.message }
+            }
+            if (added.isNotEmpty()) {
+                pendingChatAttachments = (pendingChatAttachments + added).take(ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE)
+                haptic(H.SUCCESS)
+                val hasImages = added.any { it.isImage }
+                if (hasImages && !isActiveModelVisionCapable()) {
+                    showToast("Switch to a vision-capable model to send pictures.")
+                }
+            } else if (!lastError.isNullOrBlank()) {
+                haptic(H.ERROR)
+                showToast(lastError)
+            }
+            if (uris.size > remaining) {
+                showToast("Attached $remaining item(s) (max ${ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE} per message).")
+            }
+            isPreparingAttachment = false
+        }
+    }
+
+    fun stageChatCameraPhoto(file: File) {
+        if (pendingChatAttachments.size >= ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE) {
+            runCatching { file.delete() }
+            haptic(H.WARNING)
+            showToast("You can attach up to ${ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE} items per message.")
+            return
+        }
+        viewModelScope.launch {
+            isPreparingAttachment = true
+            ChatAttachmentStore.prepareFromCameraFile(app, file)
+                .onSuccess { att ->
+                    pendingChatAttachments = pendingChatAttachments + att
+                    haptic(H.SUCCESS)
+                    if (!isActiveModelVisionCapable()) {
+                        showToast("Switch to a vision-capable model to send pictures.")
+                    }
+                }
+                .onFailure { err ->
+                    haptic(H.ERROR)
+                    showToast(err.message ?: "Could not attach photo")
+                }
+            isPreparingAttachment = false
+        }
+    }
+
+    fun removePendingChatAttachment(id: String) {
+        val removed = pendingChatAttachments.firstOrNull { it.id == id }
+        pendingChatAttachments = pendingChatAttachments.filterNot { it.id == id }
+        if (removed != null && removed.localPath.isNotBlank()) {
+            runCatching { File(removed.localPath).delete() }
+        }
+        haptic(H.SELECTION)
+    }
+
+    fun clearPendingChatAttachments() {
+        val toDelete = pendingChatAttachments
+        pendingChatAttachments = emptyList()
+        toDelete.forEach { att ->
+            if (att.localPath.isNotBlank()) runCatching { File(att.localPath).delete() }
+        }
+    }
+
     fun createNewConversation(): ChatConversation {
         stopAgent()
+        clearPendingChatAttachments()
         val conv = ChatConversation(
             id = UUID.randomUUID().toString(),
             title = "New Chat",
@@ -1269,12 +1362,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendMessage(prompt: String) {
         val clean = prompt.trim()
-        if (clean.isBlank() || isAgentRunning) return
+        val staged = pendingChatAttachments
+        if ((clean.isBlank() && staged.isEmpty()) || isAgentRunning) return
+
+        if (staged.any { it.isImage } && !isActiveModelVisionCapable()) {
+            haptic(H.WARNING)
+            val label = activeModelInfo()?.shownName ?: settings.value.selectedModel
+            showToast("$label doesn't support images. Switch to a vision model or remove the picture.")
+            showModelSheet = true
+            return
+        }
 
         val conv = activeConversation()
         val convId = conv.id
-        val userMsg = ChatMessage(id = UUID.randomUUID().toString(), role = "user", content = clean)
-        val newTitle = if (conv.messages.isEmpty()) clean.take(42) else conv.title
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            role = "user",
+            content = clean,
+            attachments = staged,
+        )
+        pendingChatAttachments = emptyList()
+
+        val newTitle = if (conv.messages.isEmpty()) {
+            clean.ifBlank {
+                val first = staged.first()
+                if (first.isImage) "Image: ${first.displayName}" else "File: ${first.displayName}"
+            }.take(42)
+        } else {
+            conv.title
+        }
 
         updateConversation(convId, persist = true) { c ->
             c.copy(title = newTitle, messages = c.messages + userMsg)
@@ -1337,6 +1453,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val workspaceDir = activeWorkspaceDir()
         val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
         val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
+        val supportsVision = isActiveModelVisionCapable()
+        val maxImagesInHistory = if (credits.isPaid || credits.isUltra || activeModelInfo()?.isByok == true) 10 else 5
 
         // Build wire message history sent to /functions/v1/chat
         val wireMessages = mutableListOf<JsonObject>()
@@ -1345,8 +1463,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             put("content", toolExecutor.buildRuntimeSystemContext(workspaceDir) + "\n\n" + SubAgents.MAIN_AGENT_HINT)
         }
         val currentConv = conversations.value.firstOrNull { it.id == convId } ?: return
-        for (msg in currentConv.messages.takeLast(30)) {
-            if (msg.role == "user" || msg.role == "assistant") {
+        val recentMsgs = currentConv.messages.takeLast(30)
+
+        // Prioritize keeping full base64 images on the newest user messages within the plan image cap
+        val imageEnabledMsgIds = mutableSetOf<String>()
+        if (supportsVision) {
+            var remainingImages = maxImagesInHistory
+            for (msg in recentMsgs.asReversed()) {
+                if (msg.role != "user") continue
+                val imgCount = msg.attachments.count { it.isImage }
+                if (imgCount > 0 && imgCount <= remainingImages) {
+                    imageEnabledMsgIds += msg.id
+                    remainingImages -= imgCount
+                }
+            }
+        }
+
+        for (msg in recentMsgs) {
+            if (msg.role == "user") {
+                val wireMsg = ChatAttachmentStore.buildWireUserMessage(
+                    msg = msg,
+                    includeImages = supportsVision && msg.id in imageEnabledMsgIds,
+                )
+                if (wireMsg != null) wireMessages += wireMsg
+            } else if (msg.role == "assistant") {
                 val combined = buildString {
                     if (msg.content.isNotBlank()) append(msg.content)
                     if (msg.tools.isNotEmpty()) {

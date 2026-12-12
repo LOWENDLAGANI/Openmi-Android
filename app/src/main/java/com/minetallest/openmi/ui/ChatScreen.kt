@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -47,15 +48,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
 import com.minetallest.openmi.data.Announcement
+import com.minetallest.openmi.data.ChatAttachment
 import com.minetallest.openmi.data.ChatMessage
 import com.minetallest.openmi.data.ToolExecutionItem
+import com.minetallest.openmi.data.formatFileSize
 import com.minetallest.openmi.data.formatTokenBalance
 import com.minetallest.openmi.data.formatTokens
+import com.minetallest.openmi.data.isVisionModel
 import com.minetallest.openmi.data.normalizeReasoningEffort
 import com.minetallest.openmi.data.reasoningEffortOption
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 private val WAITING_LINES = listOf(
     "Thinking…",
@@ -105,7 +113,8 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var input by rememberSaveable { mutableStateOf("") }
-    var showComposerTools by remember { mutableStateOf(false) }
+    var showComposerSheet by remember { mutableStateOf(false) }
+    var previewImagePath by remember { mutableStateOf<String?>(null) }
     val seenIds = remember(activeConv?.id) { mutableSetOf<String>() }
 
     BackHandler(enabled = drawerState.isOpen) {
@@ -149,9 +158,14 @@ fun ChatScreen(
 
     fun send(text: String) {
         val clean = text.trim()
-        if (clean.isEmpty() || vm.isAgentRunning) return
+        val hasAttachments = vm.pendingChatAttachments.isNotEmpty()
+        if ((clean.isEmpty() && !hasAttachments) || vm.isAgentRunning) return
+        if (vm.pendingChatAttachments.any { it.isImage } && !vm.isActiveModelVisionCapable()) {
+            vm.sendMessage(clean)
+            return
+        }
         vm.haptic(H.LIGHT)
-        showComposerTools = false
+        showComposerSheet = false
         input = ""
         vm.sendMessage(clean)
     }
@@ -160,6 +174,9 @@ fun ChatScreen(
         vm.models.firstOrNull { it.id == s.selectedModel }
     }
     val activeModelLabel = activeModel?.shownName ?: s.selectedModel
+    val activeModelVisionCapable = remember(activeModel, s.selectedModel) {
+        activeModel?.isVisionCapable ?: isVisionModel(s.selectedModel)
+    }
 
     val greetingName = remember(session.displayName, session.email) {
         session.displayName.trim().substringBefore(' ').ifBlank {
@@ -629,6 +646,7 @@ fun ChatScreen(
                                 ) {
                                     ChatMessageBubble(
                                         msg = msg,
+                                        onPreviewImage = { path -> previewImagePath = path },
                                         onRunInTerminal = { code ->
                                             vm.haptic(H.MEDIUM)
                                             vm.terminalService.value?.ensureDefaultSession()?.write("$code\n")
@@ -663,7 +681,7 @@ fun ChatScreen(
                     }
                 }
 
-                // Bottom Area: Expandable Tools + Floating Pill Composer
+                // Bottom Area: Context Pills + Gemini/ChatGPT-Style Floating Pill Composer
                 Column(
                     Modifier
                         .readableWidth()
@@ -671,62 +689,6 @@ fun ChatScreen(
                         .padding(bottom = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Quick-Actions Tray toggled by '+' in the composer
-                    AnimatedVisibility(
-                        visible = showComposerTools,
-                        enter = expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(),
-                        exit = shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(),
-                    ) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ComposerQuickChip(
-                                icon = Sym.FileUpload,
-                                label = "Import",
-                                onClick = {
-                                    showComposerTools = false
-                                    android.pickFilesToImport(vm.activeWorkspaceDir())
-                                },
-                            )
-                            ComposerQuickChip(
-                                icon = Sym.Key,
-                                label = "BYOK",
-                                onClick = {
-                                    showComposerTools = false
-                                    vm.showByokSheet = true
-                                },
-                            )
-                            ComposerQuickChip(
-                                icon = Sym.Search,
-                                label = "Search",
-                                onClick = {
-                                    showComposerTools = false
-                                    vm.showSearchSheet = true
-                                },
-                            )
-                            ComposerQuickChip(
-                                icon = Sym.AutoAwesome,
-                                label = "Model",
-                                onClick = {
-                                    showComposerTools = false
-                                    vm.showModelSheet = true
-                                },
-                            )
-                            ComposerQuickChip(
-                                icon = Sym.Psychology,
-                                label = "Effort",
-                                onClick = {
-                                    showComposerTools = false
-                                    vm.showEffortSheet = true
-                                },
-                            )
-                        }
-                    }
-
                     // Compact context pills above the composer (Workspace + Effort + Tokens)
                     Row(
                         Modifier
@@ -821,10 +783,13 @@ fun ChatScreen(
                         }
                     }
 
-                    // Gemini-inspired Floating Pill Input Bar
+                    // Gemini / ChatGPT-inspired Floating Pill Input Bar with staged attachments
                     val busy = vm.isAgentRunning
+                    val staged = vm.pendingChatAttachments
+                    val hasStagedImages = staged.any { it.isImage }
+                    val visionMismatch = hasStagedImages && !activeModelVisionCapable
                     val plusRotation by animateFloatAsState(
-                        targetValue = if (showComposerTools) 45f else 0f,
+                        targetValue = if (showComposerSheet) 45f else 0f,
                         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                         label = "plus_rot",
                     )
@@ -840,7 +805,7 @@ fun ChatScreen(
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(30.dp),
+                        shape = RoundedCornerShape(28.dp),
                         color = composerBg,
                         shadowElevation = if (s.isOled) 0.dp else 6.dp,
                         border = composerBorder,
@@ -848,127 +813,591 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec()),
                     ) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            // '+' Quick actions toggle button
-                            Box(
-                                Modifier
-                                    .size(42.dp)
-                                    .springClick(CircleShape) { showComposerTools = !showComposerTools },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Sym.Add,
-                                    contentDescription = "Tools",
-                                    tint = if (showComposerTools) cs.primary else cs.onSurface,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .graphicsLayer { rotationZ = plusRotation },
-                                )
-                            }
-
-                            // Text input field
-                            BasicTextField(
-                                value = input,
-                                onValueChange = { input = it },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 28.dp)
-                                    .padding(vertical = 6.dp, horizontal = 2.dp),
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
-                                cursorBrush = SolidColor(cs.primary),
-                                maxLines = 5,
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.Sentences,
-                                    imeAction = ImeAction.Send,
-                                ),
-                                keyboardActions = KeyboardActions(onSend = { send(input) }),
-                                decorationBox = { field ->
-                                    Box(contentAlignment = Alignment.CenterStart) {
-                                        if (input.isEmpty()) {
-                                            Text(
-                                                "Ask Openmi",
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                color = cs.onSurfaceVariant.copy(alpha = 0.78f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        field()
-                                    }
-                                },
-                            )
-
-                            // Quick file import button when idle
+                        Column(Modifier.fillMaxWidth()) {
+                            // Staged image & file attachment preview strip
                             AnimatedVisibility(
-                                visible = input.isBlank() && !busy,
-                                enter = fadeIn() + expandHorizontally(),
-                                exit = fadeOut() + shrinkHorizontally(),
+                                visible = staged.isNotEmpty() || vm.isPreparingAttachment,
+                                enter = expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(),
+                                exit = shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(),
                             ) {
-                                Box(
+                                Row(
                                     Modifier
-                                        .size(38.dp)
-                                        .springClick(CircleShape) {
-                                            android.pickFilesToImport(vm.activeWorkspaceDir())
-                                        },
-                                    contentAlignment = Alignment.Center,
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        Sym.FileUpload,
-                                        contentDescription = "Import",
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                    staged.forEach { att ->
+                                        StagedAttachmentChip(
+                                            att = att,
+                                            onPreview = { if (att.isImage && att.localPath.isNotBlank()) previewImagePath = att.localPath },
+                                            onRemove = { vm.removePendingChatAttachment(att.id) },
+                                        )
+                                    }
+                                    if (vm.isPreparingAttachment) {
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = cs.surfaceContainerHighest,
+                                            modifier = Modifier.size(64.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(22.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = cs.primary,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
-                            // Primary circular Send / Stop pill button
-                            val canSend = busy || input.isNotBlank()
-                            Surface(
-                                onClick = {
-                                    if (busy) {
-                                        vm.haptic(H.LIGHT)
-                                        vm.stopAgent()
-                                    } else if (input.isNotBlank()) {
-                                        send(input)
-                                    }
-                                },
-                                enabled = canSend,
-                                shape = CircleShape,
-                                color = when {
-                                    busy -> cs.tertiaryContainer
-                                    input.isNotBlank() -> cs.primary
-                                    else -> cs.primaryContainer.copy(alpha = 0.72f)
-                                },
-                                modifier = Modifier.size(42.dp),
+                            // Inline warning when staged images don't match the current text-only model
+                            AnimatedVisibility(
+                                visible = visionMismatch,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut(),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    AnimatedContent(busy, label = "send_stop") { running ->
-                                        if (running) {
-                                            Box(
-                                                Modifier
-                                                    .size(13.dp)
-                                                    .clip(RoundedCornerShape(3.dp))
-                                                    .background(cs.onTertiaryContainer),
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.errorContainer.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Sym.ErrorOutline, null, tint = cs.onErrorContainer, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            "$activeModelLabel doesn't support pictures",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onErrorContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Surface(
+                                            onClick = { vm.haptic(H.SELECTION); vm.showModelSheet = true },
+                                            shape = Pill,
+                                            color = cs.error,
+                                        ) {
+                                            Text(
+                                                "Switch",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onError,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                             )
-                                        } else {
-                                            Icon(
-                                                Sym.ArrowUpward,
-                                                contentDescription = "Send",
-                                                tint = if (input.isNotBlank()) cs.onPrimary else cs.onPrimaryContainer,
-                                                modifier = Modifier.size(20.dp),
-                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                // Gemini / ChatGPT-style '+' attachment & tools selector button
+                                Surface(
+                                    onClick = {
+                                        vm.haptic(H.LIGHT)
+                                        showComposerSheet = true
+                                    },
+                                    shape = CircleShape,
+                                    color = if (showComposerSheet || staged.isNotEmpty()) {
+                                        cs.primaryContainer
+                                    } else {
+                                        cs.surfaceContainerHighest.copy(alpha = 0.78f)
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Sym.Add,
+                                            contentDescription = "Attach & tools",
+                                            tint = if (showComposerSheet || staged.isNotEmpty()) cs.onPrimaryContainer else cs.onSurface,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .graphicsLayer { rotationZ = plusRotation },
+                                        )
+                                    }
+                                }
+
+                                // Text input field
+                                BasicTextField(
+                                    value = input,
+                                    onValueChange = { input = it },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 28.dp)
+                                        .padding(vertical = 6.dp, horizontal = 2.dp),
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
+                                    cursorBrush = SolidColor(cs.primary),
+                                    maxLines = 5,
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Sentences,
+                                        imeAction = ImeAction.Send,
+                                    ),
+                                    keyboardActions = KeyboardActions(onSend = { send(input) }),
+                                    decorationBox = { field ->
+                                        Box(contentAlignment = Alignment.CenterStart) {
+                                            if (input.isEmpty()) {
+                                                Text(
+                                                    if (staged.isNotEmpty()) "Add a message…" else "Ask Openmi",
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    color = cs.onSurfaceVariant.copy(alpha = 0.78f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            field()
+                                        }
+                                    },
+                                )
+
+                                // Primary circular Send / Stop pill button
+                                val hasPayload = input.isNotBlank() || staged.isNotEmpty()
+                                val canSend = busy || (hasPayload && !vm.isPreparingAttachment)
+                                Surface(
+                                    onClick = {
+                                        if (busy) {
+                                            vm.haptic(H.LIGHT)
+                                            vm.stopAgent()
+                                        } else if (hasPayload) {
+                                            send(input)
+                                        }
+                                    },
+                                    enabled = canSend,
+                                    shape = CircleShape,
+                                    color = when {
+                                        busy -> cs.tertiaryContainer
+                                        hasPayload -> cs.primary
+                                        else -> cs.primaryContainer.copy(alpha = 0.72f)
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AnimatedContent(busy, label = "send_stop") { running ->
+                                            if (running) {
+                                                Box(
+                                                    Modifier
+                                                        .size(13.dp)
+                                                        .clip(RoundedCornerShape(3.dp))
+                                                        .background(cs.onTertiaryContainer),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Sym.ArrowUpward,
+                                                    contentDescription = "Send",
+                                                    tint = if (hasPayload) cs.onPrimary else cs.onPrimaryContainer,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showComposerSheet) {
+        ComposerAttachmentSheet(
+            vm = vm,
+            android = android,
+            activeModelLabel = activeModelLabel,
+            activeModelVisionCapable = activeModelVisionCapable,
+            onDismiss = { showComposerSheet = false },
+        )
+    }
+
+    previewImagePath?.let { path ->
+        ImageLightboxDialog(
+            imagePath = path,
+            onDismiss = { previewImagePath = null },
+        )
+    }
+}
+
+/** Gemini & ChatGPT-inspired '+' attachment & tools selector sheet. */
+@Composable
+private fun ComposerAttachmentSheet(
+    vm: MainViewModel,
+    android: AndroidBridge,
+    activeModelLabel: String,
+    activeModelVisionCapable: Boolean,
+    onDismiss: () -> Unit,
+) = OpenmiSheet(onDismiss) {
+    val cs = MaterialTheme.colorScheme
+    val s = LocalSettings.current
+    val close = LocalSheetClose.current
+    val effortOpt = remember(s.reasoningEffort) { reasoningEffortOption(s.reasoningEffort) }
+    val projectName = remember(s.activeWorkspacePath, s.savedProjects) { vm.activeProjectName(s) }
+
+    // Top row: 3 signature Gemini/ChatGPT media & file tiles (Camera, Photos, Files)
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SelectorMediaTile(
+            icon = Sym.PhotoCamera,
+            title = "Camera",
+            subtitle = if (activeModelVisionCapable) "Take photo" else "Vision only",
+            enabled = activeModelVisionCapable,
+            modifier = Modifier.weight(1f),
+            onClick = {
+                if (!activeModelVisionCapable) {
+                    vm.haptic(H.WARNING)
+                    vm.showToast("$activeModelLabel doesn't support images — pick a Vision model")
+                    close()
+                    vm.showModelSheet = true
+                } else {
+                    vm.haptic(H.LIGHT)
+                    close()
+                    android.captureChatPhoto()
+                }
+            },
+        )
+        SelectorMediaTile(
+            icon = Sym.Image,
+            title = "Photos",
+            subtitle = if (activeModelVisionCapable) "Gallery" else "Vision only",
+            enabled = activeModelVisionCapable,
+            modifier = Modifier.weight(1f),
+            onClick = {
+                if (!activeModelVisionCapable) {
+                    vm.haptic(H.WARNING)
+                    vm.showToast("$activeModelLabel doesn't support images — pick a Vision model")
+                    close()
+                    vm.showModelSheet = true
+                } else {
+                    vm.haptic(H.LIGHT)
+                    close()
+                    android.pickChatImages()
+                }
+            },
+        )
+        SelectorMediaTile(
+            icon = Sym.Upload,
+            title = "Files",
+            subtitle = "Code & docs",
+            enabled = true,
+            modifier = Modifier.weight(1f),
+            onClick = {
+                vm.haptic(H.LIGHT)
+                close()
+                android.pickChatFiles()
+            },
+        )
+    }
+
+    if (!activeModelVisionCapable) {
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            onClick = {
+                vm.haptic(H.SELECTION)
+                close()
+                vm.showModelSheet = true
+            },
+            shape = RoundedCornerShape(16.dp),
+            color = cs.tertiaryContainer.copy(alpha = 0.72f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Sym.Image, null, tint = cs.onTertiaryContainer, modifier = Modifier.size(16.dp))
+                Text(
+                    "$activeModelLabel is text-only. Tap to switch to a vision model for pictures.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onTertiaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(Sym.ChevronRight, null, tint = cs.onTertiaryContainer, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+
+    Spacer(Modifier.height(14.dp))
+
+    // Grouped chat tools & actions list
+    data class SheetToolAction(
+        val icon: ImageVector,
+        val title: String,
+        val subtitle: String,
+        val onClick: () -> Unit,
+    )
+    val actions = listOf(
+        SheetToolAction(
+            icon = Sym.FolderOpen,
+            title = "Import to workspace",
+            subtitle = "Copy files into $projectName",
+            onClick = {
+                close()
+                android.pickFilesToImport(vm.activeWorkspaceDir())
+            },
+        ),
+        SheetToolAction(
+            icon = Sym.AutoAwesome,
+            title = "Model",
+            subtitle = "$activeModelLabel · ${if (activeModelVisionCapable) "Vision supported" else "Text only"}",
+            onClick = {
+                close()
+                vm.showModelSheet = true
+            },
+        ),
+        SheetToolAction(
+            icon = Sym.Psychology,
+            title = "Reasoning effort",
+            subtitle = effortOpt.label,
+            onClick = {
+                close()
+                vm.showEffortSheet = true
+            },
+        ),
+        SheetToolAction(
+            icon = Sym.Key,
+            title = "BYOK providers",
+            subtitle = "Custom API keys & models",
+            onClick = {
+                close()
+                vm.showByokSheet = true
+            },
+        ),
+        SheetToolAction(
+            icon = Sym.Search,
+            title = "Search chats",
+            subtitle = "Find messages across conversations",
+            onClick = {
+                close()
+                vm.showSearchSheet = true
+            },
+        ),
+    )
+
+    actions.forEachIndexed { idx, action ->
+        GroupItem(idx, actions.size, onClick = action.onClick) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TonalIcon(action.icon, cs.primary)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        action.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        action.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(Sym.ChevronRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+        }
+        if (idx < actions.lastIndex) Spacer(Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun SelectorMediaTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        color = if (enabled) cs.surfaceContainerHigh else cs.surfaceContainerHigh.copy(alpha = 0.55f),
+        modifier = modifier,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp, horizontal = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (enabled) cs.primaryContainer else cs.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = title,
+                    tint = if (enabled) cs.onPrimaryContainer else cs.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLargeEmphasized,
+                color = if (enabled) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.72f),
+                maxLines = 1,
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (enabled) cs.onSurfaceVariant else cs.error.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StagedAttachmentChip(
+    att: ChatAttachment,
+    onPreview: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    if (att.isImage) {
+        Box(Modifier.size(64.dp)) {
+            Surface(
+                onClick = onPreview,
+                shape = RoundedCornerShape(16.dp),
+                color = cs.surfaceContainerHighest,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                AsyncImage(
+                    model = File(att.localPath),
+                    contentDescription = att.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Surface(
+                onClick = onRemove,
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .size(20.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Sym.Close, "Remove", tint = Color.White, modifier = Modifier.size(12.dp))
+                }
+            }
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = cs.surfaceContainerHighest,
+            modifier = Modifier.height(64.dp).widthIn(min = 136.dp, max = 210.dp),
+        ) {
+            Row(
+                Modifier.padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cs.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (att.textPreview.isNotBlank()) Sym.Code else Sym.Folder,
+                        contentDescription = null,
+                        tint = cs.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        att.displayName,
+                        style = MaterialTheme.typography.labelMediumEmphasized,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        formatFileSize(att.sizeBytes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .springClick(CircleShape) { onRemove() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Sym.Close, "Remove", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageLightboxDialog(
+    imagePath: String,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f))
+                .springClick(RoundedCornerShape(0.dp)) { onDismiss() },
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = File(imagePath),
+                contentDescription = "Attached image preview",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            )
+            Surface(
+                onClick = onDismiss,
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Sym.Close, "Close", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -997,29 +1426,6 @@ private fun TwoLineMenuIcon(tint: Color, modifier: Modifier = Modifier) {
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
-    }
-}
-
-@Composable
-private fun ComposerQuickChip(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = Pill,
-        color = cs.surfaceContainerHigh,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(icon, null, tint = cs.primary, modifier = Modifier.size(16.dp))
-            Text(label, style = MaterialTheme.typography.labelMediumEmphasized, color = cs.onSurface)
-        }
     }
 }
 
@@ -1223,6 +1629,7 @@ private fun WaitingIndicator() = Row(verticalAlignment = Alignment.CenterVertica
 @Composable
 private fun ChatMessageBubble(
     msg: ChatMessage,
+    onPreviewImage: (String) -> Unit,
     onRunInTerminal: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1232,23 +1639,96 @@ private fun ChatMessageBubble(
     val isUser = msg.role == "user"
 
     if (isUser) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Box(
-                Modifier
-                    .padding(start = 48.dp)
-                    .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
-                    .background(cs.primaryContainer)
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
-            ) {
-                SelectionContainer {
-                    Text(
-                        msg.content,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = (15.5f * fontScale).sp,
-                            lineHeight = (22.5f * fontScale).sp,
-                        ),
-                        color = cs.onPrimaryContainer,
-                    )
+        val imageAtts = remember(msg.attachments) { msg.attachments.filter { it.isImage } }
+        val fileAtts = remember(msg.attachments) { msg.attachments.filterNot { it.isImage } }
+
+        Column(
+            Modifier.fillMaxWidth().padding(start = 48.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (imageAtts.isNotEmpty()) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    imageAtts.forEach { att ->
+                        Surface(
+                            onClick = { if (att.localPath.isNotBlank()) onPreviewImage(att.localPath) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = cs.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier.size(if (imageAtts.size == 1) 180.dp else 124.dp),
+                        ) {
+                            AsyncImage(
+                                model = File(att.localPath),
+                                contentDescription = att.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (fileAtts.isNotEmpty()) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                ) {
+                    fileAtts.forEach { att ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = cs.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    if (att.textPreview.isNotBlank()) Sym.Code else Sym.Folder,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    att.displayName,
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 160.dp),
+                                )
+                                Text(
+                                    formatFileSize(att.sizeBytes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (msg.content.isNotBlank()) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
+                        .background(cs.primaryContainer)
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            msg.content,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = (15.5f * fontScale).sp,
+                                lineHeight = (22.5f * fontScale).sp,
+                            ),
+                            color = cs.onPrimaryContainer,
+                        )
+                    }
                 }
             }
         }

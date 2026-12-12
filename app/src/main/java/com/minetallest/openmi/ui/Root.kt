@@ -66,6 +66,9 @@ data class AndroidBridge(
     val hasStorageAccess: () -> Boolean,
     val requestStorageAccess: () -> Unit,
     val pickReceiptFile: ((ReceiptFileDraft?) -> Unit) -> Unit,
+    val pickChatImages: () -> Unit = {},
+    val captureChatPhoto: () -> Unit = {},
+    val pickChatFiles: () -> Unit = {},
 )
 
 private data class NavDest(
@@ -1134,6 +1137,18 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
                         if (m.isByok) {
                             Surface(shape = CircleShape, color = cs.secondaryContainer) {
                                 Text("BYOK", style = MaterialTheme.typography.labelSmall, color = cs.onSecondaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                            }
+                        }
+                        if (m.isVisionCapable) {
+                            Surface(shape = CircleShape, color = cs.surfaceContainerHighest) {
+                                Row(
+                                    Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(Sym.Image, null, tint = cs.primary, modifier = Modifier.size(11.dp))
+                                    Text("VISION", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                }
                             }
                         }
                     }

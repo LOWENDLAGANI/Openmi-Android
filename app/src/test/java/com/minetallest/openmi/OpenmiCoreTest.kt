@@ -343,6 +343,84 @@ class OpenmiCoreTest {
             ),
         )
     }
+
+    @Test
+    fun `isVisionModel distinguishes vision-capable and text-only models and respects explicit flag`() {
+        assertTrue(com.minetallest.openmi.data.isVisionModel("openmi-default"))
+        assertTrue(com.minetallest.openmi.data.isVisionModel("openai/gpt-4o-mini"))
+        assertTrue(com.minetallest.openmi.data.isVisionModel("anthropic/claude-3.5-sonnet"))
+        assertTrue(com.minetallest.openmi.data.isVisionModel("google/gemini-2.5-pro"))
+        assertTrue(com.minetallest.openmi.data.isVisionModel("qwen/qwen2.5-vl-72b"))
+
+        assertFalse(com.minetallest.openmi.data.isVisionModel("deepseek/deepseek-r1"))
+        assertFalse(com.minetallest.openmi.data.isVisionModel("deepseek/deepseek-chat"))
+        assertFalse(com.minetallest.openmi.data.isVisionModel("qwen/qwen2.5-coder-32b"))
+        assertFalse(com.minetallest.openmi.data.isVisionModel("meta-llama/llama-3.1-70b-instruct"))
+
+        // Explicit server flag overrides heuristic
+        assertTrue(com.minetallest.openmi.data.isVisionModel("deepseek/deepseek-r1", explicitSupportsVision = true))
+        assertFalse(com.minetallest.openmi.data.isVisionModel("openai/gpt-4o", explicitSupportsVision = false))
+    }
+
+    @Test
+    fun `formatFileSize and ChatAttachmentStore encode multimodal images and file context`() {
+        assertEquals("512 B", com.minetallest.openmi.data.formatFileSize(512L))
+        assertEquals("2.0 KB", com.minetallest.openmi.data.formatFileSize(2048L))
+        assertEquals("1.5 MB", com.minetallest.openmi.data.formatFileSize(1_572_864L))
+
+        assertTrue(com.minetallest.openmi.data.ChatAttachmentStore.isLikelyTextFile("Main.kt", "application/octet-stream", "fun main() {}".toByteArray()))
+        assertFalse(com.minetallest.openmi.data.ChatAttachmentStore.isLikelyTextFile("archive.bin", "application/octet-stream", byteArrayOf(0, 1, 2, 3)))
+
+        val tmpImg = java.io.File.createTempFile("openmi_test_img_", ".jpg")
+        try {
+            tmpImg.writeBytes(byteArrayOf(1, 2, 3, 4))
+            val imgAtt = com.minetallest.openmi.data.ChatAttachment(
+                id = "att_1",
+                kind = "image",
+                displayName = "screen.jpg",
+                mimeType = "image/jpeg",
+                sizeBytes = 4L,
+                localPath = tmpImg.absolutePath,
+            )
+            val fileAtt = com.minetallest.openmi.data.ChatAttachment(
+                id = "att_2",
+                kind = "file",
+                displayName = "notes.txt",
+                mimeType = "text/plain",
+                sizeBytes = 11L,
+                textPreview = "hello world",
+            )
+            val msg = com.minetallest.openmi.data.ChatMessage(
+                id = "m1",
+                role = "user",
+                content = "Check these",
+                attachments = listOf(imgAtt, fileAtt),
+            )
+
+            // Vision-enabled model receives multimodal content array with text + data:image/jpeg;base64,...
+            val visionWire = com.minetallest.openmi.data.ChatAttachmentStore.buildWireUserMessage(msg, includeImages = true)
+            assertNotNull(visionWire)
+            val parts = visionWire!!["content"] as kotlinx.serialization.json.JsonArray
+            assertEquals(2, parts.size)
+            val textPart = parts[0] as kotlinx.serialization.json.JsonObject
+            assertEquals("text", textPart["type"]?.jsonPrimitive?.content)
+            assertTrue(textPart["text"]!!.jsonPrimitive.content.contains("<attached_file name=\"notes.txt\""))
+            assertTrue(textPart["text"]!!.jsonPrimitive.content.contains("hello world"))
+            val imgPart = parts[1] as kotlinx.serialization.json.JsonObject
+            assertEquals("image_url", imgPart["type"]?.jsonPrimitive?.content)
+            val url = (imgPart["image_url"] as kotlinx.serialization.json.JsonObject)["url"]!!.jsonPrimitive.content
+            assertTrue(url.startsWith("data:image/jpeg;base64,"))
+
+            // Text-only model degrades gracefully to plain string content without image_url
+            val textOnlyWire = com.minetallest.openmi.data.ChatAttachmentStore.buildWireUserMessage(msg, includeImages = false)
+            assertNotNull(textOnlyWire)
+            val plainContent = textOnlyWire!!["content"]!!.jsonPrimitive.content
+            assertTrue(plainContent.contains("omitted because active model does not support vision"))
+            assertTrue(plainContent.contains("hello world"))
+        } finally {
+            tmpImg.delete()
+        }
+    }
 }
 
 

@@ -21,7 +21,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.minetallest.openmi.data.ChatAttachmentStore
 import com.minetallest.openmi.data.ReceiptFileDraft
 import com.minetallest.openmi.data.WorkspaceTransfer
 import com.minetallest.openmi.termux.OpenmiTerminalService
@@ -40,8 +42,37 @@ class OpenmiActivity : ComponentActivity() {
     private var pendingRestoreDir: File? = null
     private var pendingDirectoryCallback: ((File?) -> Unit)? = null
     private var pendingReceiptCallback: ((ReceiptFileDraft?) -> Unit)? = null
+    private var pendingCameraCaptureFile: File? = null
     private var wentToBackground = false
     private var returningFromInternalPicker = false
+
+    private val pickChatImagesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            vm.stageChatAttachmentsFromUris(uris, forceImages = true)
+        }
+    }
+
+    private val pickChatFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            vm.stageChatAttachmentsFromUris(uris, forceImages = false)
+        }
+    }
+
+    private val captureChatPhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { captured ->
+        val file = pendingCameraCaptureFile
+        pendingCameraCaptureFile = null
+        if (captured && file != null) {
+            vm.stageChatCameraPhoto(file)
+        } else {
+            runCatching { file?.delete() }
+        }
+    }
 
     private val pickReceiptFileLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -170,6 +201,31 @@ class OpenmiActivity : ComponentActivity() {
                 pickReceiptFileLauncher.launch(
                     arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf"),
                 )
+            },
+            pickChatImages = {
+                returningFromInternalPicker = true
+                pickChatImagesLauncher.launch(arrayOf("image/*"))
+            },
+            captureChatPhoto = {
+                runCatching {
+                    val photoFile = ChatAttachmentStore.createCameraCaptureFile(this)
+                    val photoUri = FileProvider.getUriForFile(
+                        this,
+                        "${BuildConfig.APPLICATION_ID}.fileprovider",
+                        photoFile,
+                    )
+                    returningFromInternalPicker = true
+                    pendingCameraCaptureFile = photoFile
+                    captureChatPhotoLauncher.launch(photoUri)
+                }.onFailure { err ->
+                    returningFromInternalPicker = false
+                    pendingCameraCaptureFile = null
+                    vm.showToast(err.message ?: "Could not open camera")
+                }
+            },
+            pickChatFiles = {
+                returningFromInternalPicker = true
+                pickChatFilesLauncher.launch(arrayOf("*/*"))
             },
         )
 
