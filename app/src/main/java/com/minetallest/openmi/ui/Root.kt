@@ -180,6 +180,13 @@ fun OpenmiRoot(
                                     onDismiss = { vm.showAdminUnlockDialog = false },
                                 )
                             }
+                            vm.pendingCommandApproval?.let { pending ->
+                                CommandApprovalDialog(
+                                    pending = pending,
+                                    onApprove = { vm.resolveCommandApproval(true) },
+                                    onDeny = { vm.resolveCommandApproval(false) },
+                                )
+                            }
 
                             SnackbarHost(
                                 hostState = vm.snackbar,
@@ -1664,4 +1671,66 @@ private fun NotificationsInboxSheet(
         }
     }
 }
+
+@Composable
+private fun CommandApprovalDialog(
+    pending: PendingCommandApproval,
+    onApprove: () -> Unit,
+    onDeny: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDeny,
+        icon = { Icon(Sym.Warning, contentDescription = null, tint = cs.error) },
+        title = { Text("Confirm Shell Command") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "The AI agent requested a command that ${pending.reason}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.surfaceContainerHighest,
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        pending.command,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        ),
+                        color = cs.onSurface,
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .horizontalScroll(rememberScrollState()),
+                    )
+                }
+                Text(
+                    "Review carefully before allowing execution.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDeny) {
+                Text("Deny")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onApprove,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.error,
+                    contentColor = cs.onError,
+                ),
+            ) {
+                Text("Run Command")
+            }
+        },
+    )
+}
+
 

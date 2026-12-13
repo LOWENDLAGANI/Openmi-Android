@@ -41,9 +41,8 @@ android {
     defaultConfig {
         applicationId = "com.minetallest.openmi"
         minSdk = 24
-        // targetSdk 28 matches Termux GitHub/F-Droid builds so embedded ELF binaries execute freely
-        @Suppress("ExpiredTargetSdkVersion")
-        targetSdk = 28
+        // PRoot (libproot.so) executes from nativeLibraryDir (jniLibs), compatible with API 35
+        targetSdk = 35
         versionCode = computedVersionCode
         versionName = appVersionName
 
@@ -109,10 +108,6 @@ android {
 
     packaging {
         jniLibs.useLegacyPackaging = true
-    }
-
-    lint {
-        disable += listOf("ExpiredTargetSdkVersion", "ExpiringTargetSdkVersion")
     }
 
     testOptions {

@@ -15,6 +15,8 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 enum class LinuxDistro(
@@ -113,15 +115,28 @@ class OpenmiBootstrapManager(
             }
 
             _state.value = BootstrapState.Downloading(0f, "Resolving latest ${distro.displayName} image…")
-            val url = customUrl?.trim()?.takeIf { it.isNotBlank() } ?: resolveDistroUrl(distro)
+            val trimmedCustom = customUrl?.trim()?.takeIf { it.isNotBlank() }
+            val resolved = if (trimmedCustom != null) {
+                ResolvedDistroImage(url = validateCustomRootfsUrl(trimmedCustom), expectedSha256 = null)
+            } else {
+                resolveDistroImage(distro)
+            }
 
             _state.value = BootstrapState.Downloading(0.02f, "Downloading ${distro.displayName} (${paths.termuxArch})…")
             val tmpTarGz = File(context.cacheDir, "openmi-linux-${distro.id}.tar.gz")
-            downloadToFile(url, tmpTarGz, distro.displayName)
+            try {
+                downloadToFile(resolved.url, tmpTarGz, distro.displayName)
 
-            _state.value = BootstrapState.Extracting(0.05f, "Extracting ${distro.displayName} rootfs…")
-            extractTarGzRootfs(tmpTarGz)
-            tmpTarGz.delete()
+                if (resolved.expectedSha256 != null) {
+                    _state.value = BootstrapState.Downloading(1f, "Verifying SHA-256 checksum…")
+                    verifySha256(tmpTarGz, resolved.expectedSha256, distro.displayName)
+                }
+
+                _state.value = BootstrapState.Extracting(0.05f, "Extracting ${distro.displayName} rootfs…")
+                extractTarGzRootfs(tmpTarGz)
+            } finally {
+                tmpTarGz.delete()
+            }
 
             configureRootfs(distro)
 
@@ -186,49 +201,70 @@ class OpenmiBootstrapManager(
         _state.value = BootstrapState.NotInstalled
     }
 
-    private fun resolveDistroUrl(distro: LinuxDistro): String = when (distro) {
+    private data class ResolvedDistroImage(
+        val url: String,
+        val expectedSha256: String?,
+    )
+
+    private fun resolveDistroImage(distro: LinuxDistro): ResolvedDistroImage = when (distro) {
         LinuxDistro.ALPINE -> {
             val arch = paths.alpineArch
             val baseUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/$arch"
-            val fallback = "$baseUrl/alpine-minirootfs-3.21.10-$arch.tar.gz"
-            runCatching {
-                val req = Request.Builder().url("$baseUrl/latest-releases.yaml").get().build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@runCatching fallback
-                    val body = resp.body?.string().orEmpty()
-                    val match = Regex("""file:\s*(alpine-minirootfs-[^\s]+\.tar\.gz)""").find(body)
-                    val fileName = match?.groupValues?.getOrNull(1)
-                    if (!fileName.isNullOrBlank()) "$baseUrl/$fileName" else fallback
+            val req = Request.Builder().url("$baseUrl/latest-releases.yaml").get().build()
+            val parsed = http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Failed to fetch Alpine release metadata (HTTP ${resp.code}).")
                 }
-            }.getOrDefault(fallback)
+                parseAlpineLatestReleases(resp.body?.string().orEmpty(), arch)
+            } ?: throw IllegalStateException("Could not resolve Alpine minirootfs release for $arch.")
+
+            val fileName = parsed.first
+            val url = "$baseUrl/$fileName"
+            val sha256 = parsed.second ?: fetchStandaloneSha256("$url.sha256")
+                ?: throw IllegalStateException("Could not verify Alpine rootfs SHA-256 checksum from upstream.")
+            ResolvedDistroImage(url = url, expectedSha256 = sha256)
         }
         LinuxDistro.UBUNTU -> {
             val arch = paths.ubuntuArch
             val baseUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release"
-            val fallback = "$baseUrl/ubuntu-base-24.04.5-base-$arch.tar.gz"
-            runCatching {
-                val req = Request.Builder().url("$baseUrl/SHA256SUMS").get().build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@runCatching fallback
-                    val body = resp.body?.string().orEmpty()
-                    val matches = Regex("""ubuntu-base-24\.04\.\d+-base-$arch\.tar\.gz""").findAll(body)
-                        .map { it.value }
-                        .toList()
-                    val latest = matches.lastOrNull()
-                    if (!latest.isNullOrBlank()) "$baseUrl/$latest" else fallback
+            val req = Request.Builder().url("$baseUrl/SHA256SUMS").get().build()
+            val parsed = http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Failed to fetch Ubuntu SHA256SUMS (HTTP ${resp.code}).")
                 }
-            }.getOrDefault(fallback)
+                parseUbuntuSha256Sums(resp.body?.string().orEmpty(), arch)
+            } ?: throw IllegalStateException("Could not resolve Ubuntu rootfs checksum from SHA256SUMS for $arch.")
+            ResolvedDistroImage(url = "$baseUrl/${parsed.first}", expectedSha256 = parsed.second)
         }
     }
 
+    private fun fetchStandaloneSha256(url: String): String? = runCatching {
+        val req = Request.Builder().url(url).get().build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            Regex("""\b([0-9a-fA-F]{64})\b""").find(resp.body?.string().orEmpty())
+                ?.groupValues?.getOrNull(1)?.lowercase()
+        }
+    }.getOrNull()
+
     private fun downloadToFile(url: String, dest: File, label: String) {
+        validateCustomRootfsUrl(url)
         val req = Request.Builder().url(url).get().build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Download failed for $label (HTTP ${resp.code}). Check your internet connection.")
             }
+            val finalUrl = resp.request.url
+            if (!finalUrl.isHttps || finalUrl.host.lowercase() !in ALLOWED_CUSTOM_ROOTFS_HOSTS) {
+                throw SecurityException("Blocked redirect to untrusted rootfs host: ${finalUrl.host}")
+            }
             val body = resp.body ?: throw IllegalStateException("Empty response body from $url")
             val total = body.contentLength()
+            if (total > MAX_ROOTFS_DOWNLOAD_BYTES) {
+                throw SecurityException(
+                    "Rootfs archive exceeds maximum allowed size (${MAX_ROOTFS_DOWNLOAD_BYTES / (1024 * 1024)} MB).",
+                )
+            }
             var readTotal = 0L
             val buf = ByteArray(16 * 1024)
             body.byteStream().use { input ->
@@ -236,8 +272,13 @@ class OpenmiBootstrapManager(
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
-                        out.write(buf, 0, n)
                         readTotal += n
+                        if (readTotal > MAX_ROOTFS_DOWNLOAD_BYTES) {
+                            throw SecurityException(
+                                "Rootfs download exceeded maximum allowed size (${MAX_ROOTFS_DOWNLOAD_BYTES / (1024 * 1024)} MB).",
+                            )
+                        }
+                        out.write(buf, 0, n)
                         val frac = if (total > 0) (readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.35f
                         val mb = readTotal / (1024.0 * 1024.0)
                         val totalMb = if (total > 0) " / %.1f MB".format(total / (1024.0 * 1024.0)) else ""
@@ -258,6 +299,7 @@ class OpenmiBootstrapManager(
         val deferredHardLinks = mutableListOf<Pair<File, File>>() // targetFile -> linkPath
         val buffer = ByteArray(16 * 1024)
         var entryCount = 0
+        var extractedBytes = 0L
 
         tarGzFile.inputStream().use { rawIn ->
             BufferedInputStream(rawIn, 32 * 1024).use { bufIn ->
@@ -267,6 +309,9 @@ class OpenmiBootstrapManager(
                         while (entry != null) {
                             val rawName = entry.name.trimStart('/').removePrefix("./")
                             if (rawName.isNotBlank() && rawName != ".") {
+                                if (entryCount >= MAX_TAR_ENTRIES) {
+                                    throw SecurityException("Blocked rootfs archive with too many entries (>$MAX_TAR_ENTRIES).")
+                                }
                                 val outFile = File(staging, rawName)
                                 val outCanon = outFile.canonicalPath
                                 if (outCanon != stagingCanon && !outCanon.startsWith("$stagingCanon/")) {
@@ -279,12 +324,17 @@ class OpenmiBootstrapManager(
                                         applyMode(outFile, entry.mode, isDir = true)
                                     }
                                     entry.isSymbolicLink -> {
+                                        validateSymlinkTarget(staging, outFile, entry.linkName)
                                         outFile.parentFile?.mkdirs()
                                         deferredLinks.add(entry.linkName to outFile)
                                     }
                                     entry.isLink -> {
                                         val linkTargetName = entry.linkName.trimStart('/').removePrefix("./")
                                         val targetFile = File(staging, linkTargetName)
+                                        val targetCanon = targetFile.canonicalPath
+                                        if (targetCanon != stagingCanon && !targetCanon.startsWith("$stagingCanon/")) {
+                                            throw SecurityException("Blocked unsafe tar hardlink target: ${entry.linkName}")
+                                        }
                                         outFile.parentFile?.mkdirs()
                                         deferredHardLinks.add(targetFile to outFile)
                                     }
@@ -295,6 +345,12 @@ class OpenmiBootstrapManager(
                                             while (true) {
                                                 val n = tar.read(buffer)
                                                 if (n <= 0) break
+                                                extractedBytes += n
+                                                if (extractedBytes > MAX_ROOTFS_EXTRACTED_BYTES) {
+                                                    throw SecurityException(
+                                                        "Rootfs archive exceeded maximum extracted size (${MAX_ROOTFS_EXTRACTED_BYTES / (1024 * 1024)} MB).",
+                                                    )
+                                                }
                                                 fos.write(buffer, 0, n)
                                             }
                                         }
@@ -386,4 +442,141 @@ class OpenmiBootstrapManager(
         val st = Os.lstat(file.absolutePath)
         (st.st_mode and 0xF000) == 0xA000
     }.getOrDefault(false)
+
+    companion object {
+        const val MAX_ROOTFS_DOWNLOAD_BYTES: Long = 250L * 1024L * 1024L
+        const val MAX_ROOTFS_EXTRACTED_BYTES: Long = 1024L * 1024L * 1024L
+        const val MAX_TAR_ENTRIES: Int = 100_000
+
+        val ALLOWED_CUSTOM_ROOTFS_HOSTS: Set<String> = setOf(
+            "dl-cdn.alpinelinux.org",
+            "cdimage.ubuntu.com",
+            "releases.ubuntu.com",
+            "cloud-images.ubuntu.com",
+            "images.linuxcontainers.org",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        )
+
+        private val BLOCKED_SYMLINK_TOP_DIRS: Set<String> = setOf(
+            "data", "storage", "sdcard", "system", "vendor", "apex", "product", "mnt", "odm", "oem",
+        )
+
+        fun validateCustomRootfsUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            val uri = runCatching { URI(trimmed) }.getOrNull()
+                ?: throw SecurityException("Invalid custom rootfs URL.")
+            if (!uri.scheme.equals("https", ignoreCase = true)) {
+                throw SecurityException("Custom rootfs URL must use HTTPS.")
+            }
+            val host = uri.host?.lowercase().orEmpty()
+            if (host.isBlank() || host !in ALLOWED_CUSTOM_ROOTFS_HOSTS) {
+                throw SecurityException(
+                    "Untrusted custom rootfs host '$host'. Allowed hosts: ${ALLOWED_CUSTOM_ROOTFS_HOSTS.sorted().joinToString(", ")}.",
+                )
+            }
+            if (!uri.userInfo.isNullOrBlank()) {
+                throw SecurityException("Custom rootfs URL must not contain credentials.")
+            }
+            return trimmed
+        }
+
+        /**
+         * Parses Ubuntu's `SHA256SUMS` file and returns `(fileName, sha256Hex)` for the latest
+         * `ubuntu-base-24.04.X-base-<arch>.tar.gz` entry.
+         */
+        fun parseUbuntuSha256Sums(body: String, arch: String): Pair<String, String>? {
+            val regex = Regex(
+                """^([0-9a-fA-F]{64})\s+\*?(ubuntu-base-24\.04\.\d+-base-${Regex.escape(arch)}\.tar\.gz)\s*$""",
+                RegexOption.MULTILINE,
+            )
+            val match = regex.findAll(body).lastOrNull() ?: return null
+            val sha = match.groupValues[1].lowercase()
+            val fileName = match.groupValues[2]
+            return fileName to sha
+        }
+
+        /**
+         * Parses Alpine's `latest-releases.yaml` and returns `(fileName, sha256Hex?)` for the
+         * `alpine-minirootfs` entry matching [arch].
+         */
+        fun parseAlpineLatestReleases(body: String, arch: String): Pair<String, String?>? {
+            val blocks = body.split(Regex("""(?m)^-\s+"""))
+            val fileRegex = Regex("""file:\s*(alpine-minirootfs-[^\s]+-${Regex.escape(arch)}\.tar\.gz)""")
+            val shaRegex = Regex("""sha256:\s*([0-9a-fA-F]{64})""")
+            for (block in blocks) {
+                val fileMatch = fileRegex.find(block) ?: continue
+                val fileName = fileMatch.groupValues[1]
+                val sha = shaRegex.find(block)?.groupValues?.getOrNull(1)?.lowercase()
+                return fileName to sha
+            }
+            val fallbackFile = Regex("""file:\s*(alpine-minirootfs-[^\s]+\.tar\.gz)""").find(body)
+                ?.groupValues?.getOrNull(1) ?: return null
+            return fallbackFile to null
+        }
+
+        fun computeSha256(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(16 * 1024)
+            file.inputStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        fun verifySha256(file: File, expectedHex: String, label: String = file.name) {
+            val expected = expectedHex.trim().lowercase()
+            if (!Regex("""^[0-9a-f]{64}$""").matches(expected)) {
+                throw SecurityException("Invalid expected SHA-256 digest for $label.")
+            }
+            val actual = computeSha256(file)
+            if (actual != expected) {
+                file.delete()
+                throw SecurityException(
+                    "SHA-256 checksum mismatch for $label (expected ${expected.take(16)}…, got ${actual.take(16)}…).",
+                )
+            }
+        }
+
+        /**
+         * Validates that a symlink inside a rootfs tar archive cannot escape [stagingDir] or point
+         * to Android host/app paths (e.g. `/data/...`, `/storage/...`, `../../../...`).
+         */
+        fun validateSymlinkTarget(stagingDir: File, linkFile: File, target: String) {
+            if (target.isBlank() || target.contains('\u0000')) {
+                throw SecurityException("Blocked invalid symlink target in rootfs archive.")
+            }
+            val stagingCanon = stagingDir.canonicalPath
+            if (target.startsWith("/")) {
+                val normalized = ArrayDeque<String>()
+                for (part in target.split('/')) {
+                    when (part) {
+                        "", "." -> Unit
+                        ".." -> {
+                            if (normalized.isEmpty()) {
+                                throw SecurityException("Blocked symlink escaping rootfs: $target")
+                            }
+                            normalized.removeLast()
+                        }
+                        else -> normalized.addLast(part)
+                    }
+                }
+                val topDir = normalized.firstOrNull()?.lowercase().orEmpty()
+                if (topDir in BLOCKED_SYMLINK_TOP_DIRS || target.startsWith(stagingCanon)) {
+                    throw SecurityException("Blocked symlink targeting Android host path: $target")
+                }
+            } else {
+                val linkParent = linkFile.parentFile ?: stagingDir
+                val resolved = File(linkParent, target).canonicalPath
+                if (resolved != stagingCanon && !resolved.startsWith("$stagingCanon${File.separator}")) {
+                    throw SecurityException("Blocked relative symlink escaping rootfs: $target")
+                }
+            }
+        }
+    }
 }

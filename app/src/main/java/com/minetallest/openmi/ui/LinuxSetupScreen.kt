@@ -231,7 +231,10 @@ fun LinuxSetupScreen(
                     enabled = !isBusy,
                     singleLine = true,
                     label = { Text("Custom Linux rootfs .tar.gz URL") },
-                    placeholder = { Text("https://.../rootfs.tar.gz") },
+                    placeholder = { Text("https://dl-cdn.alpinelinux.org/.../rootfs.tar.gz") },
+                    supportingText = {
+                        Text("HTTPS only from trusted mirror hosts (Alpine, Ubuntu, LinuxContainers, GitHub), max 250 MB.")
+                    },
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )

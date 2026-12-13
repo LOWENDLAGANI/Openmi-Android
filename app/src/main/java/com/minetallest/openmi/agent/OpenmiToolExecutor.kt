@@ -25,7 +25,7 @@ data class ToolExecutionOutput(
  * Implements all tools declared by the live Openmi-cli `/functions/v1/chat` Edge Function
  * (`run_command`, `read_task_output`, `read_file`, `write_file`, `edit_file`, `delete_file`,
  * `move_file`, `list_dir`, `grep`, `glob`, `todo_write`, `memory_write`, `web_fetch`, plus `spawn_agent` (read-only explore only, handled by MainViewModel).
- * Always auto-runs commands directly inside Openmi's embedded Termux environment.
+ * Executes workspace/Linux tools directly and prompts for user confirmation before risky shell commands.
  */
 class OpenmiToolExecutor(
     private val paths: OpenmiPaths,
@@ -66,9 +66,9 @@ class OpenmiToolExecutor(
                 appendLine("- Workspace Root: ${workspaceDir.absolutePath}")
                 appendLine("- TMPDIR: ${paths.tmpDir.absolutePath}")
             }
-            appendLine("- Permission Mode: always-auto-run (all shell commands execute immediately without prompts)")
+            appendLine("- Permission Mode: guarded (safe read/build commands run automatically; risky commands such as deletions, package installs, network uploads, or piped scripts require user confirmation)")
             appendLine("- Command Timeout: You choose timeout_ms (2000-600000 ms, default 30000 ms) on run_command based on expected runtime; use run_in_background=true for servers or long watchers.")
-            appendLine("- Notes: Use relative paths inside the workspace; install missing CLI tools via the Linux package manager when needed.")
+            appendLine("- Notes: Use relative paths inside the workspace; file tools are restricted to the active workspace and Linux root folder.")
             if (memory.isNotBlank()) {
                 appendLine()
                 appendLine("## Saved Project Memory")
@@ -103,11 +103,12 @@ class OpenmiToolExecutor(
         args: JsonObject,
         workspaceDir: File,
         onLiveOutput: (String) -> Unit = {},
+        confirmCommand: (suspend (command: String, reason: String) -> Boolean)? = null,
     ): ToolExecutionOutput = withContext(Dispatchers.IO) {
         workspaceDir.mkdirs()
         runCatching {
             when (toolName) {
-                "run_command" -> execRunCommand(args, workspaceDir, onLiveOutput)
+                "run_command" -> execRunCommand(args, workspaceDir, onLiveOutput, confirmCommand)
                 "read_task_output" -> ToolExecutionOutput(shellEngine.readBackgroundTask(args.str("task_id")))
                 "read_file" -> execReadFile(args, workspaceDir)
                 "write_file" -> execWriteFile(args, workspaceDir)
@@ -131,9 +132,26 @@ class OpenmiToolExecutor(
         args: JsonObject,
         workspaceDir: File,
         onLiveOutput: (String) -> Unit,
+        confirmCommand: (suspend (command: String, reason: String) -> Boolean)?,
     ): ToolExecutionOutput {
         val command = args.str("command").trim()
         if (command.isBlank()) return ToolExecutionOutput("Error: command is required.", exitCode = 1)
+        val riskReason = assessCommandRisk(command)
+        if (riskReason != null) {
+            if (confirmCommand == null) {
+                return ToolExecutionOutput(
+                    "Blocked risky command ($riskReason): user confirmation is required.",
+                    exitCode = 1,
+                )
+            }
+            val approved = confirmCommand(command, riskReason)
+            if (!approved) {
+                return ToolExecutionOutput(
+                    "Command denied by user ($riskReason).",
+                    exitCode = 1,
+                )
+            }
+        }
         val requestedMs = args["timeout_ms"]?.jsonPrimitive?.longOrNull
         val effectiveTimeoutMs = OpenmiShellEngine.resolveCommandTimeoutMs(requestedMs)
         val inBg = args["run_in_background"]?.jsonPrimitive?.booleanOrNull == true
@@ -356,21 +374,120 @@ class OpenmiToolExecutor(
     }
 
     private fun resolvePath(workspaceDir: File, rawPath: String): File {
-        val trimmed = rawPath.trim()
-        if (trimmed.isEmpty() || trimmed == ".") return workspaceDir
         val homeBase = if (paths.isLinuxRootfsInstalled) File(paths.rootfsDir, "root") else paths.homeDir
-        val expanded = when {
-            trimmed == "~" -> homeBase
-            trimmed.startsWith("~/") -> File(homeBase, trimmed.removePrefix("~/"))
-            trimmed.startsWith("/") -> paths.mapGuestPathToHost(trimmed, workspaceDir) ?: File(trimmed)
-            else -> File(workspaceDir, trimmed)
+        val allowedRoots = buildList {
+            add(workspaceDir)
+            add(paths.rootfsDir)
+            add(paths.homeDir)
+            add(paths.tmpDir)
         }
-        return expanded.canonicalFile
+        return resolveAllowedPath(
+            workspaceDir = workspaceDir,
+            rawPath = rawPath,
+            allowedRoots = allowedRoots,
+            homeBase = homeBase,
+            guestMapper = { guest -> paths.mapGuestPathToHost(guest, workspaceDir) },
+        )
     }
 
     private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull.orEmpty()
 
     companion object {
+        private val RISKY_COMMAND_RULES: List<Pair<Regex, String>> = listOf(
+            // Pipe / command substitution to shell or interpreter (e.g. curl ... | sh, wget ... | bash)
+            Regex("""(?i)\b(curl|wget|fetch)\b[^|;&\n]*\|\s*(sh|bash|ash|dash|zsh|ksh|python\d*|perl|ruby|node|php)\b""") to
+                "pipes downloaded content directly into a shell or interpreter",
+            Regex("""(?i)\b(sh|bash|ash|zsh|eval|source)\b[^\n]*(\$\(|`)\s*(curl|wget)\b""") to
+                "executes downloaded remote content",
+            Regex("""(?i)(^|[;&|]\s*)eval\s+""") to
+                "uses shell eval",
+            // Destructive file / disk operations
+            Regex("""(?i)(^|[;&|]\s*)rm\s+[^\n]*(-[a-zA-Z]*[rf][a-zA-Z]*|--recursive|--force)\b""") to
+                "performs recursive or forced file deletion (rm)",
+            Regex("""(?i)(^|[;&|]\s*)(mkfs(\.[a-z0-9]+)?|dd|shred|wipefs|fdisk|parted)\b""") to
+                "performs low-level destructive disk/file operation",
+            // Package manager installations or removals
+            Regex("""(?i)(^|[;&|]\s*)(apk)\s+(add|del|upgrade|fix)\b""") to
+                "modifies system packages via apk",
+            Regex("""(?i)(^|[;&|]\s*)(apt|apt-get|dpkg)\s+(install|remove|purge|autoremove|upgrade|dist-upgrade|full-upgrade|-i)\b""") to
+                "modifies system packages via apt/dpkg",
+            Regex("""(?i)(^|[;&|]\s*)(pip|pip3|uv\s+pip|poetry)\s+(install|uninstall|add)\b""") to
+                "installs or removes Python packages",
+            Regex("""(?i)(^|[;&|]\s*)(npm|pnpm|yarn|bun)\s+(install|i|add|remove|uninstall|link)\b""") to
+                "installs or modifies Node packages",
+            Regex("""(?i)(^|[;&|]\s*)(npx|bunx|dlx)\b""") to
+                "downloads and executes an external package binary",
+            Regex("""(?i)(^|[;&|]\s*)(cargo|go|gem)\s+install\b""") to
+                "installs external packages or binaries",
+            // Privilege, permission, or process control changes
+            Regex("""(?i)(^|[;&|]\s*)(sudo|su|doas|mount|umount|reboot|shutdown|poweroff)\b""") to
+                "attempts privileged or system-level action",
+            Regex("""(?i)(^|[;&|]\s*)(chmod|chown)\b""") to
+                "changes file permissions or ownership",
+            Regex("""(?i)(^|[;&|]\s*)(kill|pkill|killall)\b""") to
+                "terminates running processes",
+            // Network uploads, remote shells, or raw sockets
+            Regex("""(?i)(^|[;&|]\s*)(nc|netcat|ncat|socat|ssh|scp|sftp|rsync|ftp|telnet)\b""") to
+                "opens a remote shell, file transfer, or raw network socket",
+            Regex("""(?i)\bcurl\b[^\n]*(\s-X\s*(POST|PUT|DELETE|PATCH)\b|\s(--data|--data-raw|--data-binary|--data-urlencode|--upload-file|-d|-F|-T)\b)""") to
+                "uploads or sends data over the network with curl",
+            Regex("""(?i)\bwget\b[^\n]*(--post-data|--post-file|--method=(POST|PUT|DELETE))\b""") to
+                "uploads or sends data over the network with wget",
+            // Destructive git operations or remote pushes
+            Regex("""(?i)\bgit\s+(push|reset\s+--hard|clean\s+[^\n]*-f)\b""") to
+                "performs a git push or destructive git reset/clean",
+            // Accessing Android shared storage or sensitive system/app directories directly
+            Regex("""(?i)(^|[\s"'=/>])(/sdcard|/storage/|/data/data/|/data/user/|/etc/passwd|/etc/shadow)""") to
+                "references Android shared storage or sensitive system paths",
+        )
+
+        /**
+         * Returns a short human-readable risk reason if [command] should require explicit user
+         * confirmation before execution, or `null` if it is safe to auto-run.
+         */
+        fun assessCommandRisk(command: String): String? {
+            val trimmed = command.trim()
+            if (trimmed.isEmpty()) return null
+            for ((regex, reason) in RISKY_COMMAND_RULES) {
+                if (regex.containsMatchIn(trimmed)) return reason
+            }
+            return null
+        }
+
+        /**
+         * Resolves [rawPath] and enforces that its canonical target stays within one of [allowedRoots]
+         * (typically the active workspace and the Linux rootfs/home/tmp directories).
+         * Throws [SecurityException] if the resolved path escapes those boundaries.
+         */
+        fun resolveAllowedPath(
+            workspaceDir: File,
+            rawPath: String,
+            allowedRoots: List<File>,
+            homeBase: File,
+            guestMapper: (String) -> File? = { null },
+        ): File {
+            val trimmed = rawPath.trim()
+            val candidate = when {
+                trimmed.isEmpty() || trimmed == "." -> workspaceDir
+                trimmed == "~" -> homeBase
+                trimmed.startsWith("~/") -> File(homeBase, trimmed.removePrefix("~/"))
+                trimmed.startsWith("/") -> guestMapper(trimmed) ?: File(trimmed)
+                else -> File(workspaceDir, trimmed)
+            }
+            val canonicalTarget = candidate.canonicalFile
+            val canonicalRoots = allowedRoots.map { it.canonicalFile }
+            val permitted = canonicalRoots.any { root ->
+                canonicalTarget.path == root.path ||
+                    canonicalTarget.path.startsWith("${root.path}${File.separator}")
+            }
+            if (!permitted) {
+                throw SecurityException(
+                    "Access denied: path '$rawPath' resolves outside the active workspace and Linux root folder.",
+                )
+            }
+            return canonicalTarget
+        }
+
         fun compileGrepMatcher(
             pattern: String,
             ignoreCase: Boolean = false,

@@ -29,6 +29,7 @@ import com.minetallest.openmi.termux.OpenmiShellEngine
 import com.minetallest.openmi.termux.OpenmiTerminalService
 import com.minetallest.openmi.update.AppReleaseInfo
 import com.minetallest.openmi.update.UpdateState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -39,6 +40,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -52,6 +55,13 @@ import java.util.concurrent.Executors
 enum class MainTab { CHAT, TERMINAL, WORKSPACE, SETTINGS }
 enum class OverlayScreen { NONE, PLANS, RECEIPT, ADMIN, ABOUT }
 enum class H { LIGHT, MEDIUM, HEAVY, SELECTION, SUCCESS, WARNING, ERROR }
+
+data class PendingCommandApproval(
+    val command: String,
+    val reason: String,
+    val workspacePath: String,
+    val deferred: CompletableDeferred<Boolean>,
+)
 
 private val HAPTICS = mapOf(
     H.SELECTION to (longArrayOf(0, 30) to intArrayOf(0, 120)),
@@ -109,6 +119,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showSearchSheet by mutableStateOf(false)
     var showNotificationsSheet by mutableStateOf(false)
     var showAdminUnlockDialog by mutableStateOf(false)
+    var pendingCommandApproval by mutableStateOf<PendingCommandApproval?>(null)
+    private val commandApprovalMutex = Mutex()
+
+    suspend fun requestCommandApproval(command: String, reason: String, workspaceDir: File): Boolean =
+        commandApprovalMutex.withLock {
+            val deferred = CompletableDeferred<Boolean>()
+            val request = PendingCommandApproval(
+                command = command,
+                reason = reason,
+                workspacePath = workspaceDir.absolutePath,
+                deferred = deferred,
+            )
+            pendingCommandApproval = request
+            haptic(H.WARNING)
+            try {
+                deferred.await()
+            } finally {
+                if (pendingCommandApproval === request) {
+                    pendingCommandApproval = null
+                }
+            }
+        }
+
+    fun resolveCommandApproval(approved: Boolean) {
+        val current = pendingCommandApproval ?: return
+        pendingCommandApproval = null
+        current.deferred.complete(approved)
+    }
 
     private var logoTapCount = 0
     private var lastLogoTapMs = 0L
@@ -1531,7 +1569,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 } else {
-                    toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir, onLive)
+                    toolExecutor.execute(
+                        toolName = tc.toolName,
+                        args = tc.arguments,
+                        workspaceDir = workspaceDir,
+                        onLiveOutput = onLive,
+                        confirmCommand = { cmd, reason -> requestCommandApproval(cmd, reason, workspaceDir) },
+                    )
                 }
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
@@ -1642,7 +1686,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reasoningEffort: String,
         onProgress: (String) -> Unit,
     ): ToolExecutionOutput {
-        if (!settings.value.subAgentsEnabled) return ToolExecutionOutput(SubAgents.DISABLED_REFUSAL, exitCode = 1)
         val req = SubAgents.parseSpawn(args, depth = 0)
         val ok = when (req) {
             is SubAgents.SpawnRequest.Refused -> return ToolExecutionOutput(req.message, exitCode = 1)
