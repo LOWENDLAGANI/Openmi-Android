@@ -36,8 +36,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -133,26 +137,99 @@ fun ChatScreen(
         vm.announcements.filter { it.isActive && it.id !in s.dismissedAnnouncementIds }
     }
 
-    val isNearBottom by remember {
+    val density = LocalDensity.current
+    val bottomThresholdPx = remember(density) { with(density) { 32.dp.roundToPx() } }
+
+    // True when the user is at (or within 32dp of) the true pixel bottom of the chat list.
+    val isAtBottom by remember(bottomThresholdPx) {
         derivedStateOf {
-            val total = listState.layoutInfo.totalItemsCount
-            if (total == 0) true
-            else {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= total - 2
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0 || !listState.canScrollForward) {
+                true
+            } else {
+                val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+                val viewportBottom = info.viewportEndOffset - info.afterContentPadding
+                when {
+                    lastVisible.index >= total - 1 -> {
+                        (lastVisible.offset + lastVisible.size - viewportBottom) <= bottomThresholdPx
+                    }
+                    lastVisible.index == total - 2 -> {
+                        // Last message is visible; the 1dp bottom anchor sits just below it
+                        (lastVisible.offset + lastVisible.size - viewportBottom) <= bottomThresholdPx
+                    }
+                    else -> false
+                }
             }
         }
     }
 
-    // Smoothly animate on new message; follow streaming chunks without restarting spring animation per token
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty() && isNearBottom) {
-            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+    // Tracks whether auto-scroll should keep following incoming AI responses.
+    // Disabled immediately when the user scrolls up; re-enabled once they return to the bottom,
+    // tap the scroll-to-bottom button, or send a message.
+    var stickToBottom by remember { mutableStateOf(true) }
+
+    val chatNestedScroll = remember(listState, bottomThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y > 0f && listState.canScrollBackward) {
+                        // Finger dragging down -> scrolling UP toward older messages
+                        stickToBottom = false
+                    } else if (available.y < 0f && isAtBottom) {
+                        // Finger dragging up at the bottom -> re-stick to bottom
+                        stickToBottom = true
+                    }
+                }
+                return Offset.Zero
+            }
         }
     }
-    LaunchedEffect(messages.lastOrNull()?.content?.length, messages.lastOrNull()?.tools?.size) {
-        if (messages.isNotEmpty() && isNearBottom && vm.isAgentRunning) {
-            runCatching { listState.scrollToItem(messages.lastIndex) }
+
+    LaunchedEffect(listState, activeConv?.id) {
+        snapshotFlow { listState.isScrollInProgress to isAtBottom }
+            .collect { (scrolling, atBottom) ->
+                if (!scrolling && atBottom) {
+                    stickToBottom = true
+                }
+            }
+    }
+
+    // Reset auto-scroll and jump to bottom when switching conversations
+    LaunchedEffect(activeConv?.id) {
+        stickToBottom = true
+        if (messages.isNotEmpty()) {
+            runCatching { listState.scrollToItem(messages.size) }
+        }
+    }
+
+    // Smoothly animate to the bottom anchor when a new message appears
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && stickToBottom) {
+            runCatching { listState.animateScrollToItem(messages.size) }
+        }
+    }
+
+    // Follow streaming AI response updates (content, thinking, tools, errors, completion) without spring jitter
+    val lastMsg = messages.lastOrNull()
+    LaunchedEffect(
+        lastMsg?.id,
+        lastMsg?.content?.length,
+        lastMsg?.thinking?.length,
+        lastMsg?.tools,
+        lastMsg?.error,
+        lastMsg?.isStreaming,
+    ) {
+        if (messages.isNotEmpty() && stickToBottom) {
+            runCatching { listState.scrollToItem(messages.size) }
+        }
+    }
+
+    // Keep the bottom pinned if viewport height changes (e.g. IME opens) while at the bottom
+    val viewportHeight by remember { derivedStateOf { listState.layoutInfo.viewportSize.height } }
+    LaunchedEffect(viewportHeight) {
+        if (messages.isNotEmpty() && stickToBottom && viewportHeight > 0) {
+            runCatching { listState.scrollToItem(messages.size) }
         }
     }
 
@@ -167,6 +244,7 @@ fun ChatScreen(
         vm.haptic(H.LIGHT)
         showComposerSheet = false
         input = ""
+        stickToBottom = true
         vm.sendMessage(clean)
     }
 
@@ -634,8 +712,11 @@ fun ChatScreen(
                     } else {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize().readableWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .readableWidth()
+                                .nestedScroll(chatNestedScroll),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
                             items(messages, key = { it.id }) { msg ->
@@ -655,12 +736,16 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                            item(key = "__chat_bottom_anchor__") {
+                                Spacer(Modifier.height(1.dp))
+                            }
                         }
                     }
 
                     // Floating Scroll-to-Bottom Pill when scrolled up
+                    val showScrollToBottom = messages.isNotEmpty() && !isAtBottom && !(stickToBottom && vm.isAgentRunning)
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = messages.isNotEmpty() && !isNearBottom,
+                        visible = showScrollToBottom,
                         enter = fadeIn() + scaleIn(initialScale = 0.85f),
                         exit = fadeOut() + scaleOut(targetScale = 0.85f),
                         modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp),
@@ -668,15 +753,16 @@ fun ChatScreen(
                         SmallFloatingActionButton(
                             onClick = {
                                 vm.haptic(H.LIGHT)
+                                stickToBottom = true
                                 scope.launch {
-                                    if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+                                    if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size)
                                 }
                             },
                             shape = CircleShape,
                             containerColor = cs.secondaryContainer,
                             contentColor = cs.onSecondaryContainer,
                         ) {
-                            Icon(Sym.ArrowDownward, "Latest", modifier = Modifier.size(18.dp))
+                            Icon(Sym.ArrowDownward, "Scroll to bottom", modifier = Modifier.size(18.dp))
                         }
                     }
                 }
