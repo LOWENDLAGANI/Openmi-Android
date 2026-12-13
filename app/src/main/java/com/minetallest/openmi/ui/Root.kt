@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.BuildConfig
+import com.minetallest.openmi.agent.PendingCommandApproval
 import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
 import com.minetallest.openmi.data.LinkedIdentity
 import com.minetallest.openmi.data.REASONING_EFFORT_OPTIONS
@@ -113,7 +114,11 @@ fun OpenmiRoot(
                     SharedTransitionLayout {
                         Box(Modifier.fillMaxSize()) {
                             BackHandler {
-                                if (!vm.back()) activity?.finish()
+                                if (!vm.back()) {
+                                    if (activity?.moveTaskToBack(true) != true) {
+                                        activity?.finish()
+                                    }
+                                }
                             }
 
                             val fx = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()

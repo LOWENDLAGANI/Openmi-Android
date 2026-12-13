@@ -17,37 +17,24 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.minetallest.openmi.OpenmiApp
-import com.minetallest.openmi.agent.AgentHooks
-import com.minetallest.openmi.agent.OpenmiAgentRunner
-import com.minetallest.openmi.agent.RunConfig
-import com.minetallest.openmi.agent.SubAgents
-import com.minetallest.openmi.agent.ToolExecutionOutput
+import com.minetallest.openmi.agent.PendingCommandApproval
 import com.minetallest.openmi.data.*
 import com.minetallest.openmi.termux.BootstrapState
 import com.minetallest.openmi.termux.LinuxDistro
-import com.minetallest.openmi.termux.OpenmiShellEngine
 import com.minetallest.openmi.termux.OpenmiTerminalService
 import com.minetallest.openmi.update.AppReleaseInfo
 import com.minetallest.openmi.update.UpdateState
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -55,13 +42,6 @@ import java.util.concurrent.Executors
 enum class MainTab { CHAT, TERMINAL, WORKSPACE, SETTINGS }
 enum class OverlayScreen { NONE, PLANS, RECEIPT, ADMIN, ABOUT }
 enum class H { LIGHT, MEDIUM, HEAVY, SELECTION, SUCCESS, WARNING, ERROR }
-
-data class PendingCommandApproval(
-    val command: String,
-    val reason: String,
-    val workspacePath: String,
-    val deferred: CompletableDeferred<Boolean>,
-)
 
 private val HAPTICS = mapOf(
     H.SELECTION to (longArrayOf(0, 30) to intArrayOf(0, 120)),
@@ -94,6 +74,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val toolExecutor = app.toolExecutor
     val api = app.api
     val updater = app.updater
+    val agentController = app.agentController
 
     val settings: StateFlow<AppSettings> = store.settings
     val session: StateFlow<AuthSession> = store.session
@@ -119,33 +100,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showSearchSheet by mutableStateOf(false)
     var showNotificationsSheet by mutableStateOf(false)
     var showAdminUnlockDialog by mutableStateOf(false)
-    var pendingCommandApproval by mutableStateOf<PendingCommandApproval?>(null)
-    private val commandApprovalMutex = Mutex()
-
-    suspend fun requestCommandApproval(command: String, reason: String, workspaceDir: File): Boolean =
-        commandApprovalMutex.withLock {
-            val deferred = CompletableDeferred<Boolean>()
-            val request = PendingCommandApproval(
-                command = command,
-                reason = reason,
-                workspacePath = workspaceDir.absolutePath,
-                deferred = deferred,
-            )
-            pendingCommandApproval = request
-            haptic(H.WARNING)
-            try {
-                deferred.await()
-            } finally {
-                if (pendingCommandApproval === request) {
-                    pendingCommandApproval = null
-                }
-            }
-        }
+    var pendingCommandApproval by mutableStateOf<PendingCommandApproval?>(agentController.pendingCommandApproval.value)
+        private set
 
     fun resolveCommandApproval(approved: Boolean) {
-        val current = pendingCommandApproval ?: return
-        pendingCommandApproval = null
-        current.deferred.complete(approved)
+        agentController.resolveCommandApproval(approved)
     }
 
     private var logoTapCount = 0
@@ -198,18 +157,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var isRefreshingAccount by mutableStateOf(false)
         private set
 
-    // Chat state
-    var activeConversationId by mutableStateOf("")
+    // Chat state (mirrored from Application-scoped OpenmiAgentController)
+    var activeConversationId by mutableStateOf(agentController.activeConversationId.value)
         private set
-    var isAgentRunning by mutableStateOf(false)
+    var isAgentRunning by mutableStateOf(agentController.isRunning.value)
         private set
-    var activeTodos by mutableStateOf<List<TodoItem>>(emptyList())
+    var activeTodos by mutableStateOf(agentController.activeTodos.value)
         private set
     var pendingChatAttachments by mutableStateOf<List<ChatAttachment>>(emptyList())
         private set
     var isPreparingAttachment by mutableStateOf(false)
         private set
-    private var agentJob: Job? = null
 
     // Terminal service binding
     private val _terminalService = MutableStateFlow<OpenmiTerminalService?>(null)
@@ -246,9 +204,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (settings.value.activeWorkspacePath.isBlank()) {
             store.updateSettings { it.copy(activeWorkspacePath = paths.projectsDir.absolutePath) }
         }
-        ensureActiveConversation()
+        val initialConv = agentController.ensureActiveConversation(activeWorkspaceDir().absolutePath)
+        activeConversationId = initialConv.id
+        viewModelScope.launch {
+            agentController.activeConversationId.collect { id ->
+                if (id.isNotBlank()) activeConversationId = id
+            }
+        }
+        viewModelScope.launch {
+            agentController.isRunning.collect { running ->
+                isAgentRunning = running
+            }
+        }
+        viewModelScope.launch {
+            agentController.activeTodos.collect { todos ->
+                activeTodos = todos
+            }
+        }
+        viewModelScope.launch {
+            agentController.pendingCommandApproval.collect { pending ->
+                val isNew = pending != null && pending !== pendingCommandApproval
+                pendingCommandApproval = pending
+                if (isNew && agentController.isAppInForeground.value) {
+                    haptic(H.WARNING)
+                }
+            }
+        }
+        viewModelScope.launch {
+            agentController.turnUsageEvents.collect { done ->
+                applyTurnUsage(done)
+            }
+        }
+        viewModelScope.launch {
+            agentController.runFinishedEvents.collect { ev ->
+                agentController.consumePendingAccountRefresh()
+                if (ev.wasCancelled) {
+                    // Give the server's abort handler a moment to commit partial turn usage before fetching credits.
+                    delay(700)
+                    refreshCreditsOnly()
+                } else {
+                    refreshAccountData()
+                }
+            }
+        }
         refreshFxRates()
         if (session.value.isSignedIn) {
+            agentController.consumePendingAccountRefresh()
             refreshAccountData()
         }
         if (settings.value.autoCheckUpdates) {
@@ -782,6 +783,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         stopAgent()
+        agentController.clearTodos()
         store.clearSession()
         store.saveAdminPassphrase("")
         hasAdminAccess = false
@@ -807,19 +809,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Signed out")
     }
 
-    private suspend fun validAccessToken(): String {
-        val current = session.value
-        if (!current.isSignedIn) throw ApiException(401, "unauthorized", "Please sign in first.")
-        val nowSec = System.currentTimeMillis() / 1000L
-        if (current.expiresAtEpochSec > 0L && nowSec > current.expiresAtEpochSec - 90L && current.refreshToken.isNotBlank()) {
-            val refreshed = runCatching { api.refreshSession(current.refreshToken) }.getOrNull()
-            if (refreshed != null && refreshed.isSignedIn) {
-                store.saveSession(refreshed)
-                return refreshed.accessToken
-            }
-        }
-        return current.accessToken
-    }
+    private suspend fun validAccessToken(): String = agentController.validAccessToken()
 
     fun refreshAccountData() {
         if (!session.value.isSignedIn) return
@@ -1224,27 +1214,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Removed from project list")
     }
 
-    fun activeConversation(): ChatConversation {
-        val list = conversations.value
-        return list.firstOrNull { it.id == activeConversationId }
-            ?: list.firstOrNull()
-            ?: createNewConversation()
-    }
+    fun activeConversation(): ChatConversation =
+        agentController.activeConversation(activeWorkspaceDir().absolutePath)
 
-    private fun ensureActiveConversation() {
-        val top = conversations.value.firstOrNull()
-        if (top != null && top.messages.isEmpty()) {
-            activeConversationId = top.id
-        } else {
-            createNewConversation()
+    fun onAppForegrounded() {
+        agentController.onAppForegrounded()
+        val id = agentController.activeConversationId.value
+        if (id.isNotBlank()) activeConversationId = id
+        if (agentController.consumePendingAccountRefresh() && session.value.isSignedIn) {
+            refreshAccountData()
         }
     }
 
-    fun startFreshChatOnReopen() {
-        if (isAgentRunning) return
-        val active = conversations.value.firstOrNull { it.id == activeConversationId }
-        if (active != null && active.messages.isEmpty()) return
-        ensureActiveConversation()
+    fun onAppBackgrounded() {
+        agentController.onAppBackgrounded()
+    }
+
+    fun openConversationFromNotification(convId: String) {
+        agentController.openConversationFromNotification(convId)
+        val id = agentController.activeConversationId.value
+        if (id.isNotBlank()) activeConversationId = id
+        currentTab = MainTab.CHAT
+        overlay = OverlayScreen.NONE
     }
 
     fun activeModelInfo(): ModelInfo? {
@@ -1336,33 +1327,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createNewConversation(): ChatConversation {
-        stopAgent()
         clearPendingChatAttachments()
-        val conv = ChatConversation(
-            id = UUID.randomUUID().toString(),
-            title = "New Chat",
-            modelId = settings.value.selectedModel,
-            workspacePath = activeWorkspaceDir().absolutePath,
-        )
-        store.saveConversations(listOf(conv) + conversations.value)
+        val conv = agentController.createNewConversation(activeWorkspaceDir().absolutePath)
         activeConversationId = conv.id
         activeTodos = emptyList()
         return conv
     }
 
     fun selectConversation(id: String) {
-        stopAgent()
+        agentController.selectConversation(id)
         activeConversationId = id
         showHistorySheet = false
     }
 
     fun deleteConversation(id: String) {
-        val remaining = conversations.value.filterNot { it.id == id }
-        store.saveConversations(remaining)
-        if (activeConversationId == id) {
-            if (remaining.isNotEmpty()) activeConversationId = remaining.first().id
-            else createNewConversation()
-        }
+        agentController.deleteConversation(id, activeWorkspaceDir().absolutePath)
+        val nextId = agentController.activeConversationId.value
+        if (nextId.isNotBlank()) activeConversationId = nextId
     }
 
     private fun updateConversation(
@@ -1378,24 +1359,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ==================== Autonomous AI Chat & Always Auto-Run Loop ====================
 
     fun stopAgent() {
-        agentJob?.cancel()
-        agentJob = null
-        shellEngine.cancelActiveCommand()
+        agentController.stopAgent()
         isAgentRunning = false
-        val conv = conversations.value.firstOrNull { it.id == activeConversationId } ?: return
-        updateConversation(conv.id, persist = true) { c ->
-            c.copy(
-                messages = c.messages.map { m ->
-                    val hasRunningTools = m.tools.any { it.isRunning }
-                    if (m.isStreaming || hasRunningTools) {
-                        m.copy(
-                            isStreaming = false,
-                            tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
-                        )
-                    } else m
-                },
-            )
-        }
     }
 
     fun sendMessage(prompt: String) {
@@ -1434,34 +1399,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.copy(title = newTitle, messages = c.messages + userMsg)
         }
 
+        val workspaceDir = activeWorkspaceDir()
+        val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
+        val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
+        val supportsVision = isActiveModelVisionCapable()
+        val maxImagesInHistory = if (credits.isPaid || credits.isUltra || activeModelInfo()?.isByok == true) 10 else 5
+
         isAgentRunning = true
-        agentJob = viewModelScope.launch {
-            var wasCancelled = false
-            try {
-                runAgentLoop(convId)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                wasCancelled = true
-                throw e
-            } catch (e: Exception) {
-                val errMsg = ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    role = "assistant",
-                    error = e.message ?: "Request failed",
-                )
-                updateConversation(convId, persist = true) { c -> c.copy(messages = c.messages + errMsg) }
-            } finally {
-                isAgentRunning = false
-                if (wasCancelled) {
-                    // Give the server's abort handler a moment to commit partial turn usage before fetching credits.
-                    viewModelScope.launch {
-                        delay(700)
-                        refreshCreditsOnly()
-                    }
-                } else {
-                    refreshAccountData()
-                }
-            }
-        }
+        agentController.startRun(
+            convId = convId,
+            workspaceDir = workspaceDir,
+            modelId = modelId,
+            reasoningEffort = reasoningEffort,
+            supportsVision = supportsVision,
+            maxImagesInHistory = maxImagesInHistory,
+        )
     }
 
     private fun applyTurnUsage(done: ChatStreamEvent.Done) {
@@ -1484,264 +1436,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val token = validAccessToken()
                 api.fetchCredits(token)
             }.onSuccess { credits = it }
-        }
-    }
-
-    private suspend fun runAgentLoop(convId: String) {
-        val workspaceDir = activeWorkspaceDir()
-        val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
-        val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
-        val supportsVision = isActiveModelVisionCapable()
-        val maxImagesInHistory = if (credits.isPaid || credits.isUltra || activeModelInfo()?.isByok == true) 10 else 5
-
-        // Build wire message history sent to /functions/v1/chat
-        val wireMessages = mutableListOf<JsonObject>()
-        wireMessages += buildJsonObject {
-            put("role", "system")
-            put("content", toolExecutor.buildRuntimeSystemContext(workspaceDir) + "\n\n" + SubAgents.MAIN_AGENT_HINT)
-        }
-        val currentConv = conversations.value.firstOrNull { it.id == convId } ?: return
-        val recentMsgs = currentConv.messages.takeLast(30)
-
-        // Prioritize keeping full base64 images on the newest user messages within the plan image cap
-        val imageEnabledMsgIds = mutableSetOf<String>()
-        if (supportsVision) {
-            var remainingImages = maxImagesInHistory
-            for (msg in recentMsgs.asReversed()) {
-                if (msg.role != "user") continue
-                val imgCount = msg.attachments.count { it.isImage }
-                if (imgCount > 0 && imgCount <= remainingImages) {
-                    imageEnabledMsgIds += msg.id
-                    remainingImages -= imgCount
-                }
-            }
-        }
-
-        for (msg in recentMsgs) {
-            if (msg.role == "user") {
-                val wireMsg = ChatAttachmentStore.buildWireUserMessage(
-                    msg = msg,
-                    includeImages = supportsVision && msg.id in imageEnabledMsgIds,
-                )
-                if (wireMsg != null) wireMessages += wireMsg
-            } else if (msg.role == "assistant") {
-                val combined = buildString {
-                    if (msg.content.isNotBlank()) append(msg.content)
-                    if (msg.tools.isNotEmpty()) {
-                        msg.tools.forEach { t ->
-                            append("\n[Tool ${t.toolName}: ${t.inputPreview}]\n${t.output.take(1500)}")
-                        }
-                    }
-                }.trim()
-                if (combined.isNotBlank()) {
-                    wireMessages += buildJsonObject {
-                        put("role", msg.role)
-                        put("content", combined)
-                    }
-                }
-            }
-        }
-
-        val assistantMsgId = UUID.randomUUID().toString()
-        updateConversation(convId, persist = true) { c ->
-            c.copy(
-                messages = c.messages + ChatMessage(
-                    id = assistantMsgId,
-                    role = "assistant",
-                    isStreaming = true,
-                ),
-            )
-        }
-
-        val runner = OpenmiAgentRunner(
-            stream = { msgs, allowed, onEvent ->
-                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, onEvent)
-            },
-            executeTool = { tc, onLive ->
-                if (tc.toolName == "spawn_agent") {
-                    runExploreSubAgent(tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
-                        updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                            m.copy(
-                                tools = m.tools.map { t ->
-                                    if (t.callId == tc.callId) t.copy(progressLog = (t.progressLog + line + "\n").takeLast(6000)) else t
-                                },
-                            )
-                        }
-                    }
-                } else {
-                    toolExecutor.execute(
-                        toolName = tc.toolName,
-                        args = tc.arguments,
-                        workspaceDir = workspaceDir,
-                        onLiveOutput = onLive,
-                        confirmCommand = { cmd, reason -> requestCommandApproval(cmd, reason, workspaceDir) },
-                    )
-                }
-            },
-            summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
-            parallelTools = setOf("spawn_agent"),
-        )
-        val liveBufs = mutableMapOf<String, StringBuilder>()
-        val hooks = object : AgentHooks {
-            override fun onThinking(text: String) {
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(thinking = m.thinking + text) }
-            }
-
-            override fun onText(text: String) {
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(content = m.content + text) }
-            }
-
-            override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
-                val cmdTimeoutSec = if (call.toolName == "run_command") {
-                    val reqMs = call.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
-                    (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
-                } else 0
-                val item = ToolExecutionItem(
-                    callId = call.callId,
-                    toolName = call.toolName,
-                    summary = summary,
-                    inputPreview = preview,
-                    isRunning = true,
-                    timeoutSec = cmdTimeoutSec,
-                )
-                updateAssistantMessage(convId, assistantMsgId, persist = true) { m -> m.copy(tools = m.tools + item) }
-            }
-
-            override fun onToolLive(callId: String, chunk: String) {
-                val buf = liveBufs.getOrPut(callId) { StringBuilder() }
-                buf.append(chunk)
-                val snapshot = buf.toString().takeLast(6000)
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                    m.copy(tools = m.tools.map { t -> if (t.callId == callId) t.copy(output = snapshot) else t })
-                }
-            }
-
-            override fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {
-                output.updatedTodos?.let { activeTodos = it }
-                updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
-                    m.copy(
-                        tools = m.tools.map { t ->
-                            if (t.callId == call.callId) {
-                                t.copy(
-                                    output = output.resultText,
-                                    exitCode = output.exitCode,
-                                    isRunning = false,
-                                    durationMs = durationMs,
-                                    timedOut = output.timedOut,
-                                    subRequests = output.subAgentRequests,
-                                )
-                            } else t
-                        },
-                    )
-                }
-            }
-
-            override fun onTurnEnd() {
-                // Add spacing if assistant starts writing again on the next turn
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                    if (m.content.isNotBlank() && !m.content.endsWith("\n\n")) m.copy(content = m.content + "\n\n") else m
-                }
-            }
-
-            override fun onTurnUsage(done: ChatStreamEvent.Done) {
-                applyTurnUsage(done)
-            }
-        }
-
-        try {
-            val result = runner.run(wireMessages, RunConfig(), hooks)
-            result.error?.let { err ->
-                updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
-                    m.copy(
-                        error = err,
-                        isStreaming = false,
-                        tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
-                    )
-                }
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
-                m.copy(
-                    error = e.message ?: "Request failed",
-                    isStreaming = false,
-                    tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
-                )
-            }
-        } finally {
-            updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
-                m.copy(
-                    isStreaming = false,
-                    tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
-                )
-            }
-        }
-    }
-
-    private suspend fun runExploreSubAgent(
-        args: JsonObject,
-        workspaceDir: java.io.File,
-        modelId: String,
-        reasoningEffort: String,
-        onProgress: (String) -> Unit,
-    ): ToolExecutionOutput {
-        val req = SubAgents.parseSpawn(args, depth = 0)
-        val ok = when (req) {
-            is SubAgents.SpawnRequest.Refused -> return ToolExecutionOutput(req.message, exitCode = 1)
-            is SubAgents.SpawnRequest.Ok -> req
-        }
-        val child = OpenmiAgentRunner(
-            stream = { msgs, allowed, onEvent ->
-                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, onEvent)
-            },
-            executeTool = { tc, onLive -> toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir, onLive) },
-            summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
-        )
-        val messages = listOf(
-            buildJsonObject {
-                put("role", "system")
-                put("content", SubAgents.EXPLORE_SYSTEM_PROMPT + "\n\n" + toolExecutor.buildRuntimeSystemContext(workspaceDir))
-            },
-            buildJsonObject {
-                put("role", "user")
-                put("content", SubAgents.buildChildPrompt(ok.prompt, ok.context))
-            },
-        )
-        val cfg = RunConfig(
-            allowedTools = SubAgents.EXPLORE_TOOLS,
-            maxIterations = SubAgents.MAX_SUBAGENT_ITERATIONS,
-            toolResultCap = SubAgents.MAX_TOOL_RESULT_CHARS,
-            maxHistoryChars = SubAgents.MAX_HISTORY_CHARS,
-            finalizeOnFailure = true,
-        )
-        val progressHooks = object : AgentHooks {
-            override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
-                onProgress("→ $summary ${preview.take(100)}")
-            }
-
-            override fun onTurnUsage(done: ChatStreamEvent.Done) {
-                applyTurnUsage(done)
-            }
-        }
-        val result = child.run(messages, cfg, progressHooks)
-        val summary = SubAgents.formatSummary(result.finalText)
-        val text = if (result.error != null) "$summary\n\n(sub-agent stopped early: ${result.error})" else summary
-        return ToolExecutionOutput(
-            text,
-            exitCode = if (result.error != null && result.finalText.isBlank()) 1 else 0,
-            subAgentRequests = result.requests,
-        )
-    }
-
-    private fun updateAssistantMessage(
-        convId: String,
-        msgId: String,
-        persist: Boolean = true,
-        transform: (ChatMessage) -> ChatMessage,
-    ) {
-        updateConversation(convId, persist = persist) { c ->
-            c.copy(messages = c.messages.map { if (it.id == msgId) transform(it) else it })
         }
     }
 

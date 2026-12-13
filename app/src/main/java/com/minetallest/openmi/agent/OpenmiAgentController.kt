@@ -1,0 +1,651 @@
+package com.minetallest.openmi.agent
+
+import com.minetallest.openmi.data.ApiException
+import com.minetallest.openmi.data.ChatAttachmentStore
+import com.minetallest.openmi.data.ChatConversation
+import com.minetallest.openmi.data.ChatMessage
+import com.minetallest.openmi.data.ChatStreamEvent
+import com.minetallest.openmi.data.OpenmiApi
+import com.minetallest.openmi.data.SettingsStore
+import com.minetallest.openmi.data.TodoItem
+import com.minetallest.openmi.data.ToolExecutionItem
+import com.minetallest.openmi.termux.OpenmiPaths
+import com.minetallest.openmi.termux.OpenmiShellEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.File
+import java.util.UUID
+
+data class PendingCommandApproval(
+    val command: String,
+    val reason: String,
+    val workspacePath: String,
+    val deferred: CompletableDeferred<Boolean>,
+)
+
+data class AgentRunFinishedEvent(
+    val conversationId: String,
+    val wasCancelled: Boolean,
+    val error: String?,
+)
+
+/**
+ * Application-scoped controller that hosts the autonomous AI agent loop, active conversation ID,
+ * todos, and command approval state so background runs survive Activity destruction, Back presses,
+ * app switching, and Recents dismissal while the foreground service keeps the process alive.
+ */
+class OpenmiAgentController(
+    private val store: SettingsStore,
+    private val api: OpenmiApi,
+    private val toolExecutor: OpenmiToolExecutor,
+    private val shellEngine: OpenmiShellEngine,
+    private val paths: OpenmiPaths,
+    private val ensureForegroundService: () -> Unit = {},
+    private val notifyBackgroundComplete: (convId: String, title: String, preview: String, isError: Boolean) -> Unit = { _, _, _, _ -> },
+    private val notifyApprovalNeeded: (convId: String, command: String, reason: String) -> Unit = { _, _, _ -> },
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private val _activeConversationId = MutableStateFlow("")
+    val activeConversationId: StateFlow<String> = _activeConversationId.asStateFlow()
+
+    private val _runningConversationId = MutableStateFlow<String?>(null)
+    val runningConversationId: StateFlow<String?> = _runningConversationId.asStateFlow()
+
+    private val _isRunning = MutableStateFlow(false)
+    val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+    private val _statusText = MutableStateFlow("")
+    val statusText: StateFlow<String> = _statusText.asStateFlow()
+
+    private val _activeTodos = MutableStateFlow<List<TodoItem>>(emptyList())
+    val activeTodos: StateFlow<List<TodoItem>> = _activeTodos.asStateFlow()
+
+    private val _pendingCommandApproval = MutableStateFlow<PendingCommandApproval?>(null)
+    val pendingCommandApproval: StateFlow<PendingCommandApproval?> = _pendingCommandApproval.asStateFlow()
+
+    private val _isAppInForeground = MutableStateFlow(false)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _turnUsageEvents = MutableSharedFlow<ChatStreamEvent.Done>(extraBufferCapacity = 32)
+    val turnUsageEvents: SharedFlow<ChatStreamEvent.Done> = _turnUsageEvents.asSharedFlow()
+
+    private val _runFinishedEvents = MutableSharedFlow<AgentRunFinishedEvent>(extraBufferCapacity = 8)
+    val runFinishedEvents: SharedFlow<AgentRunFinishedEvent> = _runFinishedEvents.asSharedFlow()
+
+    @Volatile
+    var hasPendingAccountRefresh: Boolean = false
+        private set
+
+    @Volatile
+    private var unseenBackgroundConvId: String? = null
+
+    @Volatile
+    private var agentJob: Job? = null
+
+    private val commandApprovalMutex = Mutex()
+    private val tokenRefreshMutex = Mutex()
+
+    fun consumePendingAccountRefresh(): Boolean {
+        val pending = hasPendingAccountRefresh
+        hasPendingAccountRefresh = false
+        return pending
+    }
+
+    fun onAppForegrounded() {
+        _isAppInForeground.value = true
+        val runningId = _runningConversationId.value
+        val unseenId = unseenBackgroundConvId
+        val list = store.conversations.value
+        when {
+            runningId != null && list.any { it.id == runningId } -> {
+                _activeConversationId.value = runningId
+            }
+            unseenId != null && list.any { it.id == unseenId } -> {
+                _activeConversationId.value = unseenId
+                unseenBackgroundConvId = null
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        _isAppInForeground.value = false
+    }
+
+    /**
+     * Ensures there is an active conversation without ever clobbering an in-progress run,
+     * an unseen background completion, or an already-active conversation from this live process.
+     * Only starts a fresh empty chat on a true cold process launch.
+     */
+    fun ensureActiveConversation(workspacePath: String = defaultWorkspacePath()): ChatConversation {
+        val list = store.conversations.value
+        val runningId = _runningConversationId.value
+        if (runningId != null) {
+            list.firstOrNull { it.id == runningId }?.let {
+                _activeConversationId.value = it.id
+                return it
+            }
+        }
+        val unseenId = unseenBackgroundConvId
+        if (unseenId != null) {
+            list.firstOrNull { it.id == unseenId }?.let {
+                _activeConversationId.value = it.id
+                if (_isAppInForeground.value) unseenBackgroundConvId = null
+                return it
+            }
+        }
+        val currentId = _activeConversationId.value
+        if (currentId.isNotBlank()) {
+            list.firstOrNull { it.id == currentId }?.let { return it }
+        }
+        val top = list.firstOrNull()
+        return if (top != null && top.messages.isEmpty()) {
+            _activeConversationId.value = top.id
+            top
+        } else {
+            createNewConversation(workspacePath)
+        }
+    }
+
+    fun activeConversation(workspacePath: String = defaultWorkspacePath()): ChatConversation {
+        val list = store.conversations.value
+        return list.firstOrNull { it.id == _activeConversationId.value }
+            ?: list.firstOrNull()
+            ?: createNewConversation(workspacePath)
+    }
+
+    fun createNewConversation(workspacePath: String = defaultWorkspacePath()): ChatConversation {
+        stopAgent()
+        unseenBackgroundConvId = null
+        val conv = ChatConversation(
+            id = UUID.randomUUID().toString(),
+            title = "New Chat",
+            modelId = store.settings.value.selectedModel,
+            workspacePath = workspacePath,
+        )
+        store.saveConversations(listOf(conv) + store.conversations.value)
+        _activeConversationId.value = conv.id
+        _activeTodos.value = emptyList()
+        return conv
+    }
+
+    fun selectConversation(id: String) {
+        if (id == _activeConversationId.value) return
+        if (_isRunning.value && id != _runningConversationId.value) {
+            stopAgent()
+        }
+        if (unseenBackgroundConvId == id) unseenBackgroundConvId = null
+        _activeConversationId.value = id
+    }
+
+    /** Opens a conversation from a notification tap without cancelling an active background run. */
+    fun openConversationFromNotification(convId: String) {
+        if (convId.isBlank()) return
+        if (store.conversations.value.any { it.id == convId }) {
+            _activeConversationId.value = convId
+            if (unseenBackgroundConvId == convId) unseenBackgroundConvId = null
+        }
+    }
+
+    fun deleteConversation(id: String, workspacePath: String = defaultWorkspacePath()) {
+        if (_runningConversationId.value == id) {
+            stopAgent()
+        }
+        if (unseenBackgroundConvId == id) unseenBackgroundConvId = null
+        val remaining = store.conversations.value.filterNot { it.id == id }
+        store.saveConversations(remaining)
+        if (_activeConversationId.value == id) {
+            if (remaining.isNotEmpty()) _activeConversationId.value = remaining.first().id
+            else createNewConversation(workspacePath)
+        }
+    }
+
+    fun clearTodos() {
+        _activeTodos.value = emptyList()
+    }
+
+    suspend fun requestCommandApproval(
+        convId: String,
+        command: String,
+        reason: String,
+        workspaceDir: File,
+    ): Boolean = commandApprovalMutex.withLock {
+        val deferred = CompletableDeferred<Boolean>()
+        val request = PendingCommandApproval(
+            command = command,
+            reason = reason,
+            workspacePath = workspaceDir.absolutePath,
+            deferred = deferred,
+        )
+        _pendingCommandApproval.value = request
+        val prevStatus = _statusText.value
+        _statusText.value = "Waiting for command approval"
+        if (!_isAppInForeground.value) {
+            notifyApprovalNeeded(convId, command, reason)
+        }
+        try {
+            deferred.await()
+        } finally {
+            if (_pendingCommandApproval.value === request) {
+                _pendingCommandApproval.value = null
+            }
+            if (_isRunning.value && _statusText.value == "Waiting for command approval") {
+                _statusText.value = prevStatus.ifBlank { "Working…" }
+            }
+        }
+    }
+
+    fun resolveCommandApproval(approved: Boolean) {
+        val current = _pendingCommandApproval.value ?: return
+        _pendingCommandApproval.value = null
+        current.deferred.complete(approved)
+    }
+
+    fun stopAgent() {
+        val targetConvId = _runningConversationId.value ?: _activeConversationId.value
+        val jobToCancel = agentJob
+        agentJob = null
+        jobToCancel?.cancel()
+        _pendingCommandApproval.value?.let { pending ->
+            _pendingCommandApproval.value = null
+            pending.deferred.complete(false)
+        }
+        shellEngine.cancelActiveCommand()
+        _runningConversationId.value = null
+        _isRunning.value = false
+        _statusText.value = ""
+        if (targetConvId.isBlank()) return
+        val conv = store.conversations.value.firstOrNull { it.id == targetConvId } ?: return
+        updateConversation(conv.id, persist = true) { c ->
+            c.copy(
+                messages = c.messages.map { m ->
+                    val hasRunningTools = m.tools.any { it.isRunning }
+                    if (m.isStreaming || hasRunningTools) {
+                        m.copy(
+                            isStreaming = false,
+                            tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
+                        )
+                    } else m
+                },
+            )
+        }
+    }
+
+    fun startRun(
+        convId: String,
+        workspaceDir: File,
+        modelId: String,
+        reasoningEffort: String,
+        supportsVision: Boolean,
+        maxImagesInHistory: Int,
+    ) {
+        if (_isRunning.value) return
+        ensureForegroundService()
+        unseenBackgroundConvId = null
+        _activeConversationId.value = convId
+        _runningConversationId.value = convId
+        _isRunning.value = true
+        _statusText.value = "Thinking…"
+
+        lateinit var launchedJob: Job
+        launchedJob = scope.launch {
+            var wasCancelled = false
+            var runError: String? = null
+            try {
+                runError = runAgentLoop(
+                    convId = convId,
+                    workspaceDir = workspaceDir,
+                    modelId = modelId,
+                    reasoningEffort = reasoningEffort,
+                    supportsVision = supportsVision,
+                    maxImagesInHistory = maxImagesInHistory,
+                )
+            } catch (e: CancellationException) {
+                wasCancelled = true
+                throw e
+            } catch (e: Exception) {
+                runError = e.message ?: "Request failed"
+                val errMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = "assistant",
+                    error = runError,
+                )
+                updateConversation(convId, persist = true) { c -> c.copy(messages = c.messages + errMsg) }
+            } finally {
+                if (agentJob === launchedJob) {
+                    agentJob = null
+                    _runningConversationId.value = null
+                    _isRunning.value = false
+                    _statusText.value = ""
+                }
+                hasPendingAccountRefresh = true
+                _runFinishedEvents.tryEmit(AgentRunFinishedEvent(convId, wasCancelled, runError))
+                if (!wasCancelled && !_isAppInForeground.value) {
+                    unseenBackgroundConvId = convId
+                    val finishedConv = store.conversations.value.firstOrNull { it.id == convId }
+                    val title = finishedConv?.title?.ifBlank { "Openmi" } ?: "Openmi"
+                    val lastAssistant = finishedConv?.messages?.lastOrNull { it.role == "assistant" }
+                    val preview = when {
+                        !runError.isNullOrBlank() -> runError
+                        !lastAssistant?.content.isNullOrBlank() -> lastAssistant.content.trim().take(180)
+                        else -> "Background task completed."
+                    }
+                    notifyBackgroundComplete(convId, title, preview, !runError.isNullOrBlank())
+                }
+            }
+        }
+        agentJob = launchedJob
+    }
+
+    suspend fun validAccessToken(): String = tokenRefreshMutex.withLock {
+        val current = store.session.value
+        if (!current.isSignedIn) throw ApiException(401, "unauthorized", "Please sign in first.")
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (current.expiresAtEpochSec > 0L && nowSec > current.expiresAtEpochSec - 90L && current.refreshToken.isNotBlank()) {
+            val refreshed = runCatching { api.refreshSession(current.refreshToken) }.getOrNull()
+            if (refreshed != null && refreshed.isSignedIn) {
+                store.saveSession(refreshed)
+                return@withLock refreshed.accessToken
+            }
+        }
+        current.accessToken
+    }
+
+    private suspend fun runAgentLoop(
+        convId: String,
+        workspaceDir: File,
+        modelId: String,
+        reasoningEffort: String,
+        supportsVision: Boolean,
+        maxImagesInHistory: Int,
+    ): String? {
+        val wireMessages = mutableListOf<JsonObject>()
+        wireMessages += buildJsonObject {
+            put("role", "system")
+            put("content", toolExecutor.buildRuntimeSystemContext(workspaceDir) + "\n\n" + SubAgents.MAIN_AGENT_HINT)
+        }
+        val currentConv = store.conversations.value.firstOrNull { it.id == convId } ?: return null
+        val recentMsgs = currentConv.messages.takeLast(30)
+
+        // Prioritize keeping full base64 images on the newest user messages within the plan image cap
+        val imageEnabledMsgIds = mutableSetOf<String>()
+        if (supportsVision) {
+            var remainingImages = maxImagesInHistory
+            for (msg in recentMsgs.asReversed()) {
+                if (msg.role != "user") continue
+                val imgCount = msg.attachments.count { it.isImage }
+                if (imgCount > 0 && imgCount <= remainingImages) {
+                    imageEnabledMsgIds += msg.id
+                    remainingImages -= imgCount
+                }
+            }
+        }
+
+        for (msg in recentMsgs) {
+            if (msg.role == "user") {
+                val wireMsg = ChatAttachmentStore.buildWireUserMessage(
+                    msg = msg,
+                    includeImages = supportsVision && msg.id in imageEnabledMsgIds,
+                )
+                if (wireMsg != null) wireMessages += wireMsg
+            } else if (msg.role == "assistant") {
+                val combined = buildString {
+                    if (msg.content.isNotBlank()) append(msg.content)
+                    if (msg.tools.isNotEmpty()) {
+                        msg.tools.forEach { t ->
+                            append("\n[Tool ${t.toolName}: ${t.inputPreview}]\n${t.output.take(1500)}")
+                        }
+                    }
+                }.trim()
+                if (combined.isNotBlank()) {
+                    wireMessages += buildJsonObject {
+                        put("role", msg.role)
+                        put("content", combined)
+                    }
+                }
+            }
+        }
+
+        val assistantMsgId = UUID.randomUUID().toString()
+        updateConversation(convId, persist = true) { c ->
+            c.copy(
+                messages = c.messages + ChatMessage(
+                    id = assistantMsgId,
+                    role = "assistant",
+                    isStreaming = true,
+                ),
+            )
+        }
+
+        val runner = OpenmiAgentRunner(
+            stream = { msgs, allowed, onEvent ->
+                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, onEvent)
+            },
+            executeTool = { tc, onLive ->
+                if (tc.toolName == "spawn_agent") {
+                    runExploreSubAgent(tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
+                        updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                            m.copy(
+                                tools = m.tools.map { t ->
+                                    if (t.callId == tc.callId) t.copy(progressLog = (t.progressLog + line + "\n").takeLast(6000)) else t
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    toolExecutor.execute(
+                        toolName = tc.toolName,
+                        args = tc.arguments,
+                        workspaceDir = workspaceDir,
+                        onLiveOutput = onLive,
+                        confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
+                    )
+                }
+            },
+            summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+            parallelTools = setOf("spawn_agent"),
+        )
+        val liveBufs = mutableMapOf<String, StringBuilder>()
+        val hooks = object : AgentHooks {
+            override fun onThinking(text: String) {
+                if (_statusText.value != "Thinking…") _statusText.value = "Thinking…"
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(thinking = m.thinking + text) }
+            }
+
+            override fun onText(text: String) {
+                if (_statusText.value != "Responding…") _statusText.value = "Responding…"
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(content = m.content + text) }
+            }
+
+            override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
+                _statusText.value = "Running $summary…"
+                val cmdTimeoutSec = if (call.toolName == "run_command") {
+                    val reqMs = call.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
+                    (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
+                } else 0
+                val item = ToolExecutionItem(
+                    callId = call.callId,
+                    toolName = call.toolName,
+                    summary = summary,
+                    inputPreview = preview,
+                    isRunning = true,
+                    timeoutSec = cmdTimeoutSec,
+                )
+                updateAssistantMessage(convId, assistantMsgId, persist = true) { m -> m.copy(tools = m.tools + item) }
+            }
+
+            override fun onToolLive(callId: String, chunk: String) {
+                val buf = liveBufs.getOrPut(callId) { StringBuilder() }
+                buf.append(chunk)
+                val snapshot = buf.toString().takeLast(6000)
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                    m.copy(tools = m.tools.map { t -> if (t.callId == callId) t.copy(output = snapshot) else t })
+                }
+            }
+
+            override fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {
+                output.updatedTodos?.let { _activeTodos.value = it }
+                _statusText.value = "Thinking…"
+                updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                    m.copy(
+                        tools = m.tools.map { t ->
+                            if (t.callId == call.callId) {
+                                t.copy(
+                                    output = output.resultText,
+                                    exitCode = output.exitCode,
+                                    isRunning = false,
+                                    durationMs = durationMs,
+                                    timedOut = output.timedOut,
+                                    subRequests = output.subAgentRequests,
+                                )
+                            } else t
+                        },
+                    )
+                }
+            }
+
+            override fun onTurnEnd() {
+                // Add spacing if assistant starts writing again on the next turn
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                    if (m.content.isNotBlank() && !m.content.endsWith("\n\n")) m.copy(content = m.content + "\n\n") else m
+                }
+            }
+
+            override fun onTurnUsage(done: ChatStreamEvent.Done) {
+                _turnUsageEvents.tryEmit(done)
+            }
+        }
+
+        var finalError: String? = null
+        try {
+            val result = runner.run(wireMessages, RunConfig(), hooks)
+            result.error?.let { err ->
+                finalError = err
+                updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                    m.copy(
+                        error = err,
+                        isStreaming = false,
+                        tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            finalError = e.message ?: "Request failed"
+            updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                m.copy(
+                    error = finalError,
+                    isStreaming = false,
+                    tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
+                )
+            }
+        } finally {
+            updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+                m.copy(
+                    isStreaming = false,
+                    tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
+                )
+            }
+        }
+        return finalError
+    }
+
+    private suspend fun runExploreSubAgent(
+        args: JsonObject,
+        workspaceDir: File,
+        modelId: String,
+        reasoningEffort: String,
+        onProgress: (String) -> Unit,
+    ): ToolExecutionOutput {
+        val req = SubAgents.parseSpawn(args, depth = 0)
+        val ok = when (req) {
+            is SubAgents.SpawnRequest.Refused -> return ToolExecutionOutput(req.message, exitCode = 1)
+            is SubAgents.SpawnRequest.Ok -> req
+        }
+        val child = OpenmiAgentRunner(
+            stream = { msgs, allowed, onEvent ->
+                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, onEvent)
+            },
+            executeTool = { tc, onLive -> toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir, onLive) },
+            summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+        )
+        val messages = listOf(
+            buildJsonObject {
+                put("role", "system")
+                put("content", SubAgents.EXPLORE_SYSTEM_PROMPT + "\n\n" + toolExecutor.buildRuntimeSystemContext(workspaceDir))
+            },
+            buildJsonObject {
+                put("role", "user")
+                put("content", SubAgents.buildChildPrompt(ok.prompt, ok.context))
+            },
+        )
+        val cfg = RunConfig(
+            allowedTools = SubAgents.EXPLORE_TOOLS,
+            maxIterations = SubAgents.MAX_SUBAGENT_ITERATIONS,
+            toolResultCap = SubAgents.MAX_TOOL_RESULT_CHARS,
+            maxHistoryChars = SubAgents.MAX_HISTORY_CHARS,
+            finalizeOnFailure = true,
+        )
+        val progressHooks = object : AgentHooks {
+            override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
+                onProgress("→ $summary ${preview.take(100)}")
+            }
+
+            override fun onTurnUsage(done: ChatStreamEvent.Done) {
+                _turnUsageEvents.tryEmit(done)
+            }
+        }
+        val result = child.run(messages, cfg, progressHooks)
+        val summary = SubAgents.formatSummary(result.finalText)
+        val text = if (result.error != null) "$summary\n\n(sub-agent stopped early: ${result.error})" else summary
+        return ToolExecutionOutput(
+            text,
+            exitCode = if (result.error != null && result.finalText.isBlank()) 1 else 0,
+            subAgentRequests = result.requests,
+        )
+    }
+
+    private fun updateConversation(
+        convId: String,
+        persist: Boolean = true,
+        transform: (ChatConversation) -> ChatConversation,
+    ) {
+        store.updateConversations(persist = persist) { list ->
+            list.map { if (it.id == convId) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it }
+        }
+    }
+
+    private fun updateAssistantMessage(
+        convId: String,
+        msgId: String,
+        persist: Boolean = true,
+        transform: (ChatMessage) -> ChatMessage,
+    ) {
+        updateConversation(convId, persist = persist) { c ->
+            c.copy(messages = c.messages.map { if (it.id == msgId) transform(it) else it })
+        }
+    }
+
+    private fun defaultWorkspacePath(): String {
+        val configured = store.settings.value.activeWorkspacePath.trim()
+        return configured.ifBlank { paths.projectsDir.absolutePath }
+    }
+}

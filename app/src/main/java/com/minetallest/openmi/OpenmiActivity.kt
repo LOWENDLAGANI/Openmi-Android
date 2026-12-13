@@ -43,8 +43,6 @@ class OpenmiActivity : ComponentActivity() {
     private var pendingDirectoryCallback: ((File?) -> Unit)? = null
     private var pendingReceiptCallback: ((ReceiptFileDraft?) -> Unit)? = null
     private var pendingCameraCaptureFile: File? = null
-    private var wentToBackground = false
-    private var returningFromInternalPicker = false
 
     private val pickChatImagesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -179,40 +177,31 @@ class OpenmiActivity : ComponentActivity() {
             openUrl = ::openExternalUrl,
             installApk = ::installApkFile,
             pickFilesToImport = { dir ->
-                returningFromInternalPicker = true
                 pendingImportDir = dir
                 importFilesLauncher.launch(arrayOf("*/*"))
             },
             pickZipToExport = { dir ->
-                returningFromInternalPicker = true
                 pendingBackupDir = dir
                 exportZipLauncher.launch("openmi-${dir.name}-backup.zip")
             },
             pickZipToRestore = { dir ->
-                returningFromInternalPicker = true
                 pendingRestoreDir = dir
                 restoreZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
             },
             shareFile = ::shareWorkspaceFile,
             pickDirectory = { onPicked ->
-                returningFromInternalPicker = true
                 pendingDirectoryCallback = onPicked
                 pickDirectoryLauncher.launch(null)
             },
             hasStorageAccess = ::hasPhoneStorageAccess,
-            requestStorageAccess = {
-                returningFromInternalPicker = true
-                requestPhoneStorageAccess()
-            },
+            requestStorageAccess = ::requestPhoneStorageAccess,
             pickReceiptFile = { onPicked ->
-                returningFromInternalPicker = true
                 pendingReceiptCallback = onPicked
                 pickReceiptFileLauncher.launch(
                     arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf"),
                 )
             },
             pickChatImages = {
-                returningFromInternalPicker = true
                 pickChatImagesLauncher.launch(arrayOf("image/*"))
             },
             captureChatPhoto = {
@@ -223,17 +212,14 @@ class OpenmiActivity : ComponentActivity() {
                         "${BuildConfig.APPLICATION_ID}.fileprovider",
                         photoFile,
                     )
-                    returningFromInternalPicker = true
                     pendingCameraCaptureFile = photoFile
                     captureChatPhotoLauncher.launch(photoUri)
                 }.onFailure { err ->
-                    returningFromInternalPicker = false
                     pendingCameraCaptureFile = null
                     vm.showToast(err.message ?: "Could not open camera")
                 }
             },
             pickChatFiles = {
-                returningFromInternalPicker = true
                 pickChatFilesLauncher.launch(arrayOf("*/*"))
             },
         )
@@ -248,16 +234,12 @@ class OpenmiActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (wentToBackground) {
-            wentToBackground = false
-            vm.startFreshChatOnReopen()
-        }
-        returningFromInternalPicker = false
+        vm.onAppForegrounded()
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations && !returningFromInternalPicker) {
-            wentToBackground = true
+        if (!isChangingConfigurations) {
+            vm.onAppBackgrounded()
         }
         super.onStop()
     }
@@ -290,6 +272,11 @@ class OpenmiActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val notifConvId = intent.getStringExtra(com.minetallest.openmi.data.OpenmiNotifications.EXTRA_CONVERSATION_ID)
+        if (!notifConvId.isNullOrBlank()) {
+            vm.openConversationFromNotification(notifConvId)
+            intent.removeExtra(com.minetallest.openmi.data.OpenmiNotifications.EXTRA_CONVERSATION_ID)
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val data: Uri = intent.data ?: return

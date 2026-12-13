@@ -16,15 +16,23 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import com.minetallest.openmi.OpenmiActivity
+import com.minetallest.openmi.OpenmiApp
+import com.minetallest.openmi.data.OpenmiNotifications
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 /**
  * Foreground service hosting live interactive Termux PTY sessions (`TerminalSession`)
- * so builds, dev servers, and shell sessions keep running smoothly across tabs & backgrounding.
+ * and keeping the process + wake lock active while the autonomous AI agent runs in the background.
  */
 class OpenmiTerminalService : Service() {
 
@@ -33,8 +41,14 @@ class OpenmiTerminalService : Service() {
     }
 
     private val binder = LocalBinder()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var paths: OpenmiPaths
     private var wakeLock: PowerManager.WakeLock? = null
+    private var userKeepAwake: Boolean = false
+    private var agentRunning: Boolean = false
+    private var agentStatusText: String = ""
+    private var agentNeedsApproval: Boolean = false
+    private var agentConversationId: String? = null
 
     private val _sessions = MutableStateFlow<List<TerminalSession>>(emptyList())
     val sessions: StateFlow<List<TerminalSession>> = _sessions.asStateFlow()
@@ -102,20 +116,59 @@ class OpenmiTerminalService : Service() {
         paths = OpenmiPaths(this)
         paths.ensureBaseDirs()
         createNotificationChannel()
+        val app = application as? OpenmiApp
+        if (app != null) {
+            userKeepAwake = app.settingsStore.settings.value.terminalKeepAwake
+            agentRunning = app.agentController.isRunning.value
+            agentStatusText = app.agentController.statusText.value
+            agentNeedsApproval = app.agentController.pendingCommandApproval.value != null
+            agentConversationId = app.agentController.runningConversationId.value
+        }
         val notification = buildNotification(0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        syncWakeLock()
+        if (app != null) {
+            serviceScope.launch {
+                combine(
+                    app.agentController.isRunning,
+                    app.agentController.statusText,
+                    app.agentController.pendingCommandApproval,
+                    app.agentController.runningConversationId,
+                ) { running, status, approval, convId ->
+                    AgentNotifState(running, status, approval != null, convId)
+                }.collect { st ->
+                    agentRunning = st.running
+                    agentStatusText = st.statusText
+                    agentNeedsApproval = st.needsApproval
+                    agentConversationId = st.convId
+                    syncWakeLock()
+                    updateNotification()
+                }
+            }
+        }
     }
+
+    private data class AgentNotifState(
+        val running: Boolean,
+        val statusText: String,
+        val needsApproval: Boolean,
+        val convId: String?,
+    )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                (application as? OpenmiApp)?.agentController?.stopAgent()
                 closeAllSessions()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_STOP_AGENT -> {
+                (application as? OpenmiApp)?.agentController?.stopAgent()
             }
             ACTION_NEW_SHELL -> {
                 createSession()
@@ -127,6 +180,7 @@ class OpenmiTerminalService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        serviceScope.cancel()
         releaseWakeLock()
         closeAllSessions()
         super.onDestroy()
@@ -191,7 +245,12 @@ class OpenmiTerminalService : Service() {
     }
 
     fun setWakeLock(enabled: Boolean) {
-        if (enabled) acquireWakeLock() else releaseWakeLock()
+        userKeepAwake = enabled
+        syncWakeLock()
+    }
+
+    private fun syncWakeLock() {
+        if (userKeepAwake || agentRunning) acquireWakeLock() else releaseWakeLock()
     }
 
     private fun acquireWakeLock() {
@@ -219,10 +278,10 @@ class OpenmiTerminalService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Openmi Terminal",
+                "Openmi Background Engine",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Keeps embedded Termux Linux sessions active in the background"
+                description = "Keeps embedded Termux Linux sessions and autonomous AI runs active in the background"
             }
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
@@ -232,6 +291,9 @@ class OpenmiTerminalService : Service() {
     private fun buildNotification(sessionCount: Int): Notification {
         val openIntent = Intent(this, OpenmiActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            agentConversationId?.takeIf { it.isNotBlank() }?.let { convId ->
+                putExtra(OpenmiNotifications.EXTRA_CONVERSATION_ID, convId)
+            }
         }
         val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -243,6 +305,8 @@ class OpenmiTerminalService : Service() {
         val stopPi = PendingIntent.getService(this, 1, stopIntent, piFlags)
         val newShellIntent = Intent(this, OpenmiTerminalService::class.java).apply { action = ACTION_NEW_SHELL }
         val newShellPi = PendingIntent.getService(this, 2, newShellIntent, piFlags)
+        val stopAgentIntent = Intent(this, OpenmiTerminalService::class.java).apply { action = ACTION_STOP_AGENT }
+        val stopAgentPi = PendingIntent.getService(this, 3, stopAgentIntent, piFlags)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -250,15 +314,32 @@ class OpenmiTerminalService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
-        return builder
-            .setContentTitle("Openmi Linux")
-            .setContentText(if (sessionCount <= 1) "1 active shell session" else "$sessionCount active shell sessions")
+        val title = when {
+            agentNeedsApproval -> "Openmi AI · Approval Needed"
+            agentRunning -> "Openmi AI · Running"
+            else -> "Openmi Linux"
+        }
+        val shellText = if (sessionCount <= 1) "1 active shell session" else "$sessionCount active shell sessions"
+        val body = when {
+            agentRunning -> {
+                val status = agentStatusText.ifBlank { "Working in background…" }
+                if (sessionCount > 0) "$status · $shellText" else status
+            }
+            else -> shellText
+        }
+        builder
+            .setContentTitle(title)
+            .setContentText(body)
             .setSmallIcon(com.minetallest.openmi.R.drawable.ic_notification_openmi)
             .setContentIntent(openPi)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "New Shell", newShellPi).build())
-            .addAction(Notification.Action.Builder(null, "Exit", stopPi).build())
-            .build()
+        if (agentRunning) {
+            builder.addAction(Notification.Action.Builder(null, "Stop AI", stopAgentPi).build())
+        } else {
+            builder.addAction(Notification.Action.Builder(null, "New Shell", newShellPi).build())
+        }
+        builder.addAction(Notification.Action.Builder(null, "Exit", stopPi).build())
+        return builder.build()
     }
 
     companion object {
@@ -266,6 +347,18 @@ class OpenmiTerminalService : Service() {
         private const val CHANNEL_ID = "openmi_terminal_channel"
         private const val NOTIFICATION_ID = 4201
         private const val ACTION_STOP = "com.minetallest.openmi.action.STOP_TERMINAL"
+        private const val ACTION_STOP_AGENT = "com.minetallest.openmi.action.STOP_AGENT"
         private const val ACTION_NEW_SHELL = "com.minetallest.openmi.action.NEW_SHELL"
+
+        fun ensureStarted(context: Context) {
+            val svcIntent = Intent(context, OpenmiTerminalService::class.java)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(svcIntent)
+                } else {
+                    context.startService(svcIntent)
+                }
+            }
+        }
     }
 }
