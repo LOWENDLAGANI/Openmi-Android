@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -139,6 +140,7 @@ fun ChatScreen(
 
     val density = LocalDensity.current
     val bottomThresholdPx = remember(density) { with(density) { 32.dp.roundToPx() } }
+    val itemSpacingPx = remember(density) { with(density) { 18.dp.roundToPx() } }
 
     // True when the user is at (or within 32dp of) the true pixel bottom of the chat list.
     val isAtBottom by remember(bottomThresholdPx) {
@@ -203,33 +205,36 @@ fun ChatScreen(
         }
     }
 
-    // Smoothly animate to the bottom anchor when a new message appears
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty() && stickToBottom) {
-            runCatching { listState.animateScrollToItem(messages.size) }
-        }
-    }
-
-    // Follow streaming AI response updates (content, thinking, tools, errors, completion) without spring jitter
-    val lastMsg = messages.lastOrNull()
-    LaunchedEffect(
-        lastMsg?.id,
-        lastMsg?.content?.length,
-        lastMsg?.thinking?.length,
-        lastMsg?.tools,
-        lastMsg?.error,
-        lastMsg?.isStreaming,
-    ) {
-        if (messages.isNotEmpty() && stickToBottom) {
-            runCatching { listState.scrollToItem(messages.size) }
-        }
-    }
-
-    // Keep the bottom pinned if viewport height changes (e.g. IME opens) while at the bottom
-    val viewportHeight by remember { derivedStateOf { listState.layoutInfo.viewportSize.height } }
-    LaunchedEffect(viewportHeight) {
-        if (messages.isNotEmpty() && stickToBottom && viewportHeight > 0) {
-            runCatching { listState.scrollToItem(messages.size) }
+    // Single post-layout pin-to-bottom observer: whenever content grows (new message, streaming
+    // text, thinking, tools, or IME resize) while pinned, scroll forward by the exact pixel
+    // overhang using scrollBy so we never reset firstVisibleItemIndex or snap upward.
+    LaunchedEffect(listState, activeConv?.id, itemSpacingPx) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            val viewportBottom = info.viewportEndOffset - info.afterContentPadding
+            val canForward = listState.canScrollForward
+            val userScrolling = listState.isScrollInProgress
+            val shouldStick = stickToBottom
+            if (!shouldStick || userScrolling || total == 0 || !canForward || lastVisible == null) {
+                0
+            } else if (lastVisible.index >= total - 1) {
+                ((lastVisible.offset + lastVisible.size) - viewportBottom).coerceAtLeast(0)
+            } else if (lastVisible.index == total - 2) {
+                ((lastVisible.offset + lastVisible.size + itemSpacingPx) - viewportBottom).coerceAtLeast(1)
+            } else {
+                // Far above the bottom (e.g., sent a message while scrolled up) -> signal jump
+                -total
+            }
+        }.collect { delta ->
+            if (!stickToBottom || listState.isScrollInProgress) return@collect
+            if (delta > 0) {
+                runCatching { listState.scrollBy(delta.toFloat()) }
+            } else if (delta < 0) {
+                val targetIndex = (-delta - 1).coerceAtLeast(0)
+                runCatching { listState.scrollToItem(targetIndex) }
+            }
         }
     }
 

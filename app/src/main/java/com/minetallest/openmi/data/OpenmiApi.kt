@@ -118,15 +118,13 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         redirectTo: String = "openmi://auth-callback",
     ): OAuthStartResult {
         val pkce = generatePkce()
-        val redirectWithState = Uri.parse(redirectTo)
-            .buildUpon()
-            .appendQueryParameter("state", pkce.state)
-            .build()
-            .toString()
+        // Keep redirect_to clean (no custom query params) so it matches Supabase's exact
+        // Redirect URLs allowlist (`openmi://auth-callback`). PKCE S256 cryptographically
+        // binds the returned auth code to our local `codeVerifier` and prevents CSRF/injection.
         val url = Uri.parse("$baseUrl/auth/v1/authorize")
             .buildUpon()
             .appendQueryParameter("provider", provider)
-            .appendQueryParameter("redirect_to", redirectWithState)
+            .appendQueryParameter("redirect_to", redirectTo)
             .appendQueryParameter("code_challenge", computePkceChallenge(pkce.codeVerifier))
             .appendQueryParameter("code_challenge_method", "s256")
             .build()
@@ -136,7 +134,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
 
     /**
      * Initiates Supabase manual OAuth identity linking for an already signed-in user
-     * using PKCE (S256) and an anti-CSRF state parameter.
+     * using PKCE (S256).
      */
     suspend fun startLinkOAuthIdentity(
         accessToken: String,
@@ -144,15 +142,10 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         redirectTo: String = "openmi://auth-callback",
     ): OAuthStartResult = withContext(Dispatchers.IO) {
         val pkce = generatePkce()
-        val redirectWithState = Uri.parse(redirectTo)
-            .buildUpon()
-            .appendQueryParameter("state", pkce.state)
-            .build()
-            .toString()
         val url = Uri.parse("$baseUrl/auth/v1/user/identities/authorize")
             .buildUpon()
             .appendQueryParameter("provider", provider)
-            .appendQueryParameter("redirect_to", redirectWithState)
+            .appendQueryParameter("redirect_to", redirectTo)
             .appendQueryParameter("code_challenge", computePkceChallenge(pkce.codeVerifier))
             .appendQueryParameter("code_challenge_method", "s256")
             .appendQueryParameter("skip_http_redirect", "true")
@@ -225,16 +218,19 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             throw ApiException(400, params["error"] ?: "oauth_error", oauthError.replace('+', ' '))
         }
 
-        // Verify pending PKCE session and anti-CSRF state parameter (15-minute TTL).
-        if (pendingPkce == null || pendingPkce.codeVerifier.isBlank() || pendingPkce.state.isBlank()) {
+        // Verify pending PKCE session (15-minute TTL).
+        if (pendingPkce == null || pendingPkce.codeVerifier.isBlank()) {
             throw ApiException(400, "oauth_state_missing", "No active OAuth sign-in session. Please try again.")
         }
         val ageMs = System.currentTimeMillis() - pendingPkce.createdAtMs
         if (ageMs < 0L || ageMs > PKCE_TTL_MS) {
             throw ApiException(400, "oauth_state_expired", "OAuth sign-in expired. Please try again.")
         }
+        // If a custom state param was returned on the callback URI, verify it in constant time.
         val returnedState = queryParams["state"].orEmpty()
-        if (!constantTimeEquals(returnedState, pendingPkce.state)) {
+        if (returnedState.isNotBlank() && pendingPkce.state.isNotBlank() &&
+            !constantTimeEquals(returnedState, pendingPkce.state)
+        ) {
             throw ApiException(400, "oauth_state_mismatch", "OAuth state verification failed. Please try signing in again.")
         }
 
