@@ -132,19 +132,20 @@ fun PlansScreen(
             FilledTonalIconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
                 Icon(Sym.ArrowBack, "Back")
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             Text(
                 "Plans & Billing",
-                style = MaterialTheme.typography.headlineSmallEmphasized,
-                maxLines = 1,
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            Spacer(Modifier.width(6.dp))
             CountryCurrencyPill(
                 country = country,
                 onClick = { showCountryPicker = true },
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             FilledTonalIconButton(
                 onClick = { vm.haptic(H.LIGHT); vm.refreshAccountData(); vm.refreshFxRates(force = true) },
                 shapes = IconButtonDefaults.shapes(),
@@ -248,7 +249,7 @@ fun PlansScreen(
                     }
 
                     Text(
-                        "FIFO Order: Expiring pass bundle tokens are always spent first; your 1M starter & non-expiring wallet tokens are saved for last.",
+                        "Expiring pass tokens are always spent first; your 2M free starter & non-expiring wallet tokens are saved for last.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onPrimaryContainer.copy(alpha = 0.85f),
                     )
@@ -258,7 +259,7 @@ fun PlansScreen(
             // Operator Review / Pending Receipt Banner
             PaymentReviewBanner(requests = ov.requests)
 
-            // 15-day / 30-day Duration Switch with "Save RM X" note
+            // 15-day / 30-day Duration Switch (stacked label so "Save RM" never clips)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.reveal(1)) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -287,6 +288,7 @@ fun PlansScreen(
                                         fontWeight = if (is15Day) FontWeight.Bold else FontWeight.Medium,
                                     ),
                                     color = if (is15Day) cs.onSurface else cs.onSurfaceVariant,
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -298,20 +300,20 @@ fun PlansScreen(
                             border = if (!is15Day) BorderStroke(1.dp, cs.outlineVariant) else null,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Row(
-                                Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
                             ) {
                                 Text(
-                                    "30-day pass",
+                                    "30-day Pro",
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontWeight = if (!is15Day) FontWeight.Bold else FontWeight.Medium,
                                     ),
                                     color = if (!is15Day) cs.onSurface else cs.onSurfaceVariant,
+                                    maxLines = 1,
                                 )
                                 if (savingsFormatted.isNotBlank()) {
-                                    Spacer(Modifier.width(6.dp))
                                     Text(
                                         "Save $savingsFormatted",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -325,9 +327,9 @@ fun PlansScreen(
                 }
                 Text(
                     if (savingsFormatted.isNotBlank()) {
-                        "30-day Paid Pass saves $savingsFormatted vs two 15-day passes."
+                        "30-day Pro saves $savingsFormatted vs two 15-day passes. No auto-renewal."
                     } else {
-                        "Choose a 15-day or 30-day Paid Pass."
+                        "One-time payment. No auto-renewal."
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant,
@@ -345,26 +347,26 @@ fun PlansScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Free", style = MaterialTheme.typography.titleMediumEmphasized)
+                            Text("Free Plan", style = MaterialTheme.typography.titleMediumEmphasized)
                             Text(
-                                "Starter tier · no subscription",
+                                "Free models & BYOK · no card required",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(freePriceText, style = MaterialTheme.typography.titleLargeEmphasized)
-                            Text("/ one-time", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            Text("forever", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                         }
                     }
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
-                    PlanFeatureRow("${formatTokens(ov.freeStarterQuota)} starter tokens (one-time)")
-                    PlanFeatureRow("Unlimited turns")
-                    PlanFeatureRow("Free models & BYOK")
+                    PlanFeatureRow("${formatTokens(ov.freeStarterQuota)} starter tokens (no card)")
+                    PlanFeatureRow("Free coding models included")
+                    PlanFeatureRow("Unlimited BYOK with your own API keys")
                 }
             }
 
-            // 2. Paid Pass Card (Popular, toggles between 15-day and 30-day)
+            // 2. Pro / Paid Pass Card (Recommended)
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = cs.surfaceContainerHigh,
@@ -382,10 +384,10 @@ fun PlansScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Paid Pass", style = MaterialTheme.typography.titleMediumEmphasized)
+                                Text("Pro Pass", style = MaterialTheme.typography.titleMediumEmphasized)
                                 Surface(shape = CircleShape, color = cs.primary.copy(alpha = 0.16f)) {
                                     Text(
-                                        "POPULAR",
+                                        "RECOMMENDED",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = cs.primary,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -393,7 +395,7 @@ fun PlansScreen(
                                 }
                             }
                             Text(
-                                "${formatTokens(activePass.bundleUnits)} tokens · ${activePass.days} days · stacks",
+                                "Unlocks all frontier models · ${formatTokens(activePass.bundleUnits)} tokens",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
@@ -405,8 +407,9 @@ fun PlansScreen(
                     }
 
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
-                    PlanFeatureRow("${formatTokens(activePass.bundleUnits)} tokens (${activePass.days}d)")
-                    PlanFeatureRow("Unlimited turns · All frontier models · One-time, stacks")
+                    PlanFeatureRow("${formatTokens(activePass.bundleUnits)} tokens (${activePass.days} days, stacks with balance)")
+                    PlanFeatureRow("Unlocks Claude, GPT, Gemini Pro & DeepSeek R1")
+                    PlanFeatureRow("Works across Android, Windows Desktop & Terminal CLI")
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(

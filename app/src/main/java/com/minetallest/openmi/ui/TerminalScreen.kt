@@ -283,11 +283,11 @@ private fun BootstrapInstallerCard(
                     Text("On-Device Linux ($arch)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                     Text(
                         when (state) {
-                            is BootstrapState.Downloading -> state.message
-                            is BootstrapState.Extracting -> state.message
+                            is BootstrapState.Downloading -> "${state.message} (${(state.progress.coerceIn(0f, 1f) * 100).toInt()}%)"
+                            is BootstrapState.Extracting -> "${state.message} (${(state.progress.coerceIn(0f, 1f) * 100).toInt()}%)"
                             is BootstrapState.Configuring -> state.message
-                            is BootstrapState.Error -> state.message
-                            else -> "Download Alpine (~3.5 MB) or Ubuntu (~28 MB) to run bash, git, python, node & apk/apt on-device"
+                            is BootstrapState.Error -> "${state.message} — Check your internet connection and tap Retry."
+                            else -> "One-time download: Alpine (~3.5 MB) or Ubuntu (~28 MB) to run bash, git, python, and node on your phone."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state is BootstrapState.Error) cs.error else cs.onSurfaceVariant,
@@ -314,9 +314,9 @@ private fun BootstrapInstallerCard(
                 else -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onInstall, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f)) {
-                            Icon(Sym.Download, null, Modifier.size(16.dp))
+                            Icon(if (state is BootstrapState.Error) Sym.Refresh else Sym.Download, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Set Up Linux")
+                            Text(if (state is BootstrapState.Error) "Retry Download" else "Set Up Linux")
                         }
                         FilledTonalButton(onClick = onUseFallback, shapes = ButtonDefaults.shapes()) {
                             Text("System sh")

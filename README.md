@@ -1,40 +1,50 @@
 # Openmi Android
 
-**The open-source mobile coding agent for Android — part of the [Openmi](https://www.openmi.space) coding agent suite.**
+**Openmi — your AI coding agent, on your phone.**
 
-Openmi Android brings a full AI coding assistant and an embedded Linux/Termux development environment directly to your phone. Edit real repositories, run `git`, `node`, `python`, or `cargo`, and ship code from anywhere using your own API keys (BYOK) or Openmi Cloud credits.
+Openmi Android gives Android developers and students a native Kotlin AI coding agent with an on-device Linux shell (Alpine ~3.5 MB or Ubuntu ~28 MB). Clone repositories, run `git`, `python`, `node`, and tests, and ship fixes right from your phone — using your own API keys (BYOK) or **2M free starter tokens (no card required)**.
+
+> **Open Source Notice:** The client apps (`Openmi-Android`, `Openmi-Desktop`, `Openmi-cli`) are open source under the **MIT License**. The hosted Openmi Cloud backend is not open source.
 
 ---
 
-## Download
+## Download & Install
 
-- **Latest APK (Direct):** [openmi-android.apk](https://github.com/LOWENDLAGANI/Openmi-Android/releases/latest/download/openmi-android.apk)
+- **Latest APK:** [openmi-android.apk](https://github.com/LOWENDLAGANI/Openmi-Android/releases/latest/download/openmi-android.apk)
 - **Checksums:** [SHA256SUMS.txt](https://github.com/LOWENDLAGANI/Openmi-Android/releases/latest/download/SHA256SUMS.txt)
 - **All Releases:** [GitHub Releases](https://github.com/LOWENDLAGANI/Openmi-Android/releases)
-- **All Openmi Surfaces (Terminal, Android, Web):** [openmi.space/download](https://www.openmi.space/download)
+- **Try in Browser (No Signup):** [openmi.space/try](https://www.openmi.space/try)
+
+### Installing the APK (Unknown Sources)
+1. Download `openmi-android.apk` above.
+2. Open the downloaded file from your browser or Files app.
+3. If Android prompts you, tap **Settings** → enable **Allow from this source** → go back.
+4. Tap **Install**, open Openmi, and choose Alpine (~3.5 MB) or Ubuntu (~28 MB) when setting up the Linux terminal.
 
 ---
 
-## Key Features
+## What You Can Do in 5 Minutes
 
-- **Native Kotlin & Material 3 UI:** Fast, responsive mobile interface built specifically for reading diffs, reviewing code, and chatting with repositories on a phone screen.
-- **Embedded Linux / Termux Shell:** Bundled terminal emulator with PRoot/Termux runtime so you can install packages, run builds/tests, and manage Git repositories locally on-device.
-- **Bring Your Own Key (BYOK) or Managed Credits:** Connect OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, DeepSeek, or custom OpenAI-compatible endpoints, or sign in with Openmi Cloud (1M free starter tokens).
-- **Shared Project Rules:** Automatically reads `OPENMI.md` and `AGENTS.md` in your repositories — the same project guides used by [Openmi CLI](https://github.com/LOWENDLAGANI/Openmi-cli).
+1. **Pick a model** — start with 2M free starter tokens or plug in your own OpenAI, Anthropic, Gemini, Groq, OpenRouter, or DeepSeek API key.
+2. **Open or clone a repo** — run `git clone` in the built-in Linux terminal.
+3. **Ask Openmi to inspect or fix code** — review clean diffs on your phone screen, run tests, and commit.
 
 ---
 
 ## The Openmi Ecosystem
 
-Openmi is an open-source alternative to Claude Code and OpenAI Codex across three shipped surfaces:
-
-| Surface | Repository / Link | Description |
-|---|---|---|
-| **Android App** *(this repo)* | [`LOWENDLAGANI/Openmi-Android`](https://github.com/LOWENDLAGANI/Openmi-Android) | Native Kotlin Android coding assistant with embedded Linux/Termux shell. |
-| **Terminal CLI / TUI** | [`LOWENDLAGANI/Openmi-cli`](https://github.com/LOWENDLAGANI/Openmi-cli) | Fast Rust (`ratatui`) TUI & headless CI agent for macOS, Linux, Windows, and Termux. |
-| **Web Studio** | [openmi.space/build](https://www.openmi.space/build) & [openmi.space/try](https://www.openmi.space/try) | Zero-install Prompt-to-Live-App Builder and GitHub Repo Chat. |
+| Surface | Repository / Link | License | Description |
+|---|---|---|---|
+| **Android App** *(this repo)* | [`LOWENDLAGANI/Openmi-Android`](https://github.com/LOWENDLAGANI/Openmi-Android) | MIT | Native Kotlin Android coding agent with embedded Linux shell. |
+| **Desktop App (Windows)** | [`LOWENDLAGANI/Openmi-Desktop`](https://github.com/LOWENDLAGANI/Openmi-Desktop) | MIT | Native Tauri v2 coding studio for Windows 10/11. |
+| **Terminal CLI / TUI** | [`LOWENDLAGANI/Openmi-cli`](https://github.com/LOWENDLAGANI/Openmi-cli) | MIT | Fast Rust (`ratatui`) TUI & headless CI agent. |
+| **Web Sandbox & Docs** | [openmi.space/try](https://www.openmi.space/try) & [openmi.space/docs](https://www.openmi.space/docs) | GPL-3.0 | Zero-signup GitHub Repo Chat, downloads, changelog, and status. |
 
 ---
+
+## Feedback & Support
+
+Have a bug report or feature idea? Email **support@openmi.space** or open a [GitHub Issue](https://github.com/LOWENDLAGANI/Openmi-Android/issues).
 
 ## Building from Source
 
@@ -46,4 +56,4 @@ Requires JDK 21 and Android SDK 37 / NDK 28.2. See [`.github/workflows/build-apk
 
 ## License
 
-Licensed under the terms in [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
