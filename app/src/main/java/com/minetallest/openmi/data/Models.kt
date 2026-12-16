@@ -273,12 +273,12 @@ data class FreeApiPreset(
 )
 
 val DEFAULT_FREE_API_PRESETS = listOf(
-    FreeApiPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", 1_000_000, "https://aistudio.google.com/apikey", "Free tier via Google AI Studio (1M ctx)"),
-    FreeApiPreset("groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", 32_768, "https://console.groq.com/keys", "Ultra-fast free tier (Llama 3.3 70B)"),
+    FreeApiPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash", 1_000_000, "https://aistudio.google.com/apikey", "Free tier via Google AI Studio (1M ctx)"),
+    FreeApiPreset("groq", "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", 32_768, "https://console.groq.com/keys", "Ultra-fast free tier (GPT-OSS 120B)"),
     FreeApiPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free", 128_000, "https://openrouter.ai/keys", "Free community models router"),
     FreeApiPreset("mistral", "Mistral", "https://api.mistral.ai/v1", "mistral-small-latest", 32_768, "https://console.mistral.ai/api-keys", "Free La Plateforme experiment tier"),
     FreeApiPreset("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "llama-3.3-70b", 65_536, "https://cloud.cerebras.ai", "High-speed free inference tier"),
-    FreeApiPreset("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "Meta-Llama-3.3-70B-Instruct", 16_384, "https://cloud.sambanova.ai/apis", "Free developer tier (Llama 3.3 70B)"),
+    FreeApiPreset("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "gpt-oss-120b", 16_384, "https://cloud.sambanova.ai/apis", "Free developer tier (GPT-OSS 120B)"),
 )
 
 @Serializable
