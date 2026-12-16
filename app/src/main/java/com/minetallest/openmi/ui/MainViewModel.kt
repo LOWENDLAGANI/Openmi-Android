@@ -784,10 +784,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
+        val tokenToRevoke = store.session.value.accessToken
         stopAgent()
         agentController.clearTodos()
         store.clearSession()
         store.saveAdminPassphrase("")
+        if (tokenToRevoke.isNotBlank()) {
+            viewModelScope.launch {
+                api.logout(tokenToRevoke)
+            }
+        }
         hasAdminAccess = false
         adminBackendMissing = false
         showBindAccountSheet = false

@@ -108,6 +108,19 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         parseUserObject(userObj, accessToken = accessToken)
     }
 
+    suspend fun logout(accessToken: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (accessToken.isBlank()) return@runCatching
+            val req = Request.Builder()
+                .url("$baseUrl/auth/v1/logout?scope=local")
+                .header("apikey", apiKey)
+                .header("Authorization", "Bearer $accessToken")
+                .post("{}".toRequestBody(jsonMedia))
+                .build()
+            http.newCall(req).execute().use { /* best-effort server-side token revocation */ }
+        }
+    }
+
     data class OAuthStartResult(
         val authorizeUrl: String,
         val pendingPkce: PendingOAuthPkce,
