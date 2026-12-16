@@ -474,6 +474,11 @@ class OpenmiAgentController(
                 updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(content = m.content + text) }
             }
 
+            override fun onFailover(message: String) {
+                _statusText.value = "Switched backup AI…"
+                updateAssistantMessage(convId, assistantMsgId, persist = true) { m -> m.copy(failoverNote = message) }
+            }
+
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
                 _statusText.value = "Running $summary…"
                 val cmdTimeoutSec = if (call.toolName == "run_command") {

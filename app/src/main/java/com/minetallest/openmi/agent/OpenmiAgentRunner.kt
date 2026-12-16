@@ -28,6 +28,7 @@ data class RunConfig(
 interface AgentHooks {
     fun onThinking(text: String) {}
     fun onText(text: String) {}
+    fun onFailover(message: String) {}
     fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {}
     fun onToolLive(callId: String, chunk: String) {}
     fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {}
@@ -63,6 +64,7 @@ class OpenmiAgentRunner(
                 when (ev) {
                     is ChatStreamEvent.ThinkingDelta -> hooks.onThinking(ev.text)
                     is ChatStreamEvent.TextDelta -> { text.append(ev.text); hooks.onText(ev.text) }
+                    is ChatStreamEvent.Failover -> hooks.onFailover(ev.message)
                     is ChatStreamEvent.ToolCall -> calls += ev
                     is ChatStreamEvent.Error -> error = ev.message
                     is ChatStreamEvent.Done -> hooks.onTurnUsage(ev)

@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.agent.PendingCommandApproval
 import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
+import com.minetallest.openmi.data.DEFAULT_FREE_API_PRESETS
+import com.minetallest.openmi.data.FreeApiPreset
 import com.minetallest.openmi.data.LinkedIdentity
 import com.minetallest.openmi.data.REASONING_EFFORT_OPTIONS
 import com.minetallest.openmi.data.ReceiptFileDraft
@@ -1490,69 +1492,338 @@ private fun BindAccountSheet(
 @Composable
 private fun ByokProvidersSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiSheet(onDismiss) {
     val close = LocalSheetClose.current
+    val cs = MaterialTheme.colorScheme
+    var showFreeApi by remember { mutableStateOf(false) }
+
+    // Standard BYOK form state
     var name by remember { mutableStateOf("") }
     var preset by remember { mutableStateOf("openrouter") }
     var baseUrl by remember { mutableStateOf("https://openrouter.ai/api/v1") }
     var apiKey by remember { mutableStateOf("") }
     var modelsCsv by remember { mutableStateOf("openai/gpt-4o-mini") }
 
-    SheetTitle("Providers", Sym.Key)
+    // Free API quick-add form state
+    var selectedFreePreset by remember { mutableStateOf<FreeApiPreset?>(null) }
+    var freeName by remember { mutableStateOf("") }
+    var freeBaseUrl by remember { mutableStateOf("") }
+    var freeModel by remember { mutableStateOf("") }
+    var freeCtx by remember { mutableStateOf("32768") }
+    var freeKey by remember { mutableStateOf("") }
+
+    val freeChain = remember(vm.userProviders) {
+        vm.userProviders
+            .filter { it.isFreeApi }
+            .sortedBy { it.freeApiPriority }
+    }
+    val enabledFreeCount = remember(freeChain) { freeChain.count { it.freeApiEnabled } }
+    val nonFreeProviders = remember(vm.userProviders) { vm.userProviders.filter { !it.isFreeApi } }
+
+    SheetTitle("Providers (BYOK)", Sym.Key)
+    Spacer(Modifier.height(10.dp))
+
+    // BYOK / Free API switcher inside BYOK
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Choice(on = !showFreeApi, label = "BYOK (${vm.userProviders.size})") {
+            showFreeApi = false
+        }
+        Choice(on = showFreeApi, label = "⚡ Free API ($enabledFreeCount)") {
+            showFreeApi = true
+        }
+    }
     Spacer(Modifier.height(12.dp))
 
-    if (vm.userProviders.isNotEmpty()) {
-        vm.userProviders.forEachIndexed { idx, p ->
-            GroupItem(idx, vm.userProviders.size) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(p.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
-                        Text(
-                            "${p.baseUrl} · ${p.models.joinToString()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+    if (showFreeApi) {
+        Text(
+            "Plug in free API keys in priority order. If #1 hits a rate limit or crashes, Openmi puts it on a 1-minute timeout, trims older middle messages if a backup has a smaller context window, swaps instantly to #2, and switches back to #1 once the timeout ends. Select \"Free API (Auto)\" in Models.",
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        if (freeChain.isNotEmpty()) {
+            Text(
+                "Priority Order",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = cs.onSurface,
+            )
+            Spacer(Modifier.height(6.dp))
+            freeChain.forEachIndexed { idx, p ->
+                GroupItem(idx, freeChain.size) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = cs.primaryContainer,
+                            ) {
+                                Text(
+                                    "#${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                val statusText = when {
+                                    !p.freeApiEnabled -> "Paused"
+                                    p.cooldownRemainingSecs > 0 -> "Cooldown · ${p.cooldownRemainingSecs}s"
+                                    else -> "Ready"
+                                }
+                                Text(
+                                    "${p.name} · $statusText",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (p.freeApiEnabled) cs.onSurface else cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val modelLabel = p.freeApiModel ?: p.models.firstOrNull() ?: "default"
+                                Text(
+                                    "$modelLabel · ${p.freeApiContextWindow / 1000}k ctx",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Switch(
+                                checked = p.freeApiEnabled,
+                                onCheckedChange = { vm.toggleFreeApiProvider(p.id, it) },
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (idx > 0) {
+                                        val ids = freeChain.map { it.id }.toMutableList()
+                                        val tmp = ids[idx - 1]
+                                        ids[idx - 1] = ids[idx]
+                                        ids[idx] = tmp
+                                        vm.moveFreeApiProvider(ids)
+                                    }
+                                },
+                                enabled = idx > 0,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) { Text("↑ Up", style = MaterialTheme.typography.labelSmall) }
+                            OutlinedButton(
+                                onClick = {
+                                    if (idx < freeChain.lastIndex) {
+                                        val ids = freeChain.map { it.id }.toMutableList()
+                                        val tmp = ids[idx + 1]
+                                        ids[idx + 1] = ids[idx]
+                                        ids[idx] = tmp
+                                        vm.moveFreeApiProvider(ids)
+                                    }
+                                },
+                                enabled = idx < freeChain.lastIndex,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) { Text("↓ Down", style = MaterialTheme.typography.labelSmall) }
+                            if (p.cooldownRemainingSecs > 0) {
+                                OutlinedButton(
+                                    onClick = { vm.clearFreeApiCooldown(p.id) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("Reset", style = MaterialTheme.typography.labelSmall) }
+                            }
+                            TextButton(
+                                onClick = { vm.removeProviderFromFreeApi(p.id) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) { Text("Remove", color = cs.error, style = MaterialTheme.typography.labelSmall) }
+                        }
                     }
-                    IconButton(onClick = { vm.removeUserByokProvider(p.id) }) {
-                        Icon(Sym.DeleteOutline, "Remove", tint = MaterialTheme.colorScheme.error)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        Text(
+            "Quick-Add Free API Presets",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = cs.onSurface,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DEFAULT_FREE_API_PRESETS.forEach { fp ->
+                val inChain = freeChain.any { it.preset == fp.id }
+                Choice(
+                    on = selectedFreePreset?.id == fp.id,
+                    label = if (inChain) "${fp.label} ✓" else fp.label,
+                ) {
+                    selectedFreePreset = fp
+                    freeName = fp.label
+                    freeBaseUrl = fp.baseUrl
+                    freeModel = fp.defaultModel
+                    freeCtx = fp.contextWindow.toString()
+                    freeKey = ""
+                }
+            }
+        }
+
+        val activePreset = selectedFreePreset
+        if (activePreset != null) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                activePreset.hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = freeName,
+                onValueChange = { freeName = it },
+                label = { Text("Display Name") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = freeModel,
+                onValueChange = { freeModel = it },
+                label = { Text("Free Model ID") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = freeCtx,
+                onValueChange = { freeCtx = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Context Window (for auto-trim)") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = freeKey,
+                onValueChange = { freeKey = it },
+                label = { Text("API Key") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            CtaButton(
+                text = "Add to Free API Chain",
+                icon = Sym.Save,
+                enabled = freeName.isNotBlank() && freeBaseUrl.isNotBlank() && freeModel.isNotBlank() && freeKey.isNotBlank(),
+                onClick = {
+                    vm.addFreeApiProvider(
+                        name = freeName,
+                        preset = selectedFreePreset?.id ?: "custom",
+                        baseUrl = freeBaseUrl,
+                        key = freeKey,
+                        modelId = freeModel,
+                        contextWindow = freeCtx.toIntOrNull() ?: 32768,
+                    )
+                    selectedFreePreset = null
+                    freeKey = ""
+                },
+            )
+        }
+
+        if (nonFreeProviders.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Include Saved BYOK Providers",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = cs.onSurface,
+            )
+            Spacer(Modifier.height(6.dp))
+            nonFreeProviders.forEachIndexed { idx, p ->
+                GroupItem(idx, nonFreeProviders.size) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(p.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                            Text(
+                                p.models.firstOrNull() ?: p.baseUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(onClick = { vm.includeProviderInFreeApi(p) }) {
+                            Text("+ Free API")
+                        }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
-    }
+    } else {
+        if (vm.userProviders.isNotEmpty()) {
+            vm.userProviders.forEachIndexed { idx, p ->
+                GroupItem(idx, vm.userProviders.size) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (p.isFreeApi) "${p.name} · ⚡ Free API" else p.name,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            Text(
+                                "${p.baseUrl} · ${p.models.joinToString()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { vm.removeUserByokProvider(p.id) }) {
+                            Icon(Sym.DeleteOutline, "Remove", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
 
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        AI_PROVIDER_PRESETS.forEach { (label, url) ->
-            val id = label.lowercase().substringBefore(' ')
-            Choice(on = preset == id, label = label) {
-                preset = id
-                if (url.isNotBlank()) baseUrl = url
-                if (name.isBlank()) name = label
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AI_PROVIDER_PRESETS.forEach { (label, url) ->
+                val id = label.lowercase().substringBefore(' ')
+                Choice(on = preset == id, label = label) {
+                    preset = id
+                    if (url.isNotBlank()) baseUrl = url
+                    if (name.isBlank()) name = label
+                }
             }
         }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key") }, singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(value = modelsCsv, onValueChange = { modelsCsv = it }, label = { Text("Models") }, singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(14.dp))
+        CtaButton(
+            text = "Save Provider",
+            icon = Sym.Save,
+            enabled = name.isNotBlank() && baseUrl.isNotBlank() && apiKey.isNotBlank(),
+            onClick = {
+                vm.addUserByokProvider(name, preset, baseUrl, apiKey, modelsCsv)
+                close()
+            },
+        )
     }
-    Spacer(Modifier.height(10.dp))
-    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth())
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth())
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key") }, singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth())
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(value = modelsCsv, onValueChange = { modelsCsv = it }, label = { Text("Models") }, singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth())
-    Spacer(Modifier.height(14.dp))
-    CtaButton(
-        text = "Save Provider",
-        icon = Sym.Save,
-        enabled = name.isNotBlank() && baseUrl.isNotBlank() && apiKey.isNotBlank(),
-        onClick = {
-            vm.addUserByokProvider(name, preset, baseUrl, apiKey, modelsCsv)
-            close()
-        },
-    )
 }
 
 @Composable

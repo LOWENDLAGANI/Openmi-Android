@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -1117,6 +1119,124 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshAccountData()
             }.onFailure { err ->
                 showToast(err.message ?: "Failed to remove provider")
+            }
+        }
+    }
+
+    fun addFreeApiProvider(
+        name: String,
+        preset: String,
+        baseUrl: String,
+        key: String,
+        modelId: String,
+        contextWindow: Int,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                val nextPriority = userProviders.count { it.isFreeApi } + 1
+                api.createProvider(
+                    accessToken = token,
+                    name = name.trim(),
+                    preset = preset,
+                    baseUrlStr = baseUrl.trim(),
+                    providerApiKey = key.trim(),
+                    models = listOf(modelId.trim()),
+                    isFreeApi = true,
+                    freeApiPriority = nextPriority,
+                    freeApiModel = modelId.trim(),
+                    freeApiContextWindow = contextWindow.coerceIn(4096, 10_000_000),
+                )
+            }.onSuccess {
+                showToast("Added '${it.name}' to Free API! Pick 'Free API (Auto)' in Models.")
+                refreshAccountData()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to add Free API provider")
+            }
+        }
+    }
+
+    fun toggleFreeApiProvider(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.patchProvider(token, buildJsonObject {
+                    put("id", id)
+                    put("free_api_enabled", enabled)
+                })
+            }.onSuccess {
+                refreshAccountData()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to update provider")
+            }
+        }
+    }
+
+    fun includeProviderInFreeApi(p: UserProviderInfo) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                val nextPriority = userProviders.count { it.isFreeApi } + 1
+                api.patchProvider(token, buildJsonObject {
+                    put("id", p.id)
+                    put("is_free_api", true)
+                    put("free_api_enabled", true)
+                    put("free_api_priority", nextPriority)
+                    val m = p.freeApiModel ?: p.models.firstOrNull()
+                    if (!m.isNullOrBlank()) put("free_api_model", m)
+                })
+            }.onSuccess {
+                showToast("Added '${p.name}' to Free API chain")
+                refreshAccountData()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to add to Free API")
+            }
+        }
+    }
+
+    fun removeProviderFromFreeApi(id: String) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.patchProvider(token, buildJsonObject {
+                    put("id", id)
+                    put("is_free_api", false)
+                })
+            }.onSuccess {
+                showToast("Removed from Free API chain")
+                refreshAccountData()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to update provider")
+            }
+        }
+    }
+
+    fun clearFreeApiCooldown(id: String) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.patchProvider(token, buildJsonObject {
+                    put("id", id)
+                    put("clear_cooldown", true)
+                })
+            }.onSuccess {
+                showToast("Cooldown cleared")
+                refreshAccountData()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to clear cooldown")
+            }
+        }
+    }
+
+    fun moveFreeApiProvider(orderedIds: List<String>) {
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.reorderFreeApiProviders(token, orderedIds)
+            }.onSuccess {
+                refreshAccountData()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to reorder Free API")
             }
         }
     }

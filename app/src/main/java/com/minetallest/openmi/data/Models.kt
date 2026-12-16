@@ -252,6 +252,33 @@ data class UserProviderInfo(
     @SerialName("base_url") val baseUrl: String = "",
     @SerialName("api_key_hint") val apiKeyHint: String = "",
     val models: List<String> = emptyList(),
+    @SerialName("is_free_api") val isFreeApi: Boolean = false,
+    @SerialName("free_api_enabled") val freeApiEnabled: Boolean = true,
+    @SerialName("free_api_priority") val freeApiPriority: Int = 100,
+    @SerialName("free_api_model") val freeApiModel: String? = null,
+    @SerialName("free_api_context_window") val freeApiContextWindow: Int = 32768,
+    @SerialName("cooldown_remaining_secs") val cooldownRemainingSecs: Int = 0,
+    @SerialName("last_error") val lastError: String? = null,
+)
+
+@Serializable
+data class FreeApiPreset(
+    val id: String,
+    val label: String,
+    @SerialName("base_url") val baseUrl: String,
+    @SerialName("default_model") val defaultModel: String,
+    @SerialName("context_window") val contextWindow: Int = 32768,
+    @SerialName("key_url") val keyUrl: String = "",
+    val hint: String = "",
+)
+
+val DEFAULT_FREE_API_PRESETS = listOf(
+    FreeApiPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", 1_000_000, "https://aistudio.google.com/apikey", "Free tier via Google AI Studio (1M ctx)"),
+    FreeApiPreset("groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", 32_768, "https://console.groq.com/keys", "Ultra-fast free tier (Llama 3.3 70B)"),
+    FreeApiPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free", 128_000, "https://openrouter.ai/keys", "Free community models router"),
+    FreeApiPreset("mistral", "Mistral", "https://api.mistral.ai/v1", "mistral-small-latest", 32_768, "https://console.mistral.ai/api-keys", "Free La Plateforme experiment tier"),
+    FreeApiPreset("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "llama-3.3-70b", 65_536, "https://cloud.cerebras.ai", "High-speed free inference tier"),
+    FreeApiPreset("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "Meta-Llama-3.3-70B-Instruct", 16_384, "https://cloud.sambanova.ai/apis", "Free developer tier (Llama 3.3 70B)"),
 )
 
 @Serializable
@@ -319,6 +346,7 @@ data class ChatMessage(
     val role: String, // user | assistant | system
     val content: String = "",
     val thinking: String = "",
+    val failoverNote: String = "",
     val tools: List<ToolExecutionItem> = emptyList(),
     val attachments: List<ChatAttachment> = emptyList(),
     val isStreaming: Boolean = false,
@@ -346,6 +374,12 @@ data class TodoItem(
 sealed interface ChatStreamEvent {
     data class ThinkingDelta(val text: String) : ChatStreamEvent
     data class TextDelta(val text: String) : ChatStreamEvent
+    data class Failover(
+        val fromProvider: String,
+        val toProvider: String,
+        val toModel: String,
+        val message: String,
+    ) : ChatStreamEvent
     data class ToolCall(val callId: String, val toolName: String, val arguments: JsonObject) : ChatStreamEvent
     data class Done(
         val finishReason: String?,

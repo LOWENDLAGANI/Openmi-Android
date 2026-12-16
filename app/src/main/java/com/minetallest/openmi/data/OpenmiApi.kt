@@ -368,11 +368,37 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }.getOrNull()
     }
 
+    private fun parseUserProvider(elem: JsonElement): UserProviderInfo? {
+        val obj = runCatching { elem.jsonObject }.getOrNull() ?: return null
+        val models = obj["models"]?.jsonArray?.mapNotNull { item ->
+            when (item) {
+                is JsonPrimitive -> item.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                is JsonObject -> item["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+        } ?: emptyList()
+        return UserProviderInfo(
+            id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            preset = obj["preset"]?.jsonPrimitive?.contentOrNull ?: "custom",
+            baseUrl = obj["base_url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            apiKeyHint = obj["api_key_hint"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            models = models,
+            isFreeApi = obj["is_free_api"]?.jsonPrimitive?.booleanOrNull ?: false,
+            freeApiEnabled = obj["free_api_enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+            freeApiPriority = obj["free_api_priority"]?.jsonPrimitive?.intOrNull ?: 100,
+            freeApiModel = obj["free_api_model"]?.jsonPrimitive?.contentOrNull,
+            freeApiContextWindow = obj["free_api_context_window"]?.jsonPrimitive?.intOrNull ?: 32768,
+            cooldownRemainingSecs = obj["cooldown_remaining_secs"]?.jsonPrimitive?.intOrNull ?: 0,
+            lastError = obj["last_error"]?.jsonPrimitive?.contentOrNull,
+        )
+    }
+
     suspend fun fetchProviders(accessToken: String): List<UserProviderInfo> = withContext(Dispatchers.IO) {
         val req = authedRequest("$baseUrl/functions/v1/providers", accessToken).get().build()
         val obj = executeJson(req).jsonObject
         val arr = obj["providers"]?.jsonArray ?: return@withContext emptyList()
-        arr.mapNotNull { runCatching { json.decodeFromJsonElement(UserProviderInfo.serializer(), it) }.getOrNull() }
+        arr.mapNotNull { parseUserProvider(it) }
     }
 
     suspend fun createProvider(
@@ -382,6 +408,10 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         baseUrlStr: String,
         providerApiKey: String,
         models: List<String>,
+        isFreeApi: Boolean = false,
+        freeApiPriority: Int? = null,
+        freeApiModel: String? = null,
+        freeApiContextWindow: Int? = null,
     ): UserProviderInfo = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("name", name)
@@ -389,13 +419,40 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("base_url", baseUrlStr)
             put("api_key", providerApiKey)
             putJsonArray("models") { models.forEach { add(it) } }
+            if (isFreeApi) {
+                put("is_free_api", true)
+                put("free_api_enabled", true)
+                freeApiPriority?.let { put("free_api_priority", it) }
+                freeApiModel?.let { put("free_api_model", it) }
+                freeApiContextWindow?.let { put("free_api_context_window", it) }
+            }
         }.toString()
         val req = authedRequest("$baseUrl/functions/v1/providers", accessToken)
             .post(body.toRequestBody(jsonMedia))
             .build()
         val obj = executeJson(req).jsonObject
         val prov = obj["provider"] ?: obj
-        json.decodeFromJsonElement(UserProviderInfo.serializer(), prov)
+        parseUserProvider(prov) ?: UserProviderInfo(name = name, preset = preset, baseUrl = baseUrlStr, models = models)
+    }
+
+    suspend fun patchProvider(
+        accessToken: String,
+        payload: JsonObject,
+    ) = withContext(Dispatchers.IO) {
+        val req = authedRequest("$baseUrl/functions/v1/providers", accessToken)
+            .patch(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun reorderFreeApiProviders(
+        accessToken: String,
+        orderedIds: List<String>,
+    ) = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            putJsonArray("reorder_free_api") { orderedIds.forEach { add(it) } }
+        }
+        patchProvider(accessToken, body)
     }
 
     suspend fun deleteProvider(accessToken: String, providerId: String) = withContext(Dispatchers.IO) {
@@ -528,6 +585,13 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         return when (obj["type"]?.jsonPrimitive?.contentOrNull) {
             "thinking_delta" -> ChatStreamEvent.ThinkingDelta(obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
             "text_delta" -> ChatStreamEvent.TextDelta(obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            "failover" -> ChatStreamEvent.Failover(
+                fromProvider = obj["from_provider"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                toProvider = obj["to_provider"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                toModel = obj["to_model"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                message = obj["message"]?.jsonPrimitive?.contentOrNull
+                    ?: "Switched to backup Free API",
+            )
             "tool_call" -> {
                 val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull
                     ?: obj["id"]?.jsonPrimitive?.contentOrNull

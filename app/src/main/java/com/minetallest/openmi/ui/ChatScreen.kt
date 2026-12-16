@@ -1848,6 +1848,21 @@ private fun ChatMessageBubble(
                 )
             }
 
+            if (msg.failoverNote.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.tertiaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = "⚡ ${msg.failoverNote}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
             // Collapsible reasoning block (full width)
             if (msg.thinking.isNotBlank()) {
                 var expanded by remember(msg.id) { mutableStateOf(false) }
