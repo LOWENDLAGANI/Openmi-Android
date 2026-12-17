@@ -48,6 +48,7 @@ import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
 import com.minetallest.openmi.data.DEFAULT_FREE_API_PRESETS
 import com.minetallest.openmi.data.FreeApiPreset
 import com.minetallest.openmi.data.LinkedIdentity
+import com.minetallest.openmi.data.ModelInfo
 import com.minetallest.openmi.data.REASONING_EFFORT_OPTIONS
 import com.minetallest.openmi.data.ReceiptFileDraft
 import com.minetallest.openmi.data.formatTokenBalance
