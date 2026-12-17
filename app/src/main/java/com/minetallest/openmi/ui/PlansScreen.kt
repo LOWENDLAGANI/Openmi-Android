@@ -1,6 +1,9 @@
 package com.minetallest.openmi.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -172,7 +175,10 @@ fun PlansScreen(
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = cs.primaryContainer,
-                modifier = Modifier.fillMaxWidth().reveal(0),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .openmiSharedBounds("token_wallet_hero")
+                    .reveal(0),
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -195,8 +201,8 @@ fun PlansScreen(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            formatTokenBalance(c.totalAvailableUnits),
+                        RollingNumberText(
+                            text = formatTokenBalance(c.totalAvailableUnits),
                             style = MaterialTheme.typography.displayMediumEmphasized,
                             color = cs.onPrimaryContainer,
                         )
@@ -240,11 +246,11 @@ fun PlansScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
                             Text("Free / Non-Expiring Wallet", style = MaterialTheme.typography.labelSmall, color = cs.onPrimaryContainer.copy(alpha = 0.78f))
-                            Text(formatTokenBalance(c.quotaWallet), style = MaterialTheme.typography.titleMediumEmphasized, color = cs.onPrimaryContainer)
+                            RollingNumberText(formatTokenBalance(c.quotaWallet), style = MaterialTheme.typography.titleMediumEmphasized, color = cs.onPrimaryContainer)
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("Reward Coins", style = MaterialTheme.typography.labelSmall, color = cs.onPrimaryContainer.copy(alpha = 0.78f))
-                            Text("${c.walletCredit} Coins", style = MaterialTheme.typography.titleMediumEmphasized, color = cs.onPrimaryContainer)
+                            RollingNumberText("${c.walletCredit} Coins", style = MaterialTheme.typography.titleMediumEmphasized, color = cs.onPrimaryContainer)
                         }
                     }
 
@@ -259,7 +265,12 @@ fun PlansScreen(
             // Operator Review / Pending Receipt Banner
             PaymentReviewBanner(requests = ov.requests)
 
-            // 15-day / 30-day Duration Switch (stacked label so "Save RM" never clips)
+            // 15-day / 30-day Duration Switch with smooth morphing pill
+            val tabColorSpec = MaterialTheme.motionScheme.fastEffectsSpec<Color>()
+            val tab15Bg by animateColorAsState(if (is15Day) cs.surface else cs.surfaceContainerHigh, tabColorSpec, label = "tab15_bg")
+            val tab30Bg by animateColorAsState(if (!is15Day) cs.surface else cs.surfaceContainerHigh, tabColorSpec, label = "tab30_bg")
+            val tab15Corner by animateDpAsState(if (is15Day) 14.dp else 10.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "tab15_cr")
+            val tab30Corner by animateDpAsState(if (!is15Day) 14.dp else 10.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "tab30_cr")
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.reveal(1)) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -273,8 +284,8 @@ fun PlansScreen(
                     ) {
                         Surface(
                             onClick = { vm.haptic(H.SELECTION); selectedPassId = "pass-15" },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (is15Day) cs.surface else cs.surfaceContainerHigh,
+                            shape = RoundedCornerShape(tab15Corner),
+                            color = tab15Bg,
                             border = if (is15Day) BorderStroke(1.dp, cs.outlineVariant) else null,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -295,8 +306,8 @@ fun PlansScreen(
 
                         Surface(
                             onClick = { vm.haptic(H.SELECTION); selectedPassId = "pass-30" },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (!is15Day) cs.surface else cs.surfaceContainerHigh,
+                            shape = RoundedCornerShape(tab30Corner),
+                            color = tab30Bg,
                             border = if (!is15Day) BorderStroke(1.dp, cs.outlineVariant) else null,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -314,11 +325,10 @@ fun PlansScreen(
                                     maxLines = 1,
                                 )
                                 if (savingsFormatted.isNotBlank()) {
-                                    Text(
-                                        "Save $savingsFormatted",
+                                    RollingNumberText(
+                                        text = "Save $savingsFormatted",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = Safe,
-                                        maxLines = 1,
                                     )
                                 }
                             }
@@ -355,7 +365,7 @@ fun PlansScreen(
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(freePriceText, style = MaterialTheme.typography.titleLargeEmphasized)
+                            RollingNumberText(freePriceText, style = MaterialTheme.typography.titleLargeEmphasized)
                             Text("forever", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                         }
                     }
@@ -371,7 +381,7 @@ fun PlansScreen(
                 shape = RoundedCornerShape(24.dp),
                 color = cs.surfaceContainerHigh,
                 border = BorderStroke(2.dp, cs.primary),
-                modifier = Modifier.fillMaxWidth().reveal(2),
+                modifier = Modifier.fillMaxWidth().reveal(3),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -401,7 +411,7 @@ fun PlansScreen(
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(passPrice.text, style = MaterialTheme.typography.titleLargeEmphasized, color = cs.primary)
+                            RollingNumberText(passPrice.text, style = MaterialTheme.typography.titleLargeEmphasized, color = cs.primary)
                             Text("/ ${activePass.days}d", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                         }
                     }
@@ -443,7 +453,7 @@ fun PlansScreen(
                 shape = RoundedCornerShape(22.dp),
                 color = cs.surfaceContainer,
                 border = BorderStroke(1.dp, cs.outlineVariant),
-                modifier = Modifier.fillMaxWidth().reveal(2),
+                modifier = Modifier.fillMaxWidth().reveal(4),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -463,7 +473,7 @@ fun PlansScreen(
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(ultraPrice.text, style = MaterialTheme.typography.titleLargeEmphasized, color = cs.tertiary)
+                            RollingNumberText(ultraPrice.text, style = MaterialTheme.typography.titleLargeEmphasized, color = cs.tertiary)
                             Text("/ ${ultra30.days}d", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                         }
                     }
@@ -505,7 +515,10 @@ fun PlansScreen(
                 shape = RoundedCornerShape(20.dp),
                 color = cs.secondaryContainer.copy(alpha = 0.55f),
                 border = BorderStroke(1.dp, cs.outlineVariant),
-                modifier = Modifier.fillMaxWidth().reveal(3),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .openmiSharedBounds("receipt_upload_card")
+                    .reveal(5),
             ) {
                 Row(
                     Modifier.padding(horizontal = 16.dp, vertical = 14.dp),

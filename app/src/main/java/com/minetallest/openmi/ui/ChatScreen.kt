@@ -3,6 +3,7 @@ package com.minetallest.openmi.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -858,6 +859,7 @@ fun ChatScreen(
                             onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
                             shape = Pill,
                             color = pillBg,
+                            modifier = Modifier.openmiSharedBounds("token_wallet_hero"),
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -865,8 +867,8 @@ fun ChatScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(Sym.Bolt, null, tint = cs.primary, modifier = Modifier.size(14.dp))
-                                Text(
-                                    formatTokenBalance(vm.credits.totalAvailableUnits),
+                                RollingNumberText(
+                                    text = formatTokenBalance(vm.credits.totalAvailableUnits),
                                     style = MaterialTheme.typography.labelMediumEmphasized,
                                     color = cs.onSurface,
                                 )
@@ -1052,9 +1054,28 @@ fun ChatScreen(
                                     },
                                 )
 
-                                // Primary circular Send / Stop pill button
+                                // Primary morphing Send / Stop pill button (Circle <-> Squircle)
                                 val hasPayload = input.isNotBlank() || staged.isNotEmpty()
                                 val canSend = busy || (hasPayload && !vm.isPreparingAttachment)
+                                val sendCorner by animateDpAsState(
+                                    targetValue = if (busy) 12.dp else 20.dp,
+                                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                    label = "send_corner",
+                                )
+                                val sendColor by animateColorAsState(
+                                    targetValue = when {
+                                        busy -> cs.tertiaryContainer
+                                        hasPayload -> cs.primary
+                                        else -> cs.primaryContainer.copy(alpha = 0.72f)
+                                    },
+                                    animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                                    label = "send_color",
+                                )
+                                val sendScale by animateFloatAsState(
+                                    targetValue = if (canSend) 1f else 0.92f,
+                                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                    label = "send_scale",
+                                )
                                 Surface(
                                     onClick = {
                                         if (busy) {
@@ -1065,16 +1086,23 @@ fun ChatScreen(
                                         }
                                     },
                                     enabled = canSend,
-                                    shape = CircleShape,
-                                    color = when {
-                                        busy -> cs.tertiaryContainer
-                                        hasPayload -> cs.primary
-                                        else -> cs.primaryContainer.copy(alpha = 0.72f)
-                                    },
-                                    modifier = Modifier.size(40.dp),
+                                    shape = RoundedCornerShape(sendCorner),
+                                    color = sendColor,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .graphicsLayer { scaleX = sendScale; scaleY = sendScale },
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        AnimatedContent(busy, label = "send_stop") { running ->
+                                        val sendIconSpatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+                                        val sendIconEffects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                                        AnimatedContent(
+                                            targetState = busy,
+                                            transitionSpec = {
+                                                (scaleIn(sendIconSpatial, 0.7f) + fadeIn(sendIconEffects)) togetherWith
+                                                    (scaleOut(sendIconSpatial, 0.7f) + fadeOut(sendIconEffects))
+                                            },
+                                            label = "send_stop",
+                                        ) { running ->
                                             if (running) {
                                                 Box(
                                                     Modifier

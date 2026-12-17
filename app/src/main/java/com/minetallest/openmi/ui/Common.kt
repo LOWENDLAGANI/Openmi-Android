@@ -9,10 +9,21 @@ import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
 import android.view.View
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.composed
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -685,3 +696,113 @@ fun Modifier.trackCenter(into: MutableState<Offset>) =
     onGloballyPositioned { into.value = it.boundsInRoot().center }
 
 // endregion
+
+// region Shared Element & Rolling Number Primitives
+
+val LocalSharedTransitionScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
+val LocalAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
+
+/**
+ * Safe shared-bounds transition modifier that connects matching keys across
+ * AnimatedContent / AnimatedVisibility transitions while respecting disableAnimations.
+ */
+fun Modifier.openmiSharedBounds(key: String): Modifier = composed {
+    if (LocalSettings.current.disableAnimations) return@composed this
+    val shared = LocalSharedTransitionScope.current ?: return@composed this
+    val vis = LocalAnimatedVisibilityScope.current ?: return@composed this
+    with(shared) {
+        this@composed.sharedBounds(
+            sharedContentState = rememberSharedContentState(key = key),
+            animatedVisibilityScope = vis,
+        )
+    }
+}
+
+/**
+ * Safe shared-element transition modifier that connects matching keys across
+ * AnimatedContent / AnimatedVisibility transitions while respecting disableAnimations.
+ */
+fun Modifier.openmiSharedElement(key: String): Modifier = composed {
+    if (LocalSettings.current.disableAnimations) return@composed this
+    val shared = LocalSharedTransitionScope.current ?: return@composed this
+    val vis = LocalAnimatedVisibilityScope.current ?: return@composed this
+    with(shared) {
+        this@composed.sharedElement(
+            sharedContentState = rememberSharedContentState(key = key),
+            animatedVisibilityScope = vis,
+        )
+    }
+}
+
+/**
+ * Odometer-style rolling number text for balances, prices, percentages, and live counters.
+ * Animates each numeric digit vertically with M3 Expressive spring physics and tabular figures.
+ */
+@Composable
+fun RollingNumberText(
+    text: String,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+) {
+    val instant = LocalSettings.current.disableAnimations
+    val tabularStyle = remember(style) { style.copy(fontFeatureSettings = "tnum") }
+
+    if (instant || text.none { it.isDigit() }) {
+        Text(
+            text = text,
+            style = tabularStyle,
+            color = color,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier,
+        )
+        return
+    }
+
+    val spatial = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()
+    val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        text.forEachIndexed { idx, ch ->
+            if (ch.isDigit()) {
+                val keyIdx = text.length - 1 - idx
+                key(keyIdx) {
+                    AnimatedContent(
+                        targetState = ch,
+                        transitionSpec = {
+                            val up = targetState >= initialState
+                            val enterSlide = slideInVertically(spatial) { h -> if (up) h else -h }
+                            val exitSlide = slideOutVertically(spatial) { h -> if (up) -h else h }
+                            (enterSlide + fadeIn(effects)) togetherWith (exitSlide + fadeOut(effects))
+                        },
+                        label = "roll_digit_$keyIdx",
+                    ) { digit ->
+                        Text(
+                            text = digit.toString(),
+                            style = tabularStyle,
+                            color = color,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = ch.toString(),
+                    style = tabularStyle,
+                    color = color,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+// endregion
+

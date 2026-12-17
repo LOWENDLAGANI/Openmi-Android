@@ -2,6 +2,8 @@ package com.minetallest.openmi.ui
 
 import android.os.Build
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.graphics.shapes.Morph
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -218,8 +220,8 @@ fun SettingsScreen(
                             Spacer(Modifier.width(12.dp))
                             Text("Font Scale", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
                             Surface(shape = Pill, color = cs.primaryContainer) {
-                                Text(
-                                    "${(s.fontScale * 100).roundToInt()}%",
+                                RollingNumberText(
+                                    text = "${(s.fontScale * 100).roundToInt()}%",
                                     style = MaterialTheme.typography.labelMediumEmphasized,
                                     color = cs.onPrimaryContainer,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -488,12 +490,18 @@ private fun PalettePicker(vm: MainViewModel, s: AppSettings) {
         val sc = p.scheme(theme)
         val on = !s.materialYouEnabled && s.palette == p.id
         val at = remember { mutableStateOf(Offset.Zero) }
+        val swatchMorph = remember { Morph(MaterialShapes.Circle, MaterialShapes.Cookie9Sided) }
+        val morphProgress by animateFloatAsState(
+            targetValue = if (on) 1f else 0f,
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            label = "swatch_morph",
+        )
         Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 Modifier
                     .size(60.dp)
                     .trackCenter(at)
-                    .springClick(if (on) MaterialShapes.Cookie9Sided.toShape() else CircleShape) {
+                    .springClick(MorphShape(swatchMorph, morphProgress)) {
                         val apply = { vm.updateSettings { it.copy(palette = p.id, materialYouEnabled = false) } }
                         if (reveal != null && !on) reveal.run(at.value, apply) else apply()
                     },

@@ -155,7 +155,10 @@ fun ReceiptScreen(
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = cs.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .openmiSharedBounds("receipt_upload_card")
+                        .reveal(0),
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(

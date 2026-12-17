@@ -115,7 +115,8 @@ fun OpenmiRoot(
             ThemeRevealHost {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     SharedTransitionLayout {
-                        Box(Modifier.fillMaxSize()) {
+                        CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+                            Box(Modifier.fillMaxSize()) {
                             BackHandler {
                                 if (!vm.back()) {
                                     if (activity?.moveTaskToBack(true) != true) {
@@ -212,6 +213,7 @@ fun OpenmiRoot(
                                     .navigationBarsPadding()
                                     .padding(horizontal = 16.dp, vertical = 92.dp),
                             ) { data -> OpenmiSnackbar(data) }
+                            }
                         }
                     }
                 }
@@ -315,27 +317,29 @@ private fun MainShell(
                     transitionSpec = { (fadeIn(fx) + scaleIn(fx, 0.985f)) togetherWith fadeOut(fast) },
                     label = "tab_content",
                 ) { tab ->
-                    saved.SaveableStateProvider(tab.name) {
-                        when (tab) {
-                            MainTab.CHAT -> ChatScreen(
-                                vm = vm,
-                                android = android,
-                                bottomPadding = bottomDockReserve,
-                            )
-                            MainTab.TERMINAL -> TerminalScreen(
-                                vm = vm,
-                                bottomPadding = bottomDockReserve,
-                            )
-                            MainTab.WORKSPACE -> WorkspaceScreen(
-                                vm = vm,
-                                android = android,
-                                bottomPadding = bottomDockReserve,
-                            )
-                            MainTab.SETTINGS -> SettingsScreen(
-                                vm = vm,
-                                android = android,
-                                bottomPadding = bottomDockReserve,
-                            )
+                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                        saved.SaveableStateProvider(tab.name) {
+                            when (tab) {
+                                MainTab.CHAT -> ChatScreen(
+                                    vm = vm,
+                                    android = android,
+                                    bottomPadding = bottomDockReserve,
+                                )
+                                MainTab.TERMINAL -> TerminalScreen(
+                                    vm = vm,
+                                    bottomPadding = bottomDockReserve,
+                                )
+                                MainTab.WORKSPACE -> WorkspaceScreen(
+                                    vm = vm,
+                                    android = android,
+                                    bottomPadding = bottomDockReserve,
+                                )
+                                MainTab.SETTINGS -> SettingsScreen(
+                                    vm = vm,
+                                    android = android,
+                                    bottomPadding = bottomDockReserve,
+                                )
+                            }
                         }
                     }
                 }
@@ -370,21 +374,23 @@ private fun MainShell(
             enter = slideInVertically(spOffset) { it / 5 } + fadeIn(fx),
             exit = slideOutVertically(spOffset) { it / 5 } + fadeOut(fx),
         ) {
-            Surface(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { scaleX = backScale; scaleY = backScale },
-                color = MaterialTheme.colorScheme.surface,
-            ) {
-                PlansScreen(
-                    vm = vm,
-                    onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
-                    onLaunchCustomTab = android.openUrl,
-                    onOpenReceipt = { planId ->
-                        vm.haptic(H.LIGHT)
-                        vm.openReceiptDeepLink(planId)
-                    },
-                )
+            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                Surface(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { scaleX = backScale; scaleY = backScale },
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    PlansScreen(
+                        vm = vm,
+                        onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
+                        onLaunchCustomTab = android.openUrl,
+                        onOpenReceipt = { planId ->
+                            vm.haptic(H.LIGHT)
+                            vm.openReceiptDeepLink(planId)
+                        },
+                    )
+                }
             }
         }
 
@@ -393,17 +399,19 @@ private fun MainShell(
             enter = slideInVertically(spOffset) { it / 5 } + fadeIn(fx),
             exit = slideOutVertically(spOffset) { it / 5 } + fadeOut(fx),
         ) {
-            Surface(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { scaleX = backScale; scaleY = backScale },
-                color = MaterialTheme.colorScheme.surface,
-            ) {
-                ReceiptScreen(
-                    vm = vm,
-                    android = android,
-                    onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
-                )
+            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                Surface(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { scaleX = backScale; scaleY = backScale },
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    ReceiptScreen(
+                        vm = vm,
+                        android = android,
+                        onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
+                    )
+                }
             }
         }
 
@@ -412,17 +420,19 @@ private fun MainShell(
             enter = slideInVertically(spOffset) { it / 5 } + fadeIn(fx),
             exit = slideOutVertically(spOffset) { it / 5 } + fadeOut(fx),
         ) {
-            Surface(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { scaleX = backScale; scaleY = backScale },
-                color = MaterialTheme.colorScheme.surface,
-            ) {
-                AdminScreen(
-                    vm = vm,
-                    onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
-                    onLaunchCustomTab = android.openUrl,
-                )
+            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                Surface(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { scaleX = backScale; scaleY = backScale },
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    AdminScreen(
+                        vm = vm,
+                        onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
+                        onLaunchCustomTab = android.openUrl,
+                    )
+                }
             }
         }
 
@@ -431,32 +441,34 @@ private fun MainShell(
             enter = slideInHorizontally(spOffset) { it / 3 } + fadeIn(fx),
             exit = slideOutHorizontally(spOffset) { it / 3 } + fadeOut(fx),
         ) {
-            Surface(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { scaleX = backScale; scaleY = backScale },
-                color = MaterialTheme.colorScheme.surface,
-            ) {
-                Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
-                            shapes = IconButtonDefaults.shapes(),
+            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                Surface(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { scaleX = backScale; scaleY = backScale },
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Sym.ArrowBack, "Back")
+                            FilledTonalIconButton(
+                                onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
+                                shapes = IconButtonDefaults.shapes(),
+                            ) {
+                                Icon(Sym.ArrowBack, "Back")
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text("About Openmi", style = MaterialTheme.typography.headlineSmallEmphasized)
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Text("About Openmi", style = MaterialTheme.typography.headlineSmallEmphasized)
-                    }
-                    Box(Modifier.weight(1f)) {
-                        AboutScreen(
-                            vm = vm,
-                            bottomPadding = 24.dp,
-                            onLaunchCustomTab = android.openUrl,
-                        )
+                        Box(Modifier.weight(1f)) {
+                            AboutScreen(
+                                vm = vm,
+                                bottomPadding = 24.dp,
+                                onLaunchCustomTab = android.openUrl,
+                            )
+                        }
                     }
                 }
             }
