@@ -1848,6 +1848,21 @@ private fun ChatMessageBubble(
                 )
             }
 
+            if (msg.queueNote.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.primaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = "⏳ ${msg.queueNote}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
             if (msg.failoverNote.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),

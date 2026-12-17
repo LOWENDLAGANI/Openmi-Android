@@ -349,6 +349,7 @@ data class ChatMessage(
     val content: String = "",
     val thinking: String = "",
     val failoverNote: String = "",
+    val queueNote: String = "",
     val tools: List<ToolExecutionItem> = emptyList(),
     val attachments: List<ChatAttachment> = emptyList(),
     val isStreaming: Boolean = false,
@@ -381,6 +382,22 @@ sealed interface ChatStreamEvent {
         val toProvider: String,
         val toModel: String,
         val message: String,
+    ) : ChatStreamEvent
+    data class QueueStatus(
+        val status: String,
+        val position: Int,
+        val estimatedWaitSec: Int,
+        val tier: String,
+        val pool: String,
+        val ticketId: String = "",
+    ) : ChatStreamEvent
+    data class QueueHandoff(
+        val ticketId: String,
+        val position: Int,
+        val estimatedWaitSec: Int,
+        val tier: String,
+        val pool: String,
+        val retryAfter: Long = 2L,
     ) : ChatStreamEvent
     data class ToolCall(val callId: String, val toolName: String, val arguments: JsonObject) : ChatStreamEvent
     data class Done(

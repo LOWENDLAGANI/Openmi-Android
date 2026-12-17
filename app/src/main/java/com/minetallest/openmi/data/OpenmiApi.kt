@@ -5,6 +5,7 @@ import com.minetallest.openmi.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -565,42 +566,94 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         onEvent: suspend (ChatStreamEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val payload = buildChatPayload(model, messages, reasoningEffort, allowedTools).toString()
+        var queueTicket: String? = null
+        var handoffCount = 0
+        var rateLimitAttempt = 0
+        val maxHandoffs = 24
+        val maxRateLimitRetries = 3
 
-        val req = authedRequest("$baseUrl/functions/v1/chat", accessToken)
-            .header("Accept", "text/event-stream")
-            .post(payload.toRequestBody(jsonMedia))
-            .build()
-
-        val call = http.newCall(req)
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) call.cancel()
-        }
-        try {
-            call.execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val errText = resp.body.string()
-                    val errObj = runCatching { json.parseToJsonElement(errText).jsonObject }.getOrNull()
-                    val code = errObj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
-                    val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull
-                        ?: errText.take(300).ifBlank { "Request failed (${resp.code})" }
-                    throw ApiException(resp.code, code, msg)
-                }
-
-                val reader = BufferedReader(InputStreamReader(resp.body.byteStream(), Charsets.UTF_8))
-                var line: String?
-                while (currentCoroutineContext().isActive) {
-                    line = reader.readLine() ?: break
-                    val trimmed = line.trim()
-                    if (!trimmed.startsWith("data:")) continue
-                    val dataStr = trimmed.removePrefix("data:").trim()
-                    if (dataStr.isEmpty() || dataStr == "[DONE]") continue
-                    val event = parseSseEvent(dataStr) ?: continue
-                    onEvent(event)
-                    if (event is ChatStreamEvent.Done || event is ChatStreamEvent.Error) break
-                }
+        while (currentCoroutineContext().isActive) {
+            val reqBuilder = authedRequest("$baseUrl/functions/v1/chat", accessToken)
+                .header("Accept", "text/event-stream")
+            queueTicket?.takeIf { it.isNotBlank() }?.let { ticket ->
+                reqBuilder.header("X-Openmi-Queue-Ticket", ticket)
             }
-        } finally {
-            cancelHandle?.dispose()
+            val req = reqBuilder
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+
+            val call = http.newCall(req)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
+            var resumeAfterSecs: Long? = null
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errText = resp.body.string()
+                        val errObj = runCatching { json.parseToJsonElement(errText).jsonObject }.getOrNull()
+                        val code = errObj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
+                        val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull
+                            ?: errText.take(300).ifBlank { "Request failed (${resp.code})" }
+                        val isTransient429 = resp.code == 429 && code in setOf(
+                            "rate_limited_burst",
+                            "rate_limited_rpm",
+                            "rate_limited_tpm",
+                            "concurrency_limit",
+                            "rate_limited_ip",
+                            "global_rate_limited",
+                            "queue_full",
+                        )
+                        if (isTransient429 && rateLimitAttempt < maxRateLimitRetries) {
+                            rateLimitAttempt++
+                            val retryHdr = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                            val retryBody = errObj?.get("retry_after")?.jsonPrimitive?.longOrNull
+                            resumeAfterSecs = (retryHdr ?: retryBody ?: 3L).coerceIn(1L, 15L)
+                            return@use
+                        }
+                        throw ApiException(resp.code, code, msg)
+                    }
+
+                    val reader = BufferedReader(InputStreamReader(resp.body.byteStream(), Charsets.UTF_8))
+                    var line: String?
+                    while (currentCoroutineContext().isActive) {
+                        line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (!trimmed.startsWith("data:")) continue
+                        val dataStr = trimmed.removePrefix("data:").trim()
+                        if (dataStr.isEmpty() || dataStr == "[DONE]") continue
+                        val event = parseSseEvent(dataStr) ?: continue
+                        when (event) {
+                            is ChatStreamEvent.QueueStatus -> {
+                                if (event.ticketId.isNotBlank()) queueTicket = event.ticketId
+                                onEvent(event)
+                            }
+                            is ChatStreamEvent.QueueHandoff -> {
+                                if (event.ticketId.isNotBlank()) queueTicket = event.ticketId
+                                onEvent(event)
+                                if (handoffCount >= maxHandoffs) {
+                                    throw ApiException(429, "queue_timeout", "Queue wait timed out during high traffic. Please try again.")
+                                }
+                                handoffCount++
+                                resumeAfterSecs = event.retryAfter.coerceIn(1L, 5L)
+                                break
+                            }
+                            else -> {
+                                onEvent(event)
+                                if (event is ChatStreamEvent.Done || event is ChatStreamEvent.Error) break
+                            }
+                        }
+                    }
+                }
+            } finally {
+                cancelHandle?.dispose()
+            }
+
+            if (resumeAfterSecs != null) {
+                delay(resumeAfterSecs!! * 1000L)
+                continue
+            }
+            break
         }
     }
 
@@ -615,6 +668,22 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 toModel = obj["to_model"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 message = obj["message"]?.jsonPrimitive?.contentOrNull
                     ?: "Switched to backup Free API",
+            )
+            "queue" -> ChatStreamEvent.QueueStatus(
+                status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "waiting",
+                position = obj["position"]?.jsonPrimitive?.intOrNull ?: 1,
+                estimatedWaitSec = obj["estimated_wait_sec"]?.jsonPrimitive?.intOrNull ?: 5,
+                tier = obj["tier"]?.jsonPrimitive?.contentOrNull ?: "free",
+                pool = obj["pool"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                ticketId = obj["ticket_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "queue_handoff" -> ChatStreamEvent.QueueHandoff(
+                ticketId = obj["ticket_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                position = obj["position"]?.jsonPrimitive?.intOrNull ?: 1,
+                estimatedWaitSec = obj["estimated_wait_sec"]?.jsonPrimitive?.intOrNull ?: 5,
+                tier = obj["tier"]?.jsonPrimitive?.contentOrNull ?: "free",
+                pool = obj["pool"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                retryAfter = obj["retry_after"]?.jsonPrimitive?.longOrNull ?: 2L,
             )
             "tool_call" -> {
                 val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull

@@ -466,17 +466,33 @@ class OpenmiAgentController(
         val hooks = object : AgentHooks {
             override fun onThinking(text: String) {
                 if (_statusText.value != "Thinking…") _statusText.value = "Thinking…"
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(thinking = m.thinking + text) }
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(thinking = m.thinking + text, queueNote = "") }
             }
 
             override fun onText(text: String) {
                 if (_statusText.value != "Responding…") _statusText.value = "Responding…"
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(content = m.content + text) }
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(content = m.content + text, queueNote = "") }
             }
 
             override fun onFailover(message: String) {
                 _statusText.value = "Switched backup AI…"
                 updateAssistantMessage(convId, assistantMsgId, persist = true) { m -> m.copy(failoverNote = message) }
+            }
+
+            override fun onQueueStatus(status: String, position: Int, estimatedWaitSec: Int, tier: String, pool: String) {
+                if (status == "waiting") {
+                    val tierLabel = when (tier.lowercase()) {
+                        "ultra" -> "Ultra"
+                        "paid" -> "Paid"
+                        else -> "Free"
+                    }
+                    val note = "Queued (#$position) · Est. ~${estimatedWaitSec}s · Priority: $tierLabel"
+                    _statusText.value = note
+                    updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(queueNote = note) }
+                } else {
+                    _statusText.value = "Thinking…"
+                    updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(queueNote = "") }
+                }
             }
 
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
