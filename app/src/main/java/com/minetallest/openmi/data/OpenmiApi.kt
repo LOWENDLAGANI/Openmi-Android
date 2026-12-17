@@ -295,6 +295,17 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         arr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() }
     }
 
+    suspend fun acceptModelDataConsent(accessToken: String, modelId: String) = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", "accept_data_consent")
+            put("model_id", modelId)
+        }.toString()
+        val req = authedRequest("$baseUrl/functions/v1/models", accessToken)
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        executeJson(req)
+    }
+
     suspend fun fetchPayments(accessToken: String): PaymentsOverview = withContext(Dispatchers.IO) {
         val req = authedRequest("$baseUrl/functions/v1/payments", accessToken).get().build()
         json.decodeFromJsonElement(PaymentsOverview.serializer(), executeJson(req))

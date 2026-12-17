@@ -194,6 +194,15 @@ fun OpenmiRoot(
                                     onDeny = { vm.resolveCommandApproval(false) },
                                 )
                             }
+                            vm.pendingDataConsentModel?.let { pendingModel ->
+                                ModelDataConsentDialog(
+                                    model = pendingModel,
+                                    saving = vm.dataConsentSaving,
+                                    error = vm.dataConsentError,
+                                    onAccept = { vm.acceptPendingDataConsent() },
+                                    onDismiss = { vm.dismissPendingDataConsent() },
+                                )
+                            }
 
                             SnackbarHost(
                                 hostState = vm.snackbar,
@@ -759,8 +768,9 @@ private fun GlobalSearchSheet(vm: MainViewModel, onDismiss: () -> Unit) = Openmi
                 } else if (lockedPaid) {
                     vm.showToast("${m.shownName} requires an active Paid or Ultra Pass")
                 } else {
-                    vm.updateSettings { it.copy(selectedModel = m.id) }
-                    vm.showToast("Model: ${m.shownName}")
+                    if (vm.selectModel(m)) {
+                        vm.showToast("Model: ${m.shownName}")
+                    }
                     close()
                 }
             }) {
@@ -1106,8 +1116,9 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
                 vm.haptic(H.WARNING)
                 vm.showToast("${m.shownName} requires an active Paid or Ultra Pass")
             } else {
-                vm.updateSettings { it.copy(selectedModel = m.id) }
-                vm.haptic(H.SUCCESS)
+                if (vm.selectModel(m)) {
+                    vm.haptic(H.SUCCESS)
+                }
                 close()
             }
         }) {
@@ -2008,5 +2019,82 @@ private fun CommandApprovalDialog(
         },
     )
 }
+
+@Composable
+private fun ModelDataConsentDialog(
+    model: ModelInfo,
+    saving: Boolean,
+    error: String?,
+    onAccept: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var checked by remember(model.id) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = {
+            Text(
+                text = "Data usage notice · ${model.shownName}",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Providers of this model MAY keep or train on your inputs. Do not enter personal data of others or sensitive data. If you object, this model is not available to you.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .selectable(
+                            selected = checked,
+                            enabled = !saving,
+                            role = Role.Checkbox,
+                            onClick = { checked = !checked },
+                        )
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = null,
+                        enabled = !saving,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "I understand my prompts and code may be used by providers.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurface,
+                    )
+                }
+                if (!error.isNullOrBlank()) {
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.error,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) {
+                Text("Cancel")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onAccept,
+                enabled = checked && !saving,
+            ) {
+                Text(if (saving) "Saving..." else "Continue")
+            }
+        },
+    )
+}
+
 
 

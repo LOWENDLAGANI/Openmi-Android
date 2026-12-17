@@ -131,6 +131,8 @@ data class ModelInfo(
     @SerialName("is_byok") val isByok: Boolean = false,
     @SerialName("provider_name") val providerName: String? = null,
     @SerialName("supports_vision") val supportsVision: Boolean? = null,
+    @SerialName("requires_data_consent") val requiresDataConsent: Boolean = false,
+    @SerialName("data_consent_accepted") val dataConsentAccepted: Boolean = false,
 ) {
     val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: label.ifBlank { id }
     val isVisionCapable: Boolean

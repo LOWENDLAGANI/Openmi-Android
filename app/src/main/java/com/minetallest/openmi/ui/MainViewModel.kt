@@ -130,6 +130,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var models by mutableStateOf<List<ModelInfo>>(defaultFallbackModels())
         private set
+    var pendingDataConsentModel by mutableStateOf<ModelInfo?>(null)
+        private set
+    var pendingDataConsentPrompt by mutableStateOf<String?>(null)
+        private set
+    var dataConsentSaving by mutableStateOf(false)
+        private set
+    var dataConsentError by mutableStateOf<String?>(null)
+        private set
     var paymentsOverview by mutableStateOf(PaymentsOverview())
         private set
     var activePaymentIntent by mutableStateOf<PaymentIntentInfo?>(null)
@@ -1489,10 +1497,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isAgentRunning = false
     }
 
-    fun sendMessage(prompt: String) {
+    fun selectModel(model: ModelInfo): Boolean {
+        if (model.requiresDataConsent && !model.dataConsentAccepted) {
+            pendingDataConsentModel = model
+            pendingDataConsentPrompt = null
+            dataConsentError = null
+            return false
+        }
+        updateSettings { it.copy(selectedModel = model.id) }
+        return true
+    }
+
+    fun dismissPendingDataConsent() {
+        if (dataConsentSaving) return
+        pendingDataConsentModel = null
+        pendingDataConsentPrompt = null
+        dataConsentError = null
+    }
+
+    fun acceptPendingDataConsent() {
+        val target = pendingDataConsentModel ?: return
+        if (dataConsentSaving) return
+        dataConsentSaving = true
+        dataConsentError = null
+        val promptToSend = pendingDataConsentPrompt
+        viewModelScope.launch {
+            runCatching {
+                val token = validAccessToken()
+                api.acceptModelDataConsent(token, target.id)
+            }.onSuccess {
+                models = models.map {
+                    if (it.id == target.id) it.copy(dataConsentAccepted = true) else it
+                }
+                updateSettings { it.copy(selectedModel = target.id) }
+                pendingDataConsentModel = null
+                pendingDataConsentPrompt = null
+                dataConsentSaving = false
+                dataConsentError = null
+                haptic(H.SUCCESS)
+                if (promptToSend != null) {
+                    sendMessage(promptToSend, skipConsentCheck = true)
+                } else {
+                    showToast("Model: ${target.shownName}")
+                }
+            }.onFailure { err ->
+                dataConsentSaving = false
+                dataConsentError = err.message ?: "Failed to save consent. Please try again."
+            }
+        }
+    }
+
+    fun sendMessage(prompt: String, skipConsentCheck: Boolean = false) {
         val clean = prompt.trim()
         val staged = pendingChatAttachments
         if ((clean.isBlank() && staged.isEmpty()) || isAgentRunning) return
+
+        val activeModel = activeModelInfo()
+        if (!skipConsentCheck && activeModel != null && activeModel.requiresDataConsent && !activeModel.dataConsentAccepted) {
+            haptic(H.WARNING)
+            pendingDataConsentModel = activeModel
+            pendingDataConsentPrompt = clean
+            dataConsentError = null
+            return
+        }
 
         if (staged.any { it.isImage } && !isActiveModelVisionCapable()) {
             haptic(H.WARNING)
