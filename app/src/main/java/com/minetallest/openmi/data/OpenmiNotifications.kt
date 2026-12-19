@@ -47,8 +47,8 @@ object OpenmiNotifications {
         ensureChannel(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
-        val tapIntent = if (item.actionUrl.startsWith("https://") || item.actionUrl.startsWith("http://")) {
-            Intent(Intent.ACTION_VIEW, Uri.parse(item.actionUrl)).apply {
+        val tapIntent = if (isSafeActionUrl(item.actionUrl)) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(item.actionUrl.trim())).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
         } else {
@@ -153,6 +153,11 @@ object OpenmiNotifications {
             context,
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isSafeActionUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("https://", ignoreCase = true) && trimmed.length > "https://".length
     }
 
     const val EXTRA_CONVERSATION_ID = "com.minetallest.openmi.extra.CONVERSATION_ID"

@@ -46,18 +46,44 @@ jobs:
         id: signing
         env:
           OPENMI_KEYSTORE_BASE64: ${{ secrets.OPENMI_KEYSTORE_BASE64 }}
+          OPENMI_STORE_PASSWORD: ${{ secrets.OPENMI_STORE_PASSWORD }}
+          OPENMI_KEY_ALIAS: ${{ secrets.OPENMI_KEY_ALIAS }}
         run: |
+          REQUIRE_RELEASE_KEY="false"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || { [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; }; then
+            REQUIRE_RELEASE_KEY="true"
+          fi
+
+          HAS_KEY="false"
+          FAIL_REASON=""
           if [ -n "$OPENMI_KEYSTORE_BASE64" ]; then
             CLEAN_B64="$(printf '%s' "$OPENMI_KEYSTORE_BASE64" | tr -d '[:space:]\"'\''')"
             if printf '%s' "$CLEAN_B64" | base64 -d > openmi-release.jks 2>/dev/null && [ -s openmi-release.jks ]; then
-              echo "OPENMI_KEYSTORE_PATH=openmi-release.jks" >> "$GITHUB_ENV"
-              echo "Release keystore decoded successfully."
+              if [ -n "$OPENMI_STORE_PASSWORD" ] && [ -n "$OPENMI_KEY_ALIAS" ]; then
+                echo "OPENMI_KEYSTORE_PATH=openmi-release.jks" >> "$GITHUB_ENV"
+                HAS_KEY="true"
+                echo "Release keystore decoded successfully."
+              else
+                rm -f openmi-release.jks
+                FAIL_REASON="OPENMI_STORE_PASSWORD or OPENMI_KEY_ALIAS secret is missing."
+              fi
             else
               rm -f openmi-release.jks
-              echo "::warning::OPENMI_KEYSTORE_BASE64 secret is not valid base64! Falling back to debug signing. Re-encode your keystore with 'base64 -w 0 openmi-release.jks' and update the secret."
+              FAIL_REASON="OPENMI_KEYSTORE_BASE64 secret is not valid base64. Re-encode your keystore with 'base64 -w 0 openmi-release.jks' and update the secret."
             fi
           else
-            echo "::warning::OPENMI_KEYSTORE_BASE64 secret not set! Release APK will fall back to an ephemeral debug key, which causes Android package signature conflicts on upgrade. Run scripts/generate-keystore.sh and configure GitHub Secrets."
+            FAIL_REASON="OPENMI_KEYSTORE_BASE64 secret is not set. Run scripts/generate-keystore.sh and configure GitHub Secrets."
+          fi
+
+          echo "has_release_key=$HAS_KEY" >> "$GITHUB_OUTPUT"
+
+          if [ "$HAS_KEY" != "true" ]; then
+            if [ "$REQUIRE_RELEASE_KEY" = "true" ]; then
+              echo "::error::$FAIL_REASON Refusing to build a release APK without a valid release keystore on ${GITHUB_REF}."
+              exit 1
+            else
+              echo "::warning::$FAIL_REASON Skipping release APK build on ${GITHUB_EVENT_NAME}."
+            fi
           fi
 
       - name: Resolve version from tag
@@ -70,15 +96,20 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest
 
-      - name: Build Debug & Release APKs
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug
+
+      - name: Build Release APK
+        if: steps.signing.outputs.has_release_key == 'true'
         env:
           OPENMI_STORE_PASSWORD: ${{ secrets.OPENMI_STORE_PASSWORD }}
           OPENMI_KEY_ALIAS: ${{ secrets.OPENMI_KEY_ALIAS }}
           OPENMI_KEY_PASSWORD: ${{ secrets.OPENMI_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleDebug :app:assembleRelease
+        run: ./gradlew :app:assembleRelease
 
       - name: Package openmi-android.apk & generate SHA256SUMS.txt
         id: sha256
+        if: steps.signing.outputs.has_release_key == 'true'
         run: |
           cd app/build/outputs/apk/release
           cp app-release.apk openmi-android.apk
@@ -97,7 +128,7 @@ jobs:
             app/build/outputs/apk/debug/*.apk
 
       - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.has_release_key == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |

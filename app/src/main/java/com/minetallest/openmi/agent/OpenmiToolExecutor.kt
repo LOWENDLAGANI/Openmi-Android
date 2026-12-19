@@ -7,9 +7,13 @@ import com.minetallest.openmi.termux.OpenmiShellEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 data class ToolExecutionOutput(
@@ -32,10 +36,11 @@ class OpenmiToolExecutor(
     private val shellEngine: OpenmiShellEngine,
     private val settingsProvider: () -> AppSettings = { AppSettings() },
 ) {
-    private val http = OkHttpClient.Builder()
+    private val webFetchHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     fun buildRuntimeSystemContext(workspaceDir: File): String {
@@ -355,13 +360,22 @@ class OpenmiToolExecutor(
 
     private fun execWebFetch(args: JsonObject): ToolExecutionOutput {
         val url = args.str("url").trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return ToolExecutionOutput("Error: Only http:// and https:// URLs are allowed.", exitCode = 1)
+        val urlError = validateWebFetchUrl(url)
+        if (urlError != null) {
+            return ToolExecutionOutput("Error: $urlError", exitCode = 1)
         }
         val maxChars = (args["max_chars"]?.jsonPrimitive?.intOrNull ?: 16384).coerceIn(500, 16384)
         val req = Request.Builder().url(url).header("User-Agent", "Openmi-Android/1.0").get().build()
-        http.newCall(req).execute().use { resp ->
-            val raw = resp.body.string()
+        webFetchHttp.newCall(req).execute().use { resp ->
+            if (resp.isRedirect || resp.code in 300..399) {
+                return ToolExecutionOutput(
+                    "Error: Redirects are not followed by web_fetch (HTTP ${resp.code}).",
+                    exitCode = 1,
+                )
+            }
+            val raw = resp.body.byteStream().use { stream ->
+                readStreamCapped(stream, MAX_WEB_FETCH_BYTES).toString(Charsets.UTF_8)
+            }
             val stripped = raw
                 .replace(Regex("(?is)<script[^>]*>.*?</script>"), "")
                 .replace(Regex("(?is)<style[^>]*>.*?</style>"), "")
@@ -393,19 +407,31 @@ class OpenmiToolExecutor(
     private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull.orEmpty()
 
     companion object {
+        const val MAX_WEB_FETCH_BYTES: Int = 2 * 1024 * 1024
+        private val IPV4_LITERAL_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+
         private val RISKY_COMMAND_RULES: List<Pair<Regex, String>> = listOf(
             // Pipe / command substitution to shell or interpreter (e.g. curl ... | sh, wget ... | bash)
             Regex("""(?i)\b(curl|wget|fetch)\b[^|;&\n]*\|\s*(sh|bash|ash|dash|zsh|ksh|python\d*|perl|ruby|node|php)\b""") to
                 "pipes downloaded content directly into a shell or interpreter",
             Regex("""(?i)\b(sh|bash|ash|zsh|eval|source)\b[^\n]*(\$\(|`)\s*(curl|wget)\b""") to
                 "executes downloaded remote content",
+            Regex("""(?i)\bbase64\b[^\n|;&]*(-d|--decode)[^\n|;&]*\|\s*(sh|bash|ash|dash|zsh|ksh|eval|python\d*|perl|ruby|node|php)\b""") to
+                "pipes base64-decoded content directly into a shell or interpreter",
             Regex("""(?i)(^|[;&|]\s*)eval\s+""") to
                 "uses shell eval",
             // Destructive file / disk operations
+            Regex("""(?i)(^|[;&|]\s*)busybox\s+(rm|dd|shred|mkfs(\.[a-z0-9]+)?|wipefs|fdisk|parted|chmod|chown|kill|pkill|killall|mount|umount|reboot|shutdown|poweroff|su|nc|telnet|ftp)\b""") to
+                "runs a destructive or privileged command via busybox",
             Regex("""(?i)(^|[;&|]\s*)rm\s+[^\n]*(-[a-zA-Z]*[rf][a-zA-Z]*|--recursive|--force)\b""") to
                 "performs recursive or forced file deletion (rm)",
+            Regex("""(?i)(^|[;&|]\s*)find\b[^\n]*(\s-delete\b|\s-exec(dir)?\s+(busybox\s+)?(rm|sh|bash|ash|dash|zsh|ksh|chmod|chown|dd|shred)\b)""") to
+                "uses find with destructive -delete or -exec flags",
             Regex("""(?i)(^|[;&|]\s*)(mkfs(\.[a-z0-9]+)?|dd|shred|wipefs|fdisk|parted)\b""") to
                 "performs low-level destructive disk/file operation",
+            // Inline interpreter execution with destructive or exec patterns
+            Regex("""(?i)\b(python\d*\s+-c|perl\s+-e|ruby\s+-e|node\s+-e|php\s+-r)\b[^\n]*(rmtree|unlink|remove\(|system\(|exec\(|eval\(|os\.system|subprocess|load\(|child_process)""") to
+                "runs inline interpreter code with file deletion or command execution",
             // Package manager installations or removals
             Regex("""(?i)(^|[;&|]\s*)(apk)\s+(add|del|upgrade|fix)\b""") to
                 "modifies system packages via apk",
@@ -434,8 +460,8 @@ class OpenmiToolExecutor(
             Regex("""(?i)\bwget\b[^\n]*(--post-data|--post-file|--method=(POST|PUT|DELETE))\b""") to
                 "uploads or sends data over the network with wget",
             // Destructive git operations or remote pushes
-            Regex("""(?i)\bgit\s+(push|reset\s+--hard|clean\s+[^\n]*-f)\b""") to
-                "performs a git push or destructive git reset/clean",
+            Regex("""(?i)\bgit\s+(push\b|reset\s+--hard\b|clean\s+[^\n]*(-[a-zA-Z]*f[a-zA-Z]*\b|--force\b)|checkout\s+(--\s+)?\.(\s|$|[;&|])|restore\s+([^\n]*\s+)?\.(\s|$|[;&|]))""") to
+                "performs a git push or destructive git reset/clean/checkout/restore",
             // Accessing Android shared storage or sensitive system/app directories directly
             Regex("""(?i)(^|[\s"'=/>])(/sdcard|/storage/|/data/data/|/data/user/|/etc/passwd|/etc/shadow)""") to
                 "references Android shared storage or sensitive system paths",
@@ -448,10 +474,101 @@ class OpenmiToolExecutor(
         fun assessCommandRisk(command: String): String? {
             val trimmed = command.trim()
             if (trimmed.isEmpty()) return null
+            val normalized = trimmed.replace("'", "").replace("\"", "").replace("\\", "")
             for ((regex, reason) in RISKY_COMMAND_RULES) {
-                if (regex.containsMatchIn(trimmed)) return reason
+                if (regex.containsMatchIn(trimmed) || (normalized != trimmed && regex.containsMatchIn(normalized))) {
+                    return reason
+                }
             }
             return null
+        }
+
+        /**
+         * Validates a `web_fetch` URL: only public `https://` URLs are allowed; `http://`,
+         * `localhost`, `.local`, `.internal`, and private/loopback/link-local literal IP ranges
+         * are rejected. Returns an error message when rejected, or `null` when allowed.
+         */
+        fun validateWebFetchUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return "URL is required."
+            if (trimmed.startsWith("http://", ignoreCase = true)) {
+                return "Only https:// URLs are allowed (http:// is not permitted)."
+            }
+            val parsed = trimmed.toHttpUrlOrNull() ?: return "Invalid URL."
+            if (!parsed.scheme.equals("https", ignoreCase = true)) {
+                return "Only https:// URLs are allowed."
+            }
+            val host = parsed.host.lowercase().trimEnd('.')
+            if (host.isEmpty()) return "URL host is missing."
+            if (host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host.endsWith(".local") ||
+                host.endsWith(".internal")
+            ) {
+                return "Blocked host '$host': local and internal hosts are not allowed."
+            }
+            if (isBlockedLiteralIp(host)) {
+                return "Blocked host '$host': private, loopback, or link-local IP addresses are not allowed."
+            }
+            return null
+        }
+
+        internal fun readStreamCapped(stream: InputStream, maxBytes: Int): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var remaining = maxBytes
+            while (remaining > 0) {
+                val n = stream.read(buf, 0, minOf(buf.size, remaining))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+            return out.toByteArray()
+        }
+
+        private fun isBlockedLiteralIp(host: String): Boolean {
+            val clean = host.removePrefix("[").removeSuffix("]").substringBefore('%')
+            if (!IPV4_LITERAL_REGEX.matches(clean) && !clean.contains(':')) {
+                return false
+            }
+            val addr = runCatching { InetAddress.getByName(clean) }.getOrNull() ?: return true
+            val bytes = addr.address
+            return when (bytes.size) {
+                4 -> isBlockedIpv4(bytes)
+                16 -> isBlockedIpv6(bytes)
+                else -> true
+            }
+        }
+
+        private fun isBlockedIpv4(b: ByteArray): Boolean {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            return b0 == 0 || // 0.0.0.0/8
+                b0 == 127 || // 127.0.0.0/8 (loopback)
+                b0 == 10 || // 10.0.0.0/8 (private)
+                (b0 == 172 && b1 in 16..31) || // 172.16.0.0/12 (private)
+                (b0 == 192 && b1 == 168) || // 192.168.0.0/16 (private)
+                (b0 == 169 && b1 == 254) // 169.254.0.0/16 (link-local)
+        }
+
+        private fun isBlockedIpv6(b: ByteArray): Boolean {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            // Unspecified (::) or loopback (::1)
+            val first15Zero = (0 until 15).all { b[it].toInt() == 0 }
+            if (first15Zero && (b[15].toInt() == 0 || b[15].toInt() == 1)) return true
+            // Unique local (fc00::/7)
+            if ((b0 and 0xFE) == 0xFC) return true
+            // Link-local (fe80::/10)
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            // IPv4-mapped IPv6 (::ffff:0:0/96)
+            val isV4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+                (b[10].toInt() and 0xFF) == 0xFF &&
+                (b[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                return isBlockedIpv4(byteArrayOf(b[12], b[13], b[14], b[15]))
+            }
+            return false
         }
 
         /**

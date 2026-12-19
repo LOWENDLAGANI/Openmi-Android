@@ -49,6 +49,7 @@ import com.minetallest.openmi.data.DEFAULT_FREE_API_PRESETS
 import com.minetallest.openmi.data.FreeApiPreset
 import com.minetallest.openmi.data.LinkedIdentity
 import com.minetallest.openmi.data.ModelInfo
+import com.minetallest.openmi.data.OpenmiNotifications
 import com.minetallest.openmi.data.REASONING_EFFORT_OPTIONS
 import com.minetallest.openmi.data.ReceiptFileDraft
 import com.minetallest.openmi.data.formatTokenBalance
@@ -1892,8 +1893,8 @@ private fun NotificationsInboxSheet(
                     selected = !n.isRead,
                     onClick = {
                         vm.markNotificationRead(n.id)
-                        if (n.actionUrl.startsWith("http://") || n.actionUrl.startsWith("https://")) {
-                            android.openUrl(n.actionUrl)
+                        if (OpenmiNotifications.isSafeActionUrl(n.actionUrl)) {
+                            android.openUrl(n.actionUrl.trim())
                         }
                     },
                 ) {

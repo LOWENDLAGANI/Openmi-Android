@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -133,14 +134,15 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
     ): OAuthStartResult {
         val pkce = generatePkce()
         // Keep redirect_to clean (no custom query params) so it matches Supabase's exact
-        // Redirect URLs allowlist (`openmi://auth-callback`). PKCE S256 cryptographically
-        // binds the returned auth code to our local `codeVerifier` and prevents CSRF/injection.
-        val url = Uri.parse("$baseUrl/auth/v1/authorize")
-            .buildUpon()
-            .appendQueryParameter("provider", provider)
-            .appendQueryParameter("redirect_to", redirectTo)
-            .appendQueryParameter("code_challenge", computePkceChallenge(pkce.codeVerifier))
-            .appendQueryParameter("code_challenge_method", "s256")
+        // Redirect URLs allowlist (`openmi://auth-callback`), and pass `state` as a top-level
+        // authorize query parameter alongside PKCE S256.
+        val url = "$baseUrl/auth/v1/authorize".toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("provider", provider)
+            .addQueryParameter("redirect_to", redirectTo)
+            .addQueryParameter("code_challenge", computePkceChallenge(pkce.codeVerifier))
+            .addQueryParameter("code_challenge_method", "s256")
+            .addQueryParameter("state", pkce.state)
             .build()
             .toString()
         return OAuthStartResult(authorizeUrl = url, pendingPkce = pkce)
@@ -156,13 +158,14 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         redirectTo: String = "openmi://auth-callback",
     ): OAuthStartResult = withContext(Dispatchers.IO) {
         val pkce = generatePkce()
-        val url = Uri.parse("$baseUrl/auth/v1/user/identities/authorize")
-            .buildUpon()
-            .appendQueryParameter("provider", provider)
-            .appendQueryParameter("redirect_to", redirectTo)
-            .appendQueryParameter("code_challenge", computePkceChallenge(pkce.codeVerifier))
-            .appendQueryParameter("code_challenge_method", "s256")
-            .appendQueryParameter("skip_http_redirect", "true")
+        val url = "$baseUrl/auth/v1/user/identities/authorize".toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("provider", provider)
+            .addQueryParameter("redirect_to", redirectTo)
+            .addQueryParameter("code_challenge", computePkceChallenge(pkce.codeVerifier))
+            .addQueryParameter("code_challenge_method", "s256")
+            .addQueryParameter("state", pkce.state)
+            .addQueryParameter("skip_http_redirect", "true")
             .build()
             .toString()
         val req = authedRequest(url, accessToken).get().build()
@@ -225,6 +228,15 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         val query = uri.encodedQuery.orEmpty()
         val queryParams = parseQueryPairs(query)
         val fragmentParams = parseQueryPairs(fragment)
+        val code = validateOAuthCallbackParams(queryParams, fragmentParams, pendingPkce) ?: return null
+        return exchangeOAuthCodeForSession(code, pendingPkce!!.codeVerifier)
+    }
+
+    internal fun validateOAuthCallbackParams(
+        queryParams: Map<String, String>,
+        fragmentParams: Map<String, String>,
+        pendingPkce: PendingOAuthPkce?,
+    ): String? {
         val params = queryParams + fragmentParams
 
         val oauthError = params["error_description"] ?: params["error"]
@@ -240,10 +252,10 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         if (ageMs < 0L || ageMs > PKCE_TTL_MS) {
             throw ApiException(400, "oauth_state_expired", "OAuth sign-in expired. Please try again.")
         }
-        // If a custom state param was returned on the callback URI, verify it in constant time.
+        // Require matching state when pendingPkce.state is set.
         val returnedState = queryParams["state"].orEmpty()
-        if (returnedState.isNotBlank() && pendingPkce.state.isNotBlank() &&
-            !constantTimeEquals(returnedState, pendingPkce.state)
+        if (pendingPkce.state.isNotBlank() &&
+            (returnedState.isBlank() || !constantTimeEquals(returnedState, pendingPkce.state))
         ) {
             throw ApiException(400, "oauth_state_mismatch", "OAuth state verification failed. Please try signing in again.")
         }
@@ -251,7 +263,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         // Reject implicit fragment tokens — only PKCE authorization code exchange is accepted.
         val code = queryParams["code"]?.trim().orEmpty()
         if (code.isNotBlank()) {
-            return exchangeOAuthCodeForSession(code, pendingPkce.codeVerifier)
+            return code
         }
         if (!fragmentParams["access_token"].isNullOrBlank()) {
             throw ApiException(400, "implicit_grant_rejected", "Implicit OAuth tokens are not accepted; PKCE code flow is required.")

@@ -259,8 +259,10 @@ object ChatAttachmentStore {
                 val sizeLabel = formatFileSize(att.sizeBytes)
                 if (att.textPreview.isNotBlank()) {
                     val truncNote = if (att.truncated) "\n... (truncated to first ${MAX_INLINE_TEXT_CHARS} chars)" else ""
+                    val safeName = escapeXmlAttr(att.displayName)
+                    val safeMime = escapeXmlAttr(att.mimeType)
                     textParts += buildString {
-                        append("<attached_file name=\"${att.displayName}\" mime=\"${att.mimeType}\" size=\"$sizeLabel\">\n")
+                        append("<attached_file name=\"$safeName\" mime=\"$safeMime\" size=\"$sizeLabel\">\n")
                         append(att.textPreview)
                         append(truncNote)
                         append("\n</attached_file>")
@@ -352,6 +354,18 @@ object ChatAttachmentStore {
                 out.write(buf, 0, read)
             }
             out.toByteArray()
+        }
+    }
+
+    internal fun escapeXmlAttr(value: String): String = buildString(value.length) {
+        for (ch in value) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                else -> append(ch)
+            }
         }
     }
 

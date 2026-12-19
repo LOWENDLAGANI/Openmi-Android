@@ -92,7 +92,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
@@ -112,6 +112,25 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+val hasReleaseSigningConfig = android.signingConfigs.findByName("release") != null
+gradle.taskGraph.whenReady {
+    val requestsReleaseBuild = allTasks.any { task ->
+        task.project == project && (
+            task.name.startsWith("assembleRelease") ||
+                task.name.startsWith("bundleRelease") ||
+                task.name.startsWith("packageRelease") ||
+                task.name.startsWith("validateSigningRelease")
+            )
+    }
+    if (requestsReleaseBuild && !hasReleaseSigningConfig) {
+        throw GradleException(
+            "Release signing is not configured. Refusing to build an unsigned or debug-signed release APK. " +
+                "Set OPENMI_KEYSTORE_BASE64 (in CI) or OPENMI_KEYSTORE_PATH / keystore.properties along with " +
+                "OPENMI_STORE_PASSWORD, OPENMI_KEY_ALIAS, and OPENMI_KEY_PASSWORD.",
+        )
     }
 }
 
