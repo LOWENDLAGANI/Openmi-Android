@@ -18,6 +18,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.minetallest.openmi.OpenmiApp
 import com.minetallest.openmi.agent.PendingCommandApproval
+import com.minetallest.openmi.agent.PendingUserQuestion
 import com.minetallest.openmi.data.*
 import com.minetallest.openmi.termux.BootstrapState
 import com.minetallest.openmi.termux.LinuxDistro
@@ -107,6 +108,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resolveCommandApproval(approved: Boolean) {
         agentController.resolveCommandApproval(approved)
+    }
+
+    var pendingUserQuestion by mutableStateOf<PendingUserQuestion?>(agentController.pendingUserQuestion.value)
+        private set
+
+    fun resolveUserQuestion(answer: String?) {
+        agentController.resolveUserQuestion(answer)
     }
 
     private var logoTapCount = 0
@@ -237,6 +245,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pendingCommandApproval = pending
                 if (isNew && agentController.isAppInForeground.value) {
                     haptic(H.WARNING)
+                }
+            }
+        }
+        viewModelScope.launch {
+            agentController.pendingUserQuestion.collect { pending ->
+                val isNew = pending != null && pending !== pendingUserQuestion
+                pendingUserQuestion = pending
+                if (isNew && agentController.isAppInForeground.value) {
+                    haptic(H.MEDIUM)
                 }
             }
         }

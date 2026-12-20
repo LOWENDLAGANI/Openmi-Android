@@ -147,6 +147,47 @@ object OpenmiNotifications {
         runCatching { nm.notify(AGENT_APPROVAL_NOTIF_ID, notif) }
     }
 
+    fun showAgentQuestionNeeded(
+        context: Context,
+        conversationId: String,
+        question: String,
+        options: List<String> = emptyList(),
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val tapIntent = Intent(context, OpenmiActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_CONVERSATION_ID, conversationId)
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getActivity(context, AGENT_QUESTION_NOTIF_ID, tapIntent, piFlags)
+
+        val cleanQuestion = question.trim().ifBlank { "Tap to answer Openmi's question." }
+        val expandedText = if (options.isNotEmpty()) {
+            "$cleanQuestion\n\nOptions: ${options.joinToString(" · ")}"
+        } else {
+            cleanQuestion
+        }
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_openmi)
+            .setContentTitle("Openmi has a question")
+            .setContentText(cleanQuestion.take(140))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedText))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching { nm.notify(AGENT_QUESTION_NOTIF_ID, notif) }
+    }
+
+    fun cancelAgentQuestionNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { nm.cancel(AGENT_QUESTION_NOTIF_ID) }
+    }
+
     private fun hasNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 33) return true
         return ContextCompat.checkSelfPermission(
@@ -163,4 +204,5 @@ object OpenmiNotifications {
     const val EXTRA_CONVERSATION_ID = "com.minetallest.openmi.extra.CONVERSATION_ID"
     private const val AGENT_DONE_NOTIF_ID = 4210
     private const val AGENT_APPROVAL_NOTIF_ID = 4211
+    private const val AGENT_QUESTION_NOTIF_ID = 4212
 }

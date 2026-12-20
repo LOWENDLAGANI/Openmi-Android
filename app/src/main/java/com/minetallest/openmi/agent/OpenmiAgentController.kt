@@ -41,6 +41,14 @@ data class PendingCommandApproval(
     val deferred: CompletableDeferred<Boolean>,
 )
 
+data class PendingUserQuestion(
+    val conversationId: String,
+    val question: String,
+    val options: List<String>,
+    val allowCustom: Boolean,
+    val deferred: CompletableDeferred<String?>,
+)
+
 data class AgentRunFinishedEvent(
     val conversationId: String,
     val wasCancelled: Boolean,
@@ -49,8 +57,8 @@ data class AgentRunFinishedEvent(
 
 /**
  * Application-scoped controller that hosts the autonomous AI agent loop, active conversation ID,
- * todos, and command approval state so background runs survive Activity destruction, Back presses,
- * app switching, and Recents dismissal while the foreground service keeps the process alive.
+ * todos, command approval, and user question state so background runs survive Activity destruction,
+ * Back presses, app switching, and Recents dismissal while the foreground service keeps the process alive.
  */
 class OpenmiAgentController(
     private val store: SettingsStore,
@@ -61,6 +69,8 @@ class OpenmiAgentController(
     private val ensureForegroundService: () -> Unit = {},
     private val notifyBackgroundComplete: (convId: String, title: String, preview: String, isError: Boolean) -> Unit = { _, _, _, _ -> },
     private val notifyApprovalNeeded: (convId: String, command: String, reason: String) -> Unit = { _, _, _ -> },
+    private val notifyQuestionNeeded: (convId: String, question: String, options: List<String>) -> Unit = { _, _, _ -> },
+    private val cancelQuestionNotification: () -> Unit = {},
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val _activeConversationId = MutableStateFlow("")
@@ -80,6 +90,9 @@ class OpenmiAgentController(
 
     private val _pendingCommandApproval = MutableStateFlow<PendingCommandApproval?>(null)
     val pendingCommandApproval: StateFlow<PendingCommandApproval?> = _pendingCommandApproval.asStateFlow()
+
+    private val _pendingUserQuestion = MutableStateFlow<PendingUserQuestion?>(null)
+    val pendingUserQuestion: StateFlow<PendingUserQuestion?> = _pendingUserQuestion.asStateFlow()
 
     private val _isAppInForeground = MutableStateFlow(false)
     val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
@@ -101,6 +114,7 @@ class OpenmiAgentController(
     private var agentJob: Job? = null
 
     private val commandApprovalMutex = Mutex()
+    private val userQuestionMutex = Mutex()
     private val tokenRefreshMutex = Mutex()
 
     fun consumePendingAccountRefresh(): Boolean {
@@ -258,6 +272,46 @@ class OpenmiAgentController(
         current.deferred.complete(approved)
     }
 
+    suspend fun requestUserQuestion(
+        convId: String,
+        question: String,
+        options: List<String>,
+        allowCustom: Boolean,
+    ): String? = userQuestionMutex.withLock {
+        val deferred = CompletableDeferred<String?>()
+        val request = PendingUserQuestion(
+            conversationId = convId,
+            question = question,
+            options = options,
+            allowCustom = allowCustom,
+            deferred = deferred,
+        )
+        _pendingUserQuestion.value = request
+        val prevStatus = _statusText.value
+        _statusText.value = "Waiting for your answer"
+        if (!_isAppInForeground.value) {
+            notifyQuestionNeeded(convId, question, options)
+        }
+        try {
+            deferred.await()
+        } finally {
+            if (_pendingUserQuestion.value === request) {
+                _pendingUserQuestion.value = null
+            }
+            cancelQuestionNotification()
+            if (_isRunning.value && _statusText.value == "Waiting for your answer") {
+                _statusText.value = prevStatus.ifBlank { "Working…" }
+            }
+        }
+    }
+
+    fun resolveUserQuestion(answer: String?) {
+        val current = _pendingUserQuestion.value ?: return
+        _pendingUserQuestion.value = null
+        cancelQuestionNotification()
+        current.deferred.complete(answer?.trim()?.takeIf { it.isNotEmpty() })
+    }
+
     fun stopAgent() {
         val targetConvId = _runningConversationId.value ?: _activeConversationId.value
         val jobToCancel = agentJob
@@ -266,6 +320,11 @@ class OpenmiAgentController(
         _pendingCommandApproval.value?.let { pending ->
             _pendingCommandApproval.value = null
             pending.deferred.complete(false)
+        }
+        _pendingUserQuestion.value?.let { pending ->
+            _pendingUserQuestion.value = null
+            cancelQuestionNotification()
+            pending.deferred.complete(null)
         }
         shellEngine.cancelActiveCommand()
         _runningConversationId.value = null
@@ -456,6 +515,9 @@ class OpenmiAgentController(
                         workspaceDir = workspaceDir,
                         onLiveOutput = onLive,
                         confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
+                        askUser = { question, options, allowCustom ->
+                            requestUserQuestion(convId, question, options, allowCustom)
+                        },
                     )
                 }
             },

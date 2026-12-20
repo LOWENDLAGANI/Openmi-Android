@@ -16,7 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -35,6 +37,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -44,6 +47,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.agent.PendingCommandApproval
+import com.minetallest.openmi.agent.PendingUserQuestion
 import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
 import com.minetallest.openmi.data.DEFAULT_FREE_API_PRESETS
 import com.minetallest.openmi.data.FreeApiPreset
@@ -195,6 +199,13 @@ fun OpenmiRoot(
                                     pending = pending,
                                     onApprove = { vm.resolveCommandApproval(true) },
                                     onDeny = { vm.resolveCommandApproval(false) },
+                                )
+                            }
+                            vm.pendingUserQuestion?.let { pending ->
+                                AskUserDialog(
+                                    pending = pending,
+                                    onAnswer = { answer -> vm.resolveUserQuestion(answer) },
+                                    onDismiss = { vm.resolveUserQuestion(null) },
                                 )
                             }
                             vm.pendingDataConsentModel?.let { pendingModel ->
@@ -2029,6 +2040,102 @@ private fun CommandApprovalDialog(
                 ),
             ) {
                 Text("Run Command")
+            }
+        },
+    )
+}
+
+@Composable
+private fun AskUserDialog(
+    pending: PendingUserQuestion,
+    onAnswer: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var customAnswer by remember(pending) { mutableStateOf("") }
+    val showCustomInput = pending.allowCustom || pending.options.isEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Sym.HelpOutline, contentDescription = null, tint = cs.primary) },
+        title = { Text("Openmi asks") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = pending.question,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface,
+                )
+                if (pending.options.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pending.options.forEach { option ->
+                            Surface(
+                                onClick = { onAnswer(option) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                ) {
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = cs.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        Sym.ChevronRight,
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (showCustomInput) {
+                    OutlinedTextField(
+                        value = customAnswer,
+                        onValueChange = { customAnswer = it },
+                        placeholder = { Text("Type a custom answer…") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                val trimmed = customAnswer.trim()
+                                if (trimmed.isNotEmpty()) onAnswer(trimmed)
+                            },
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Skip")
+            }
+        },
+        confirmButton = {
+            if (showCustomInput) {
+                Button(
+                    onClick = { onAnswer(customAnswer.trim()) },
+                    enabled = customAnswer.isNotBlank(),
+                ) {
+                    Text("Send")
+                }
             }
         },
     )

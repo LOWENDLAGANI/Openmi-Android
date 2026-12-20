@@ -28,7 +28,7 @@ data class ToolExecutionOutput(
  * Autonomous tool executor for Openmi's Android AI agent.
  * Implements all tools declared by the live Openmi-cli `/functions/v1/chat` Edge Function
  * (`run_command`, `read_task_output`, `read_file`, `write_file`, `edit_file`, `delete_file`,
- * `move_file`, `list_dir`, `grep`, `glob`, `todo_write`, `memory_write`, `web_fetch`, plus `spawn_agent` (read-only explore only, handled by MainViewModel).
+ * `move_file`, `list_dir`, `grep`, `glob`, `todo_write`, `memory_write`, `web_fetch`, `ask_user`, plus `spawn_agent` (read-only explore only, handled by OpenmiAgentController).
  * Executes workspace/Linux tools directly and prompts for user confirmation before risky shell commands.
  */
 class OpenmiToolExecutor(
@@ -98,6 +98,7 @@ class OpenmiToolExecutor(
             "todo_write" -> "Tasks" to "${args["todos"]?.jsonArray?.size ?: 0} items"
             "memory_write" -> "Memory" to str("mode").ifBlank { "append" }
             "web_fetch" -> "Fetch" to str("url")
+            "ask_user" -> "Ask" to str("question").take(80)
             "spawn_agent" -> "Sub-agent" to "explore: " + str("prompt").take(60)
             else -> toolName to args.toString().take(120)
         }
@@ -109,6 +110,7 @@ class OpenmiToolExecutor(
         workspaceDir: File,
         onLiveOutput: (String) -> Unit = {},
         confirmCommand: (suspend (command: String, reason: String) -> Boolean)? = null,
+        askUser: (suspend (question: String, options: List<String>, allowCustom: Boolean) -> String?)? = null,
     ): ToolExecutionOutput = withContext(Dispatchers.IO) {
         workspaceDir.mkdirs()
         runCatching {
@@ -126,9 +128,11 @@ class OpenmiToolExecutor(
                 "todo_write" -> execTodoWrite(args)
                 "memory_write" -> execMemoryWrite(args)
                 "web_fetch" -> execWebFetch(args)
+                "ask_user" -> executeAskUser(args, onLiveOutput, askUser)
                 else -> ToolExecutionOutput("Tool '$toolName' is not supported in this build; use run_command instead.")
             }
         }.getOrElse { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
             ToolExecutionOutput("Error executing $toolName: ${err.message ?: err.javaClass.simpleName}", exitCode = 1)
         }
     }
@@ -645,6 +649,39 @@ class OpenmiToolExecutor(
             }
             sb.append('$')
             return Regex(sb.toString())
+        }
+
+        internal suspend fun executeAskUser(
+            args: JsonObject,
+            onLiveOutput: (String) -> Unit = {},
+            askUser: (suspend (question: String, options: List<String>, allowCustom: Boolean) -> String?)?,
+        ): ToolExecutionOutput {
+            val question = args["question"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            if (question.isBlank()) {
+                return ToolExecutionOutput("Error: question is required for ask_user.", exitCode = 1)
+            }
+            val options = runCatching {
+                args["options"]?.jsonArray?.mapNotNull { el ->
+                    el.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                }.orEmpty()
+            }.getOrDefault(emptyList())
+            val allowCustom = args["allow_custom"]?.jsonPrimitive?.booleanOrNull ?: true
+            if (askUser == null) {
+                return ToolExecutionOutput(
+                    "user dismissed prompt or non-interactive environment (no answer provided)",
+                    exitCode = 0,
+                )
+            }
+            val answer = askUser(question, options, allowCustom)?.trim()
+            return if (!answer.isNullOrEmpty()) {
+                onLiveOutput("Selected: $answer")
+                ToolExecutionOutput("user selected: $answer", exitCode = 0)
+            } else {
+                ToolExecutionOutput(
+                    "user dismissed prompt or non-interactive environment (no answer provided)",
+                    exitCode = 0,
+                )
+            }
         }
     }
 }

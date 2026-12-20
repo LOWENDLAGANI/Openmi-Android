@@ -52,6 +52,12 @@ class OpenmiApp : Application() {
             notifyApprovalNeeded = { convId, command, reason ->
                 OpenmiNotifications.showAgentApprovalNeeded(this, convId, command, reason)
             },
+            notifyQuestionNeeded = { convId, question, options ->
+                OpenmiNotifications.showAgentQuestionNeeded(this, convId, question, options)
+            },
+            cancelQuestionNotification = {
+                OpenmiNotifications.cancelAgentQuestionNotification(this)
+            },
         )
     }
 }

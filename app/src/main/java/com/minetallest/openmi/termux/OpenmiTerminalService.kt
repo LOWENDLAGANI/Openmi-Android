@@ -48,6 +48,7 @@ class OpenmiTerminalService : Service() {
     private var agentRunning: Boolean = false
     private var agentStatusText: String = ""
     private var agentNeedsApproval: Boolean = false
+    private var agentNeedsAnswer: Boolean = false
     private var agentConversationId: String? = null
 
     private val _sessions = MutableStateFlow<List<TerminalSession>>(emptyList())
@@ -122,6 +123,7 @@ class OpenmiTerminalService : Service() {
             agentRunning = app.agentController.isRunning.value
             agentStatusText = app.agentController.statusText.value
             agentNeedsApproval = app.agentController.pendingCommandApproval.value != null
+            agentNeedsAnswer = app.agentController.pendingUserQuestion.value != null
             agentConversationId = app.agentController.runningConversationId.value
         }
         val notification = buildNotification(0)
@@ -137,13 +139,15 @@ class OpenmiTerminalService : Service() {
                     app.agentController.isRunning,
                     app.agentController.statusText,
                     app.agentController.pendingCommandApproval,
+                    app.agentController.pendingUserQuestion,
                     app.agentController.runningConversationId,
-                ) { running, status, approval, convId ->
-                    AgentNotifState(running, status, approval != null, convId)
+                ) { running, status, approval, question, convId ->
+                    AgentNotifState(running, status, approval != null, question != null, convId)
                 }.collect { st ->
                     agentRunning = st.running
                     agentStatusText = st.statusText
                     agentNeedsApproval = st.needsApproval
+                    agentNeedsAnswer = st.needsAnswer
                     agentConversationId = st.convId
                     syncWakeLock()
                     updateNotification()
@@ -156,6 +160,7 @@ class OpenmiTerminalService : Service() {
         val running: Boolean,
         val statusText: String,
         val needsApproval: Boolean,
+        val needsAnswer: Boolean,
         val convId: String?,
     )
 
@@ -316,6 +321,7 @@ class OpenmiTerminalService : Service() {
         }
         val title = when {
             agentNeedsApproval -> "Openmi AI · Approval Needed"
+            agentNeedsAnswer -> "Openmi AI · Question"
             agentRunning -> "Openmi AI · Running"
             else -> "Openmi Linux"
         }

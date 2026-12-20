@@ -2096,6 +2096,7 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                                 tool.timedOut -> Sym.Timer
                                 tool.toolName == "run_command" -> Sym.Terminal
                                 tool.toolName == "spawn_agent" -> Sym.TravelExplore
+                                tool.toolName == "ask_user" -> Sym.HelpOutline
                                 else -> Sym.Build
                             },
                             null,
@@ -2120,6 +2121,7 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                     tool.isRunning && tool.toolName == "run_command" && tool.timeoutSec > 0 -> "${elapsedSec}s/${tool.timeoutSec}s"
                     tool.isRunning && tool.toolName == "spawn_agent" ->
                         "${tool.progressLog.lines().count { it.isNotBlank() }} steps"
+                    tool.isRunning && tool.toolName == "ask_user" -> "waiting"
                     tool.isRunning -> "…"
                     tool.timedOut -> "timeout"
                     tool.exitCode != null && tool.exitCode != 0 -> "exit ${tool.exitCode}"
