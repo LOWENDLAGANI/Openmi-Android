@@ -555,6 +555,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         messages: List<JsonObject>,
         reasoningEffort: String = "auto",
         allowedTools: List<String>? = null,
+        extraTools: List<JsonObject> = emptyList(),
     ): JsonObject {
         val effort = normalizeReasoningEffort(reasoningEffort)
         return buildJsonObject {
@@ -564,6 +565,9 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             }
             if (allowedTools != null) {
                 putJsonArray("allowed_tools") { allowedTools.forEach { add(it) } }
+            }
+            if (extraTools.isNotEmpty()) {
+                putJsonArray("tools") { extraTools.forEach { add(it) } }
             }
             putJsonArray("messages") { messages.forEach { add(it) } }
         }
@@ -575,9 +579,10 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         messages: List<JsonObject>,
         reasoningEffort: String = "auto",
         allowedTools: List<String>? = null,
+        extraTools: List<JsonObject> = emptyList(),
         onEvent: suspend (ChatStreamEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val payload = buildChatPayload(model, messages, reasoningEffort, allowedTools).toString()
+        val payload = buildChatPayload(model, messages, reasoningEffort, allowedTools, extraTools).toString()
         var queueTicket: String? = null
         var handoffCount = 0
         var rateLimitAttempt = 0

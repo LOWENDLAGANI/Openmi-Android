@@ -194,6 +194,22 @@ fun OpenmiRoot(
                                     onDismiss = { vm.showAdminUnlockDialog = false },
                                 )
                             }
+                            if (vm.showSwarmSheet) {
+                                val swarmSession by vm.agentController.swarmController.session.collectAsState()
+                                SwarmBoardSheet(
+                                    session = swarmSession,
+                                    onPostNote = { vm.postSwarmUserNote(it) },
+                                    onWatchAgent = { agent ->
+                                        vm.haptic(H.LIGHT)
+                                        vm.openLiveView(agent)
+                                    },
+                                    onStopSwarm = {
+                                        vm.haptic(H.WARNING)
+                                        vm.stopAgent()
+                                    },
+                                    onDismiss = { vm.showSwarmSheet = false },
+                                )
+                            }
                             vm.pendingCommandApproval?.let { pending ->
                                 CommandApprovalDialog(
                                     pending = pending,
@@ -483,6 +499,27 @@ private fun MainShell(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = vm.overlay == OverlayScreen.LIVE_VIEW,
+            enter = slideInVertically(spOffset) { it / 6 } + fadeIn(fx),
+            exit = slideOutVertically(spOffset) { it / 6 } + fadeOut(fx),
+        ) {
+            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                Surface(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { scaleX = backScale; scaleY = backScale },
+                    color = Color(0xFF0B0F17),
+                ) {
+                    LiveViewScreen(
+                        vm = vm,
+                        initialFocusAgent = vm.liveViewFocusAgent,
+                        onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
+                    )
                 }
             }
         }

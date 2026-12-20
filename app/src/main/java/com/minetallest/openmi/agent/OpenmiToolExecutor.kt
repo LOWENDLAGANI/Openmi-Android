@@ -100,6 +100,15 @@ class OpenmiToolExecutor(
             "web_fetch" -> "Fetch" to str("url")
             "ask_user" -> "Ask" to str("question").take(80)
             "spawn_agent" -> "Sub-agent" to "explore: " + str("prompt").take(60)
+            SwarmSpec.TOOL_SET_TITLE -> "Swarm Title" to str("title").take(60)
+            SwarmSpec.TOOL_SPAWN_WORKER -> {
+                val role = str("role").ifBlank { "worker" }
+                val name = str("name").ifBlank { "worker" }
+                "Spawn @$name" to "[$role] " + str("brief").take(60)
+            }
+            SwarmSpec.TOOL_POST_BOARD -> "Swarm Board" to str("message").take(70)
+            SwarmSpec.TOOL_READ_BOARD -> "Read Board" to "recent posts"
+            SwarmSpec.TOOL_STATUS -> "Swarm Status" to "roster"
             else -> toolName to args.toString().take(120)
         }
     }
@@ -111,17 +120,21 @@ class OpenmiToolExecutor(
         onLiveOutput: (String) -> Unit = {},
         confirmCommand: (suspend (command: String, reason: String) -> Boolean)? = null,
         askUser: (suspend (question: String, options: List<String>, allowCustom: Boolean) -> String?)? = null,
+        liveView: LiveViewController? = null,
+        agentName: String = "coordinator",
+        agentRole: SwarmRole = SwarmRole.COORDINATOR,
+        agentColorArgb: Long = SwarmSpec.colorForIndex(0),
     ): ToolExecutionOutput = withContext(Dispatchers.IO) {
         workspaceDir.mkdirs()
         runCatching {
             when (toolName) {
                 "run_command" -> execRunCommand(args, workspaceDir, onLiveOutput, confirmCommand)
                 "read_task_output" -> ToolExecutionOutput(shellEngine.readBackgroundTask(args.str("task_id")))
-                "read_file" -> execReadFile(args, workspaceDir)
-                "write_file" -> execWriteFile(args, workspaceDir)
-                "edit_file" -> execEditFile(args, workspaceDir)
-                "delete_file" -> execDeleteFile(args, workspaceDir)
-                "move_file" -> execMoveFile(args, workspaceDir)
+                "read_file" -> execReadFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                "write_file" -> execWriteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                "edit_file" -> execEditFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                "delete_file" -> execDeleteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                "move_file" -> execMoveFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
                 "list_dir" -> execListDir(args, workspaceDir)
                 "grep" -> execGrep(args, workspaceDir)
                 "glob" -> execGlob(args, workspaceDir)
@@ -183,13 +196,21 @@ class OpenmiToolExecutor(
         return ToolExecutionOutput(out, exitCode = res.exitCode, timedOut = res.timedOut)
     }
 
-    private fun execReadFile(args: JsonObject, workspaceDir: File): ToolExecutionOutput {
+    private fun execReadFile(
+        args: JsonObject,
+        workspaceDir: File,
+        liveView: LiveViewController?,
+        agentName: String,
+        agentRole: SwarmRole,
+        agentColorArgb: Long,
+    ): ToolExecutionOutput {
         val file = resolvePath(workspaceDir, args.str("path"))
         if (!file.exists()) return ToolExecutionOutput("Error: File not found: ${file.path}", exitCode = 1)
         if (file.isDirectory) return ToolExecutionOutput("Error: Path is a directory: ${file.path}", exitCode = 1)
         val lines = file.readLines()
         val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
         val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 400).coerceIn(1, 1000)
+        liveView?.onFileRead(agentName, agentRole, agentColorArgb, file, workspaceDir, offset)
         val slice = lines.drop(offset - 1).take(limit)
         val formatted = slice.mapIndexed { idx, line -> "${offset + idx}: $line" }.joinToString("\n")
         val rangeLabel = if (slice.isEmpty()) "0 lines of ${lines.size}" else "lines $offset..${offset + slice.size - 1} of ${lines.size}"
@@ -197,15 +218,41 @@ class OpenmiToolExecutor(
         return ToolExecutionOutput("$header\n${OpenmiShellEngine.capOutput(formatted)}", exitCode = 0)
     }
 
-    private fun execWriteFile(args: JsonObject, workspaceDir: File): ToolExecutionOutput {
+    private fun execWriteFile(
+        args: JsonObject,
+        workspaceDir: File,
+        liveView: LiveViewController?,
+        agentName: String,
+        agentRole: SwarmRole,
+        agentColorArgb: Long,
+    ): ToolExecutionOutput {
         val file = resolvePath(workspaceDir, args.str("path"))
         val content = args.str("content")
+        val existed = file.exists() && file.isFile
+        val beforeText = if (existed) runCatching { file.readText() }.getOrNull() else null
         file.parentFile?.mkdirs()
         file.writeText(content)
+        liveView?.onFileWriteOrEdit(
+            agentName = agentName,
+            role = agentRole,
+            colorArgb = agentColorArgb,
+            file = file,
+            workspaceDir = workspaceDir,
+            beforeText = beforeText,
+            afterText = content,
+            isNewFile = !existed,
+        )
         return ToolExecutionOutput("Wrote ${content.length} chars to ${file.relativeToOrSelf(workspaceDir).path}", exitCode = 0)
     }
 
-    private fun execEditFile(args: JsonObject, workspaceDir: File): ToolExecutionOutput {
+    private fun execEditFile(
+        args: JsonObject,
+        workspaceDir: File,
+        liveView: LiveViewController?,
+        agentName: String,
+        agentRole: SwarmRole,
+        agentColorArgb: Long,
+    ): ToolExecutionOutput {
         val file = resolvePath(workspaceDir, args.str("path"))
         if (!file.exists()) return ToolExecutionOutput("Error: File not found: ${file.path}", exitCode = 1)
         val oldStr = args.str("old_string")
@@ -220,22 +267,56 @@ class OpenmiToolExecutor(
         }
         val updated = if (replaceAll) content.replace(oldStr, newStr) else content.replaceFirst(oldStr, newStr)
         file.writeText(updated)
+        liveView?.onFileWriteOrEdit(
+            agentName = agentName,
+            role = agentRole,
+            colorArgb = agentColorArgb,
+            file = file,
+            workspaceDir = workspaceDir,
+            beforeText = content,
+            afterText = updated,
+            isNewFile = false,
+        )
         return ToolExecutionOutput("Updated ${file.relativeToOrSelf(workspaceDir).path} ($count replacement${if (count == 1) "" else "s"}).", exitCode = 0)
     }
 
-    private fun execDeleteFile(args: JsonObject, workspaceDir: File): ToolExecutionOutput {
+    private fun execDeleteFile(
+        args: JsonObject,
+        workspaceDir: File,
+        liveView: LiveViewController?,
+        agentName: String,
+        agentRole: SwarmRole,
+        agentColorArgb: Long,
+    ): ToolExecutionOutput {
         val file = resolvePath(workspaceDir, args.str("path"))
         if (!file.exists()) return ToolExecutionOutput("File already absent: ${file.path}", exitCode = 0)
         val ok = file.deleteRecursively()
+        if (ok) liveView?.onFileDeleted(agentName, agentRole, agentColorArgb, file, workspaceDir)
         return ToolExecutionOutput(if (ok) "Deleted ${file.relativeToOrSelf(workspaceDir).path}" else "Failed to delete ${file.path}", exitCode = if (ok) 0 else 1)
     }
 
-    private fun execMoveFile(args: JsonObject, workspaceDir: File): ToolExecutionOutput {
+    private fun execMoveFile(
+        args: JsonObject,
+        workspaceDir: File,
+        liveView: LiveViewController?,
+        agentName: String,
+        agentRole: SwarmRole,
+        agentColorArgb: Long,
+    ): ToolExecutionOutput {
         val from = resolvePath(workspaceDir, args.str("from"))
         val to = resolvePath(workspaceDir, args.str("to"))
         if (!from.exists()) return ToolExecutionOutput("Error: Source not found: ${from.path}", exitCode = 1)
         to.parentFile?.mkdirs()
         val ok = from.renameTo(to)
+        if (ok) {
+            liveView?.onFileDeleted(agentName, agentRole, agentColorArgb, from, workspaceDir)
+            if (to.isFile) {
+                val text = runCatching { to.readText() }.getOrNull()
+                if (text != null) {
+                    liveView?.onFileWriteOrEdit(agentName, agentRole, agentColorArgb, to, workspaceDir, null, text, isNewFile = true)
+                }
+            }
+        }
         return ToolExecutionOutput(if (ok) "Moved ${from.name} -> ${to.relativeToOrSelf(workspaceDir).path}" else "Failed to move file", exitCode = if (ok) 0 else 1)
     }
 

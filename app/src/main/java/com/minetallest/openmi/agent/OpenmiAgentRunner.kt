@@ -87,8 +87,8 @@ class OpenmiAgentRunner(
         hooks: AgentHooks,
     ): String {
         val allowed = cfg.allowedTools
-        if (allowed != null && tc.toolName !in allowed) {
-            val msg = "Tool ${tc.toolName} is not allowed for explore sub-agents"
+        if (allowed != null && tc.toolName !in allowed && tc.toolName !in SwarmSpec.ALL_SWARM_TOOLS) {
+            val msg = "Tool ${tc.toolName} is not allowed for this sub-agent"
             hooks.onToolDone(tc, ToolExecutionOutput(msg, exitCode = 1), 0L)
             return msg
         }

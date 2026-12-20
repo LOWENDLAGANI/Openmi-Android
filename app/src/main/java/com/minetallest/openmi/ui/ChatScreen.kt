@@ -111,6 +111,8 @@ fun ChatScreen(
     val s by vm.settings.collectAsState()
     val session by vm.session.collectAsState()
     val convs by vm.conversations.collectAsState()
+    val swarmSession by vm.agentController.swarmController.session.collectAsState()
+    val liveState by vm.agentController.liveViewController.state.collectAsState()
     val activeConv = remember(convs, vm.activeConversationId) {
         convs.firstOrNull { it.id == vm.activeConversationId } ?: convs.firstOrNull()
     }
@@ -584,6 +586,66 @@ fun ChatScreen(
                         }
                     }
 
+                    // Swarm Board badge button (when a swarm is active or has history)
+                    if (swarmSession.hasContent) {
+                        Surface(
+                            onClick = {
+                                vm.haptic(H.LIGHT)
+                                vm.showSwarmSheet = true
+                            },
+                            shape = Pill,
+                            color = if (swarmSession.isActive) cs.primaryContainer else cs.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, if (swarmSession.isActive) cs.primary.copy(alpha = 0.5f) else cs.outlineVariant.copy(alpha = 0.4f)),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    Sym.Hive,
+                                    contentDescription = "Swarm Board",
+                                    tint = if (swarmSession.isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    "${swarmSession.members.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (swarmSession.isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    // Live View theater button (pulses green when agent/swarm is actively running)
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .springClick(CircleShape) {
+                                vm.haptic(H.LIGHT)
+                                vm.openLiveView()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Sym.Visibility,
+                            contentDescription = "Live View",
+                            tint = if (liveState.isLive) Color(0xFF34D399) else cs.onSurface,
+                            modifier = Modifier.size(21.dp),
+                        )
+                        if (liveState.isLive) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 6.dp, end = 6.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF34D399)),
+                            )
+                        }
+                    }
+
                     // New Chat button
                     Box(
                         Modifier
@@ -992,6 +1054,101 @@ fun ChatScreen(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        vm.haptic(H.SELECTION)
+                                        vm.swarmModeEnabled = !vm.swarmModeEnabled
+                                    },
+                                    shape = Pill,
+                                    color = if (vm.swarmModeEnabled) cs.primaryContainer else cs.surfaceContainerHighest.copy(alpha = 0.65f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (vm.swarmModeEnabled) cs.primary.copy(alpha = 0.6f) else cs.outlineVariant.copy(alpha = 0.35f),
+                                    ),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            Sym.Hive,
+                                            contentDescription = "Swarm Mode",
+                                            tint = if (vm.swarmModeEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            if (vm.swarmModeEnabled) "Swarm ON" else "Swarm",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (vm.swarmModeEnabled) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (vm.swarmModeEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+
+                                if (swarmSession.hasContent) {
+                                    Surface(
+                                        onClick = {
+                                            vm.haptic(H.LIGHT)
+                                            vm.showSwarmSheet = true
+                                        },
+                                        shape = Pill,
+                                        color = cs.secondaryContainer.copy(alpha = 0.7f),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Sym.Forum, null, tint = cs.onSecondaryContainer, modifier = Modifier.size(13.dp))
+                                            Text(
+                                                "Board (${swarmSession.board.size})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSecondaryContainer,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (liveState.isLive || liveState.files.isNotEmpty()) {
+                                    Surface(
+                                        onClick = {
+                                            vm.haptic(H.LIGHT)
+                                            vm.openLiveView()
+                                        },
+                                        shape = Pill,
+                                        color = if (liveState.isLive) Color(0xFF064E3B) else cs.surfaceContainerHighest.copy(alpha = 0.7f),
+                                        border = if (liveState.isLive) BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.7f)) else null,
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                Sym.Visibility,
+                                                null,
+                                                tint = if (liveState.isLive) Color(0xFF6EE7B7) else cs.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                if (liveState.isLive) "Watch Live" else "Live View",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (liveState.isLive) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (liveState.isLive) Color(0xFF6EE7B7) else cs.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
                                     .padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1042,7 +1199,11 @@ fun ChatScreen(
                                         Box(contentAlignment = Alignment.CenterStart) {
                                             if (input.isEmpty()) {
                                                 Text(
-                                                    if (staged.isNotEmpty()) "Add a message…" else "Ask Openmi",
+                                                    when {
+                                                        vm.swarmModeEnabled -> "Describe a Swarm mission…"
+                                                        staged.isNotEmpty() -> "Add a message…"
+                                                        else -> "Ask Openmi or /swarm…"
+                                                    },
                                                     style = MaterialTheme.typography.bodyLarge,
                                                     color = cs.onSurfaceVariant.copy(alpha = 0.78f),
                                                     maxLines = 1,

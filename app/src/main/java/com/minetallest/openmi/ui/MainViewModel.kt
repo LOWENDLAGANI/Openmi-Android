@@ -43,7 +43,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 enum class MainTab { CHAT, TERMINAL, WORKSPACE, SETTINGS }
-enum class OverlayScreen { NONE, PLANS, RECEIPT, ADMIN, ABOUT }
+enum class OverlayScreen { NONE, PLANS, RECEIPT, ADMIN, ABOUT, LIVE_VIEW }
 enum class H { LIGHT, MEDIUM, HEAVY, SELECTION, SUCCESS, WARNING, ERROR }
 
 private val HAPTICS = mapOf(
@@ -103,6 +103,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showSearchSheet by mutableStateOf(false)
     var showNotificationsSheet by mutableStateOf(false)
     var showAdminUnlockDialog by mutableStateOf(false)
+    var showSwarmSheet by mutableStateOf(false)
+    var swarmModeEnabled by mutableStateOf(false)
+    var liveViewFocusAgent by mutableStateOf<String?>(null)
+
+    fun openLiveView(agentName: String? = null) {
+        liveViewFocusAgent = agentName
+        showSwarmSheet = false
+        overlay = OverlayScreen.LIVE_VIEW
+    }
+
+    fun postSwarmUserNote(note: String) {
+        val clean = note.trim()
+        if (clean.isEmpty()) return
+        agentController.swarmController.postToBoard(
+            author = "user",
+            content = clean,
+            kind = com.minetallest.openmi.agent.SwarmPostKind.USER,
+        )
+        haptic(H.LIGHT)
+    }
     var pendingCommandApproval by mutableStateOf<PendingCommandApproval?>(agentController.pendingCommandApproval.value)
         private set
 
@@ -1595,15 +1615,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendMessage(prompt: String, skipConsentCheck: Boolean = false) {
-        val clean = prompt.trim()
+        val cleanRaw = prompt.trim()
         val staged = pendingChatAttachments
-        if ((clean.isBlank() && staged.isEmpty()) || isAgentRunning) return
+        if ((cleanRaw.isBlank() && staged.isEmpty()) || isAgentRunning) return
+
+        // Handle `/swarm` command (e.g. `/swarm build a login page` or `/swarm` to toggle/open board)
+        val isSlashSwarm = cleanRaw.equals("/swarm", ignoreCase = true) ||
+            cleanRaw.startsWith("/swarm ", ignoreCase = true) ||
+            cleanRaw.startsWith("/swarm\n", ignoreCase = true)
+        if (cleanRaw.equals("/swarm", ignoreCase = true) && staged.isEmpty()) {
+            haptic(H.SELECTION)
+            if (agentController.swarmController.session.value.hasContent) {
+                showSwarmSheet = true
+            } else {
+                swarmModeEnabled = !swarmModeEnabled
+                showToast(if (swarmModeEnabled) "Swarm mode ON · parallel agents ready" else "Swarm mode OFF")
+            }
+            return
+        }
+        val effectiveSwarm = swarmModeEnabled || isSlashSwarm
+        val clean = if (isSlashSwarm) cleanRaw.removePrefix("/swarm").removePrefix("/SWARM").trim() else cleanRaw
+        if (clean.isBlank() && staged.isEmpty()) return
 
         val activeModel = activeModelInfo()
         if (!skipConsentCheck && activeModel != null && activeModel.requiresDataConsent && !activeModel.dataConsentAccepted) {
             haptic(H.WARNING)
             pendingDataConsentModel = activeModel
-            pendingDataConsentPrompt = clean
+            pendingDataConsentPrompt = cleanRaw
             dataConsentError = null
             return
         }
@@ -1621,7 +1659,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             role = "user",
-            content = clean,
+            content = if (isSlashSwarm) "/swarm $clean" else clean,
             attachments = staged,
         )
         pendingChatAttachments = emptyList()
@@ -1653,6 +1691,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             reasoningEffort = reasoningEffort,
             supportsVision = supportsVision,
             maxImagesInHistory = maxImagesInHistory,
+            swarmMode = effectiveSwarm,
         )
     }
 

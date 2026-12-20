@@ -28,6 +28,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -102,6 +104,9 @@ class OpenmiAgentController(
 
     private val _runFinishedEvents = MutableSharedFlow<AgentRunFinishedEvent>(extraBufferCapacity = 8)
     val runFinishedEvents: SharedFlow<AgentRunFinishedEvent> = _runFinishedEvents.asSharedFlow()
+
+    val swarmController = SwarmController()
+    val liveViewController = LiveViewController()
 
     @Volatile
     var hasPendingAccountRefresh: Boolean = false
@@ -330,6 +335,8 @@ class OpenmiAgentController(
             pending.deferred.complete(null)
         }
         shellEngine.cancelActiveCommand()
+        swarmController.finishSwarm(wasCancelled = true)
+        liveViewController.onRunFinished()
         _runningConversationId.value = null
         _isRunning.value = false
         _statusText.value = ""
@@ -357,6 +364,7 @@ class OpenmiAgentController(
         reasoningEffort: String,
         supportsVision: Boolean,
         maxImagesInHistory: Int,
+        swarmMode: Boolean = false,
     ) {
         if (_isRunning.value) return
         ensureForegroundService()
@@ -364,7 +372,7 @@ class OpenmiAgentController(
         _activeConversationId.value = convId
         _runningConversationId.value = convId
         _isRunning.value = true
-        _statusText.value = "Thinking…"
+        _statusText.value = if (swarmMode) "Initializing Swarm…" else "Thinking…"
 
         lateinit var launchedJob: Job
         launchedJob = scope.launch {
@@ -378,6 +386,7 @@ class OpenmiAgentController(
                     reasoningEffort = reasoningEffort,
                     supportsVision = supportsVision,
                     maxImagesInHistory = maxImagesInHistory,
+                    swarmMode = swarmMode,
                 )
             } catch (e: CancellationException) {
                 wasCancelled = true
@@ -391,6 +400,8 @@ class OpenmiAgentController(
                 )
                 updateConversation(convId, persist = true) { c -> c.copy(messages = c.messages + errMsg) }
             } finally {
+                if (swarmMode) swarmController.finishSwarm(wasCancelled = wasCancelled)
+                liveViewController.onRunFinished()
                 if (agentJob === launchedJob) {
                     agentJob = null
                     _runningConversationId.value = null
@@ -437,13 +448,33 @@ class OpenmiAgentController(
         reasoningEffort: String,
         supportsVision: Boolean,
         maxImagesInHistory: Int,
+        swarmMode: Boolean = false,
     ): String? {
+        val currentConv = store.conversations.value.firstOrNull { it.id == convId } ?: return null
+        val leadName = if (swarmMode) "coordinator" else "openmi"
+        val leadColor = SwarmSpec.colorForIndex(0)
+        liveViewController.onRunStarted(workspaceDir, agentName = leadName, colorArgb = leadColor)
+        if (swarmMode) {
+            swarmController.startSwarm(
+                title = currentConv.title.ifBlank { "Agent Swarm" },
+                modelId = modelId,
+            )
+        }
+
         val wireMessages = mutableListOf<JsonObject>()
+        val sysPrompt = buildString {
+            append(toolExecutor.buildRuntimeSystemContext(workspaceDir))
+            append("\n\n")
+            append(SubAgents.MAIN_AGENT_HINT)
+            if (swarmMode) {
+                append("\n\n")
+                append(SwarmSpec.coordinatorSystemPrompt())
+            }
+        }
         wireMessages += buildJsonObject {
             put("role", "system")
-            put("content", toolExecutor.buildRuntimeSystemContext(workspaceDir) + "\n\n" + SubAgents.MAIN_AGENT_HINT)
+            put("content", sysPrompt)
         }
-        val currentConv = store.conversations.value.firstOrNull { it.id == convId } ?: return null
         val recentMsgs = currentConv.messages.takeLast(30)
 
         // Prioritize keeping full base64 images on the newest user messages within the plan image cap
@@ -496,41 +527,110 @@ class OpenmiAgentController(
             )
         }
 
+        val coordinatorExtraTools = if (swarmMode) SwarmSpec.coordinatorToolSchemas() else emptyList()
+        val parallelSet = if (swarmMode) {
+            setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
+        } else {
+            setOf("spawn_agent")
+        }
+
         val runner = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
-                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, onEvent)
+                api.streamChat(
+                    accessToken = validAccessToken(),
+                    model = modelId,
+                    messages = msgs,
+                    reasoningEffort = reasoningEffort,
+                    allowedTools = allowed,
+                    extraTools = coordinatorExtraTools,
+                    onEvent = onEvent,
+                )
             },
             executeTool = { tc, onLive ->
-                if (tc.toolName == "spawn_agent") {
-                    runExploreSubAgent(tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
-                        updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                            m.copy(
-                                tools = m.tools.map { t ->
-                                    if (t.callId == tc.callId) t.copy(progressLog = (t.progressLog + line + "\n").takeLast(6000)) else t
-                                },
-                            )
+                when (tc.toolName) {
+                    "spawn_agent" -> {
+                        runExploreSubAgent(tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.copy(
+                                    tools = m.tools.map { t ->
+                                        if (t.callId == tc.callId) t.copy(progressLog = (t.progressLog + line + "\n").takeLast(6000)) else t
+                                    },
+                                )
+                            }
                         }
                     }
-                } else {
-                    toolExecutor.execute(
-                        toolName = tc.toolName,
-                        args = tc.arguments,
-                        workspaceDir = workspaceDir,
-                        onLiveOutput = onLive,
-                        confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
-                        askUser = { question, options, allowCustom ->
-                            requestUserQuestion(convId, question, options, allowCustom)
-                        },
-                    )
+                    SwarmSpec.TOOL_SET_TITLE -> {
+                        val title = tc.arguments["title"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                        swarmController.setTitle(title)
+                        ToolExecutionOutput("Swarm title set to: $title", exitCode = 0)
+                    }
+                    SwarmSpec.TOOL_POST_BOARD -> {
+                        val msg = tc.arguments["message"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                        val kind = when (tc.arguments["kind"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
+                            "brief" -> SwarmPostKind.BRIEF
+                            "finding" -> SwarmPostKind.FINDING
+                            "verdict" -> SwarmPostKind.VERDICT
+                            else -> SwarmPostKind.UPDATE
+                        }
+                        if (msg.isBlank()) {
+                            ToolExecutionOutput("Error: message is required.", exitCode = 1)
+                        } else {
+                            swarmController.postToBoard(author = "coordinator", content = msg, kind = kind)
+                            ToolExecutionOutput("Posted to Swarm Board.", exitCode = 0)
+                        }
+                    }
+                    SwarmSpec.TOOL_READ_BOARD -> {
+                        val limit = tc.arguments["limit"]?.jsonPrimitive?.intOrNull ?: 20
+                        ToolExecutionOutput(swarmController.formatBoardForAgent(limit), exitCode = 0)
+                    }
+                    SwarmSpec.TOOL_STATUS -> {
+                        ToolExecutionOutput(swarmController.formatStatusForAgent(), exitCode = 0)
+                    }
+                    SwarmSpec.TOOL_SPAWN_WORKER -> {
+                        runSwarmWorker(
+                            convId = convId,
+                            args = tc.arguments,
+                            workspaceDir = workspaceDir,
+                            modelId = modelId,
+                            reasoningEffort = reasoningEffort,
+                        ) { line ->
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.copy(
+                                    tools = m.tools.map { t ->
+                                        if (t.callId == tc.callId) t.copy(progressLog = (t.progressLog + line + "\n").takeLast(6000)) else t
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        toolExecutor.execute(
+                            toolName = tc.toolName,
+                            args = tc.arguments,
+                            workspaceDir = workspaceDir,
+                            onLiveOutput = onLive,
+                            confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
+                            askUser = { question, options, allowCustom ->
+                                requestUserQuestion(convId, question, options, allowCustom)
+                            },
+                            liveView = liveViewController,
+                            agentName = leadName,
+                            agentRole = SwarmRole.COORDINATOR,
+                            agentColorArgb = leadColor,
+                        )
+                    }
                 }
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
-            parallelTools = setOf("spawn_agent"),
+            parallelTools = parallelSet,
+            maxParallel = if (swarmMode) SwarmSpec.MAX_PARALLEL_WORKERS else SubAgents.MAX_PARALLEL,
         )
         val liveBufs = mutableMapOf<String, StringBuilder>()
         val hooks = object : AgentHooks {
             override fun onThinking(text: String) {
-                if (_statusText.value != "Thinking…") _statusText.value = "Thinking…"
+                if (_statusText.value != "Thinking…") _statusText.value = if (swarmMode) "Swarm coordinating…" else "Thinking…"
+                liveViewController.onThinking(leadName, SwarmRole.COORDINATOR, leadColor, text)
+                if (swarmMode) swarmController.updateMember("coordinator", currentAction = "Coordinating…")
                 updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(thinking = m.thinking + text, queueNote = "") }
             }
 
@@ -562,6 +662,16 @@ class OpenmiAgentController(
 
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
                 _statusText.value = "Running $summary…"
+                liveViewController.onToolStarted(call.callId, leadName, SwarmRole.COORDINATOR, leadColor, call.toolName, summary, preview)
+                if (swarmMode) {
+                    val activePath = call.arguments["path"]?.jsonPrimitive?.contentOrNull
+                    swarmController.updateMember(
+                        name = "coordinator",
+                        currentAction = "$summary ${preview.take(40)}".trim(),
+                        activeFile = activePath,
+                        incrementTools = true,
+                    )
+                }
                 val cmdTimeoutSec = if (call.toolName == "run_command") {
                     val reqMs = call.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
                     (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
@@ -578,6 +688,7 @@ class OpenmiAgentController(
             }
 
             override fun onToolLive(callId: String, chunk: String) {
+                liveViewController.onToolLiveOutput(callId, chunk)
                 val buf = liveBufs.getOrPut(callId) { StringBuilder() }
                 buf.append(chunk)
                 val snapshot = buf.toString().takeLast(6000)
@@ -588,7 +699,8 @@ class OpenmiAgentController(
 
             override fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {
                 output.updatedTodos?.let { _activeTodos.value = it }
-                _statusText.value = "Thinking…"
+                liveViewController.onToolFinished(call.callId, output.resultText, output.exitCode)
+                _statusText.value = if (swarmMode) "Swarm coordinating…" else "Thinking…"
                 updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
                     m.copy(
                         tools = m.tools.map { t ->
@@ -654,6 +766,178 @@ class OpenmiAgentController(
         return finalError
     }
 
+    private suspend fun runSwarmWorker(
+        convId: String,
+        args: JsonObject,
+        workspaceDir: File,
+        modelId: String,
+        reasoningEffort: String,
+        onProgress: (String) -> Unit,
+    ): ToolExecutionOutput {
+        val rawName = args["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val brief = args["brief"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        if (brief.isBlank()) return ToolExecutionOutput("Error: brief is required for spawn_worker.", exitCode = 1)
+        val role = SwarmRole.fromWire(args["role"]?.jsonPrimitive?.contentOrNull)
+        val ownedFiles = SwarmSpec.parseFilesArg(args)
+        val member = swarmController.registerMember(
+            rawName = rawName,
+            role = role,
+            ownedFiles = ownedFiles,
+            modelId = modelId,
+            brief = brief,
+        )
+        val allowedTools = if (role == SwarmRole.RESEARCHER) SwarmSpec.RESEARCHER_TOOLS else SwarmSpec.WORKER_TOOLS
+        val workerExtraTools = SwarmSpec.workerToolSchemas()
+
+        val child = OpenmiAgentRunner(
+            stream = { msgs, allowed, onEvent ->
+                api.streamChat(
+                    accessToken = validAccessToken(),
+                    model = modelId,
+                    messages = msgs,
+                    reasoningEffort = reasoningEffort,
+                    allowedTools = allowed,
+                    extraTools = workerExtraTools,
+                    onEvent = onEvent,
+                )
+            },
+            executeTool = { tc, onLive ->
+                when (tc.toolName) {
+                    SwarmSpec.TOOL_POST_BOARD -> {
+                        val msg = tc.arguments["message"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                        val kind = when (tc.arguments["kind"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
+                            "finding" -> SwarmPostKind.FINDING
+                            "verdict" -> SwarmPostKind.VERDICT
+                            else -> SwarmPostKind.UPDATE
+                        }
+                        if (msg.isBlank()) {
+                            ToolExecutionOutput("Error: message is required.", exitCode = 1)
+                        } else {
+                            swarmController.postToBoard(author = member.name, content = msg, kind = kind)
+                            ToolExecutionOutput("Posted to Swarm Board as @${member.name}.", exitCode = 0)
+                        }
+                    }
+                    SwarmSpec.TOOL_READ_BOARD -> {
+                        val limit = tc.arguments["limit"]?.jsonPrimitive?.intOrNull ?: 15
+                        ToolExecutionOutput(swarmController.formatBoardForAgent(limit), exitCode = 0)
+                    }
+                    else -> {
+                        toolExecutor.execute(
+                            toolName = tc.toolName,
+                            args = tc.arguments,
+                            workspaceDir = workspaceDir,
+                            onLiveOutput = onLive,
+                            confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
+                            liveView = liveViewController,
+                            agentName = member.name,
+                            agentRole = role,
+                            agentColorArgb = member.colorArgb,
+                        )
+                    }
+                }
+            },
+            summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+        )
+
+        val swarmTitle = swarmController.session.value.title
+        val boardContext = swarmController.formatBoardForAgent(12)
+        val messages = listOf(
+            buildJsonObject {
+                put("role", "system")
+                put(
+                    "content",
+                    SwarmSpec.workerSystemPrompt(member.name, role, ownedFiles, swarmTitle) +
+                        "\n\n" + toolExecutor.buildRuntimeSystemContext(workspaceDir),
+                )
+            },
+            buildJsonObject {
+                put("role", "user")
+                put(
+                    "content",
+                    "Recent Swarm Board:\n$boardContext\n\nYour Assignment (@${member.name}):\n$brief",
+                )
+            },
+        )
+        val cfg = RunConfig(
+            allowedTools = allowedTools,
+            maxIterations = SwarmSpec.MAX_WORKER_ITERATIONS,
+            toolResultCap = SwarmSpec.MAX_WORKER_TOOL_RESULT_CHARS,
+            maxHistoryChars = SwarmSpec.MAX_WORKER_HISTORY_CHARS,
+            finalizeOnFailure = true,
+        )
+        val hooks = object : AgentHooks {
+            override fun onThinking(text: String) {
+                liveViewController.onThinking(member.name, role, member.colorArgb, text)
+            }
+
+            override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
+                val activePath = call.arguments["path"]?.jsonPrimitive?.contentOrNull
+                swarmController.updateMember(
+                    name = member.name,
+                    status = SwarmMemberStatus.WORKING,
+                    currentAction = "$summary ${preview.take(40)}".trim(),
+                    activeFile = activePath,
+                    incrementTools = true,
+                )
+                liveViewController.onToolStarted(
+                    callId = "${member.name}:${call.callId}",
+                    agentName = member.name,
+                    role = role,
+                    colorArgb = member.colorArgb,
+                    toolName = call.toolName,
+                    summary = summary,
+                    preview = preview,
+                )
+                onProgress("[@${member.name}] → $summary ${preview.take(90)}")
+            }
+
+            override fun onToolLive(callId: String, chunk: String) {
+                liveViewController.onToolLiveOutput("${member.name}:$callId", chunk)
+            }
+
+            override fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {
+                liveViewController.onToolFinished("${member.name}:${call.callId}", output.resultText, output.exitCode)
+            }
+
+            override fun onTurnUsage(done: ChatStreamEvent.Done) {
+                _turnUsageEvents.tryEmit(done)
+            }
+        }
+
+        val result = child.run(messages, cfg, hooks)
+        val summaryText = result.finalText.trim().ifBlank { "(completed with no text summary)" }
+        val finalStatus = if (result.error != null && result.finalText.isBlank()) SwarmMemberStatus.ERROR else SwarmMemberStatus.DONE
+        swarmController.updateMember(
+            name = member.name,
+            status = finalStatus,
+            currentAction = if (finalStatus == SwarmMemberStatus.ERROR) "Error: ${result.error?.take(60)}" else "Done",
+            requests = result.requests,
+            summary = summaryText.take(600),
+        )
+        // Auto-post concise completion update if worker didn't already post a verdict/update recently
+        val postedRecently = swarmController.session.value.board.takeLast(6).any { it.author == member.name }
+        if (!postedRecently) {
+            swarmController.postToBoard(
+                author = member.name,
+                content = summaryText.take(500),
+                kind = if (role == SwarmRole.VERIFIER) SwarmPostKind.VERDICT else SwarmPostKind.UPDATE,
+            )
+        }
+        val capped = if (summaryText.length > SwarmSpec.MAX_WORKER_SUMMARY_CHARS) {
+            summaryText.take(SwarmSpec.MAX_WORKER_SUMMARY_CHARS) + "\n…(truncated)"
+        } else summaryText
+        val out = buildString {
+            appendLine("[swarm:@${member.name} (${role.displayLabel}) result]")
+            append(capped)
+            if (result.error != null) append("\n\n(stopped early: ${result.error})")
+        }
+        return ToolExecutionOutput(
+            resultText = out,
+            exitCode = if (finalStatus == SwarmMemberStatus.ERROR) 1 else 0,
+            subAgentRequests = result.requests,
+        )
+    }
+
     private suspend fun runExploreSubAgent(
         args: JsonObject,
         workspaceDir: File,
@@ -666,11 +950,23 @@ class OpenmiAgentController(
             is SubAgents.SpawnRequest.Refused -> return ToolExecutionOutput(req.message, exitCode = 1)
             is SubAgents.SpawnRequest.Ok -> req
         }
+        val exploreColor = SwarmSpec.colorForIndex(2)
         val child = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
-                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, onEvent)
+                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, emptyList(), onEvent)
             },
-            executeTool = { tc, onLive -> toolExecutor.execute(tc.toolName, tc.arguments, workspaceDir, onLive) },
+            executeTool = { tc, onLive ->
+                toolExecutor.execute(
+                    toolName = tc.toolName,
+                    args = tc.arguments,
+                    workspaceDir = workspaceDir,
+                    onLiveOutput = onLive,
+                    liveView = liveViewController,
+                    agentName = "explore",
+                    agentRole = SwarmRole.RESEARCHER,
+                    agentColorArgb = exploreColor,
+                )
+            },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
         )
         val messages = listOf(
@@ -692,7 +988,12 @@ class OpenmiAgentController(
         )
         val progressHooks = object : AgentHooks {
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
+                liveViewController.onToolStarted("explore:${call.callId}", "explore", SwarmRole.RESEARCHER, exploreColor, call.toolName, summary, preview)
                 onProgress("→ $summary ${preview.take(100)}")
+            }
+
+            override fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {
+                liveViewController.onToolFinished("explore:${call.callId}", output.resultText, output.exitCode)
             }
 
             override fun onTurnUsage(done: ChatStreamEvent.Done) {
