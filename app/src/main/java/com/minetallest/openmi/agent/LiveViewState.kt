@@ -1,5 +1,6 @@
 package com.minetallest.openmi.agent
 
+import com.minetallest.openmi.data.ChatConversation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -96,7 +97,7 @@ data class LiveViewState(
     val totalCommands: Int = 0,
     val lastEventMs: Long = 0L,
 ) {
-    val activeFile: LiveFileSnapshot? get() = files[activeFilePath] ?: files.values.maxByOrNull { it.lastUpdatedMs }
+    val activeFile: LiveFileSnapshot? get() = files[activeFilePath] ?: sortedFiles.firstOrNull()
     val sortedFiles: List<LiveFileSnapshot>
         get() = files.values.sortedWith(
             compareByDescending<LiveFileSnapshot> { it.status == LiveFileStatus.EDITING || it.status == LiveFileStatus.CREATED }
@@ -403,8 +404,9 @@ class LiveViewController {
     ) {
         val rel = file.relativeToOrSelf(workspaceDir).path.replace('\\', '/')
         val lines = if (afterText.isEmpty()) emptyList() else afterText.split("\n")
-        val diff = LiveDiffEngine.compute(beforeText, afterText)
-        val focus = diff.firstChangedNewLine.coerceIn(1, lines.size.coerceAtLeast(1))
+        val hasDiffBase = isNewFile || beforeText != null
+        val diff = if (hasDiffBase) LiveDiffEngine.compute(beforeText, afterText) else null
+        val focus = (diff?.firstChangedNewLine ?: 1).coerceIn(1, lines.size.coerceAtLeast(1))
         val targetCol = lines.getOrNull(focus - 1)?.length?.coerceAtMost(64) ?: 0
         val now = System.currentTimeMillis()
         val seq = ++seqCounter
@@ -415,17 +417,18 @@ class LiveViewController {
                 fileName = file.name,
                 language = LiveDiffEngine.detectLanguage(file.name),
                 lines = lines,
-                diffLines = diff.lines,
-                addedCount = diff.addedCount,
-                removedCount = diff.removedCount,
+                diffLines = diff?.lines.orEmpty(),
+                addedCount = diff?.addedCount ?: 0,
+                removedCount = diff?.removedCount ?: 0,
                 status = if (isNewFile) LiveFileStatus.CREATED else LiveFileStatus.EDITING,
                 lastModifiedBy = agentName,
                 lastModifiedColorArgb = colorArgb,
                 focusLine = focus,
-                changedLineRange = diff.changedRange,
+                changedLineRange = diff?.changedRange,
                 editSequence = seq,
                 lastUpdatedMs = now,
             )
+            val actionSuffix = if (diff != null) " (+${diff.addedCount}/-${diff.removedCount})" else ""
             val cursor = LiveAgentCursor(
                 agentName = agentName,
                 role = role,
@@ -434,7 +437,7 @@ class LiveViewController {
                 targetLine = focus,
                 targetColumn = targetCol,
                 actionKind = LiveCursorAction.TYPING,
-                actionLabel = if (isNewFile) "Writing ${file.name}" else "Editing ${file.name}:$focus (+${diff.addedCount}/-${diff.removedCount})",
+                actionLabel = if (isNewFile) "Writing ${file.name}" else "Editing ${file.name}:$focus$actionSuffix",
                 clickPulseId = seq,
                 updatedAtMs = now,
             )
@@ -443,7 +446,7 @@ class LiveViewController {
                 agentColorArgb = colorArgb,
                 kind = "diff",
                 title = if (isNewFile) "Created $rel" else "Edited $rel",
-                detail = "+${diff.addedCount} / -${diff.removedCount} lines",
+                detail = if (diff != null) "+${diff.addedCount} / -${diff.removedCount} lines" else "${lines.size} lines updated",
                 isRunning = false,
                 exitCode = 0,
                 timestampMs = now,
@@ -606,7 +609,226 @@ class LiveViewController {
         }
     }
 
+    /**
+     * Automatically loads files the AI already edited (from conversation tool history or recently
+     * modified files in [workspaceDir]) when Live View has no active file for this workspace.
+     * Safe to call on a background dispatcher; avoids clobbering live in-memory diffs.
+     */
+    fun hydrateFromHistoryOrWorkspace(
+        workspaceDir: File,
+        conversation: ChatConversation? = null,
+    ) {
+        val workspaceCanon = runCatching { workspaceDir.canonicalFile }.getOrDefault(workspaceDir)
+        val workspacePrefix = workspaceCanon.path + File.separator
+        val cur = _state.value
+
+        fun belongsToWorkspace(path: String): Boolean {
+            val canon = runCatching { File(path).canonicalPath }.getOrDefault(path)
+            return canon == workspaceCanon.path || canon.startsWith(workspacePrefix)
+        }
+
+        val matchingExisting = cur.files.values.filter { belongsToWorkspace(it.path) }
+        if (matchingExisting.isNotEmpty()) {
+            val currentActive = cur.files[cur.activeFilePath]
+            if (currentActive == null || !belongsToWorkspace(currentActive.path)) {
+                val best = matchingExisting.sortedWith(
+                    compareByDescending<LiveFileSnapshot> {
+                        it.status == LiveFileStatus.EDITING || it.status == LiveFileStatus.CREATED
+                    }.thenByDescending { it.lastUpdatedMs },
+                ).first()
+                _state.update { it.copy(workspaceRoot = workspaceCanon.absolutePath, activeFilePath = best.path) }
+            }
+            return
+        }
+
+        // If an agent run is actively live in another workspace, don't wipe its state
+        if (cur.isLive && cur.files.isNotEmpty()) return
+
+        val now = System.currentTimeMillis()
+        val settledTsCap = (now - 15_000L).coerceAtLeast(1L)
+        val hydrated = LinkedHashMap<String, LiveFileSnapshot>()
+        var bestEditPath: String? = null
+        var bestReadPath: String? = null
+        var editCount = 0
+        var readCount = 0
+
+        if (conversation != null) {
+            for (msg in conversation.messages) {
+                for (tool in msg.tools) {
+                    val toolName = tool.toolName
+                    if (toolName !in FILE_HISTORY_TOOLS) continue
+                    val rawPath = when (toolName) {
+                        "move_file" -> tool.inputPreview.substringAfter(" -> ", "").trim()
+                        else -> tool.inputPreview.trim()
+                    }
+                    if (rawPath.isBlank()) continue
+                    val file = resolveWorkspaceHistoryFile(workspaceCanon, rawPath) ?: continue
+                    val content = readSmallTextFile(file) ?: continue
+                    val key = file.absolutePath
+                    val prev = hydrated[key]
+                    val newStatus = when (toolName) {
+                        "edit_file" -> LiveFileStatus.EDITING
+                        "write_file", "move_file" -> LiveFileStatus.CREATED
+                        else -> if (prev?.status == LiveFileStatus.EDITING || prev?.status == LiveFileStatus.CREATED) {
+                            prev.status
+                        } else {
+                            LiveFileStatus.READING
+                        }
+                    }
+                    val lines = if (content.isEmpty()) emptyList() else content.split("\n")
+                    val rel = file.relativeToOrSelf(workspaceCanon).path.replace('\\', '/')
+                    val ts = file.lastModified().takeIf { it > 0L }?.coerceAtMost(settledTsCap) ?: settledTsCap
+                    hydrated[key] = LiveFileSnapshot(
+                        path = key,
+                        relativePath = rel,
+                        fileName = file.name,
+                        language = LiveDiffEngine.detectLanguage(file.name),
+                        lines = lines,
+                        status = newStatus,
+                        lastModifiedBy = "openmi",
+                        lastModifiedColorArgb = SwarmSpec.colorForIndex(0),
+                        focusLine = 1,
+                        editSequence = 0L,
+                        lastUpdatedMs = ts,
+                    )
+                    if (toolName == "read_file") {
+                        bestReadPath = key
+                        readCount++
+                    } else {
+                        bestEditPath = key
+                        editCount++
+                    }
+                }
+            }
+        }
+
+        // Fallback: if no tool history matched (e.g. AI edited via shell or app restarted on an existing workspace),
+        // auto-open the most recently modified readable text files in the workspace.
+        if (hydrated.isEmpty() && workspaceCanon.exists() && workspaceCanon.isDirectory) {
+            val recentFiles = findRecentWorkspaceTextFiles(workspaceCanon, limit = 8)
+            for (file in recentFiles) {
+                val content = readSmallTextFile(file) ?: continue
+                val key = file.absolutePath
+                val lines = if (content.isEmpty()) emptyList() else content.split("\n")
+                val rel = file.relativeToOrSelf(workspaceCanon).path.replace('\\', '/')
+                val ts = file.lastModified().takeIf { it > 0L }?.coerceAtMost(settledTsCap) ?: settledTsCap
+                hydrated[key] = LiveFileSnapshot(
+                    path = key,
+                    relativePath = rel,
+                    fileName = file.name,
+                    language = LiveDiffEngine.detectLanguage(file.name),
+                    lines = lines,
+                    status = LiveFileStatus.VIEWED,
+                    lastModifiedBy = "openmi",
+                    lastModifiedColorArgb = SwarmSpec.colorForIndex(0),
+                    focusLine = 1,
+                    editSequence = 0L,
+                    lastUpdatedMs = ts,
+                )
+                if (bestEditPath == null) bestEditPath = key
+            }
+        }
+
+        val chosenActive = bestEditPath ?: bestReadPath ?: hydrated.keys.firstOrNull().orEmpty()
+        if (hydrated.isEmpty()) {
+            if (cur.workspaceRoot != workspaceCanon.absolutePath) {
+                _state.update {
+                    it.copy(
+                        workspaceRoot = workspaceCanon.absolutePath,
+                        activeFilePath = "",
+                        files = emptyMap(),
+                    )
+                }
+            }
+            return
+        }
+
+        _state.update { current ->
+            // Re-check inside update in case a live agent write landed concurrently
+            if (current.files.values.any { belongsToWorkspace(it.path) }) return@update current
+            current.copy(
+                workspaceRoot = workspaceCanon.absolutePath,
+                activeFilePath = chosenActive,
+                files = hydrated,
+                totalEdits = maxOf(current.totalEdits, editCount),
+                totalReads = maxOf(current.totalReads, readCount),
+                lastEventMs = maxOf(current.lastEventMs, now),
+            )
+        }
+    }
+
     fun clear() {
         _state.value = LiveViewState()
+    }
+
+    companion object {
+        private val FILE_HISTORY_TOOLS = setOf("edit_file", "write_file", "move_file", "read_file")
+        internal val SKIP_DIRS = setOf(
+            ".git", "node_modules", "build", ".gradle", "dist", "target",
+            "__pycache__", ".idea", ".venv", "venv", ".next", ".cache",
+        )
+        private const val MAX_PREVIEW_BYTES = 512_000L
+
+        private fun resolveWorkspaceHistoryFile(workspaceCanon: File, rawPath: String): File? {
+            val cleaned = rawPath.trim().removeSurrounding("\"").removeSurrounding("'")
+            if (cleaned.isBlank()) return null
+            val candidate = if (cleaned.startsWith("/")) {
+                val abs = File(cleaned)
+                if (abs.exists()) abs else File(workspaceCanon, cleaned.trimStart('/'))
+            } else {
+                File(workspaceCanon, cleaned)
+            }
+            val canon = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+            val wsPrefix = workspaceCanon.path + File.separator
+            if (canon.path != workspaceCanon.path && !canon.path.startsWith(wsPrefix)) return null
+            return canon.takeIf { it.exists() && it.isFile }
+        }
+
+        private fun readSmallTextFile(file: File): String? {
+            if (!file.exists() || !file.isFile || file.length() > MAX_PREVIEW_BYTES) return null
+            if (isLikelyBinaryFile(file)) return null
+            return runCatching { file.readText() }.getOrNull()
+        }
+
+        internal fun isLikelyBinaryFile(file: File): Boolean = runCatching {
+            file.inputStream().use { input ->
+                val buf = ByteArray(1024)
+                val n = input.read(buf)
+                if (n <= 0) return false
+                for (i in 0 until n) {
+                    if (buf[i].toInt() == 0) return true
+                }
+                false
+            }
+        }.getOrDefault(false)
+
+        private fun findRecentWorkspaceTextFiles(workspaceCanon: File, limit: Int): List<File> {
+            val found = ArrayList<File>(64)
+            var visited = 0
+            fun walk(dir: File, depth: Int) {
+                if (depth > 6 || visited >= 1500) return
+                val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+                for (child in children) {
+                    if (visited >= 1500) return
+                    val name = child.name
+                    if (child.isDirectory) {
+                        if (name in SKIP_DIRS || name.startsWith(".")) continue
+                        walk(child, depth + 1)
+                    } else if (child.isFile) {
+                        visited++
+                        if (name.startsWith(".") || child.length() > MAX_PREVIEW_BYTES) continue
+                        found.add(child)
+                    }
+                }
+            }
+            walk(workspaceCanon, 0)
+            return found
+                .sortedByDescending { it.lastModified() }
+                .asSequence()
+                .filter { !isLikelyBinaryFile(it) }
+                .take(limit)
+                .map { runCatching { it.canonicalFile }.getOrDefault(it) }
+                .toList()
+        }
     }
 }

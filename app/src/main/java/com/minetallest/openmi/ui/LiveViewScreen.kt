@@ -78,8 +78,10 @@ fun LiveViewScreen(
     val cs = MaterialTheme.colorScheme
     val liveState by vm.agentController.liveViewController.state.collectAsState()
     val swarmSession by vm.agentController.swarmController.session.collectAsState()
-    val workspaceDir = remember(liveState.workspaceRoot) {
-        if (liveState.workspaceRoot.isNotBlank()) File(liveState.workspaceRoot) else vm.activeWorkspaceDir()
+    val activeWsDir = vm.activeWorkspaceDir()
+    val workspaceDir = remember(liveState.workspaceRoot, liveState.isLive, activeWsDir.absolutePath) {
+        if (liveState.isLive && liveState.workspaceRoot.isNotBlank()) File(liveState.workspaceRoot)
+        else activeWsDir
     }
 
     var followAi by remember { mutableStateOf(true) }
@@ -101,6 +103,12 @@ fun LiveViewScreen(
             }
             else -> liveState.activeFile
         }
+    }
+
+    // Automatically open files the AI already edited (or most recently modified workspace file)
+    // so Live View doesn't show an empty stage when opened after edits or across sessions.
+    LaunchedEffect(workspaceDir.absolutePath, vm.activeConversationId, displayedFile == null) {
+        vm.syncLiveViewForActiveWorkspace()
     }
 
     val codeListState = rememberLazyListState()

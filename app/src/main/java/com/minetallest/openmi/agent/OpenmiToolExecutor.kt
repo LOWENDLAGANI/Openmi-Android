@@ -128,7 +128,16 @@ class OpenmiToolExecutor(
         workspaceDir.mkdirs()
         runCatching {
             when (toolName) {
-                "run_command" -> execRunCommand(args, workspaceDir, onLiveOutput, confirmCommand)
+                "run_command" -> execRunCommand(
+                    args = args,
+                    workspaceDir = workspaceDir,
+                    onLiveOutput = onLiveOutput,
+                    confirmCommand = confirmCommand,
+                    liveView = liveView,
+                    agentName = agentName,
+                    agentRole = agentRole,
+                    agentColorArgb = agentColorArgb,
+                )
                 "read_task_output" -> ToolExecutionOutput(shellEngine.readBackgroundTask(args.str("task_id")))
                 "read_file" -> execReadFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
                 "write_file" -> execWriteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
@@ -155,6 +164,10 @@ class OpenmiToolExecutor(
         workspaceDir: File,
         onLiveOutput: (String) -> Unit,
         confirmCommand: (suspend (command: String, reason: String) -> Boolean)?,
+        liveView: LiveViewController? = null,
+        agentName: String = "coordinator",
+        agentRole: SwarmRole = SwarmRole.COORDINATOR,
+        agentColorArgb: Long = SwarmSpec.colorForIndex(0),
     ): ToolExecutionOutput {
         val command = args.str("command").trim()
         if (command.isBlank()) return ToolExecutionOutput("Error: command is required.", exitCode = 1)
@@ -185,7 +198,18 @@ class OpenmiToolExecutor(
             onLiveOutput(msg)
             return ToolExecutionOutput(msg, exitCode = 0)
         }
+        val beforeSnapshot = if (liveView != null) snapshotWorkspaceFiles(workspaceDir) else null
         val res = shellEngine.runCommand(command, workspaceDir, effectiveTimeoutMs, onLiveOutput)
+        if (liveView != null && beforeSnapshot != null) {
+            reportShellFileChanges(
+                beforeSnapshot = beforeSnapshot,
+                workspaceDir = workspaceDir,
+                liveView = liveView,
+                agentName = agentName,
+                agentRole = agentRole,
+                agentColorArgb = agentColorArgb,
+            )
+        }
         val out = buildString {
             appendLine("exit_code: ${res.exitCode}")
             if (res.timedOut) {
@@ -761,6 +785,71 @@ class OpenmiToolExecutor(
                 ToolExecutionOutput(
                     "user dismissed prompt or non-interactive environment (no answer provided)",
                     exitCode = 0,
+                )
+            }
+        }
+
+        internal fun snapshotWorkspaceFiles(workspaceDir: File): Map<String, Pair<Long, Long>> {
+            val root = runCatching { workspaceDir.canonicalFile }.getOrDefault(workspaceDir)
+            if (!root.exists() || !root.isDirectory) return emptyMap()
+            val out = HashMap<String, Pair<Long, Long>>(128)
+            var visited = 0
+            fun walk(dir: File, depth: Int) {
+                if (depth > 6 || visited >= 1500) return
+                val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+                for (child in children) {
+                    if (visited >= 1500) return
+                    val name = child.name
+                    if (child.isDirectory) {
+                        if (name in LiveViewController.SKIP_DIRS || name.startsWith(".")) continue
+                        walk(child, depth + 1)
+                    } else if (child.isFile) {
+                        visited++
+                        if (name.startsWith(".")) continue
+                        val canonPath = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
+                        out[canonPath] = child.lastModified() to child.length()
+                    }
+                }
+            }
+            walk(root, 0)
+            return out
+        }
+
+        internal fun reportShellFileChanges(
+            beforeSnapshot: Map<String, Pair<Long, Long>>,
+            workspaceDir: File,
+            liveView: LiveViewController,
+            agentName: String,
+            agentRole: SwarmRole,
+            agentColorArgb: Long,
+        ) {
+            val afterSnapshot = snapshotWorkspaceFiles(workspaceDir)
+            if (afterSnapshot.isEmpty()) return
+            val changed = afterSnapshot.entries.mapNotNull { (path, meta) ->
+                val prev = beforeSnapshot[path]
+                if (prev != null && prev == meta) return@mapNotNull null
+                if (meta.second > 512_000L) return@mapNotNull null
+                val file = File(path)
+                if (!file.exists() || !file.isFile || LiveViewController.isLikelyBinaryFile(file)) return@mapNotNull null
+                Triple(file, prev == null, meta.first)
+            }
+                .sortedBy { it.third }
+                .takeLast(12)
+
+            for ((file, wasAbsent, _) in changed) {
+                val afterText = runCatching { file.readText() }.getOrNull() ?: continue
+                val existingSnap = liveView.state.value.files[file.absolutePath]
+                val beforeText = existingSnap?.lines?.joinToString("\n")
+                if (beforeText != null && beforeText == afterText) continue
+                liveView.onFileWriteOrEdit(
+                    agentName = agentName,
+                    role = agentRole,
+                    colorArgb = agentColorArgb,
+                    file = file,
+                    workspaceDir = workspaceDir,
+                    beforeText = beforeText,
+                    afterText = afterText,
+                    isNewFile = wasAbsent && existingSnap == null,
                 )
             }
         }

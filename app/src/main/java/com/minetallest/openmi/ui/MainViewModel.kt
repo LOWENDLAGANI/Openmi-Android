@@ -25,6 +25,7 @@ import com.minetallest.openmi.termux.LinuxDistro
 import com.minetallest.openmi.termux.OpenmiTerminalService
 import com.minetallest.openmi.update.AppReleaseInfo
 import com.minetallest.openmi.update.UpdateState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -106,9 +107,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showSwarmSheet by mutableStateOf(false)
     var liveViewFocusAgent by mutableStateOf<String?>(null)
 
+    fun syncLiveViewForActiveWorkspace() {
+        val workspaceDir = activeWorkspaceDir()
+        val conv = activeConversation()
+        viewModelScope.launch(Dispatchers.IO) {
+            agentController.liveViewController.hydrateFromHistoryOrWorkspace(workspaceDir, conv)
+        }
+    }
+
     fun openLiveView(agentName: String? = null) {
         liveViewFocusAgent = agentName
         showSwarmSheet = false
+        syncLiveViewForActiveWorkspace()
         overlay = OverlayScreen.LIVE_VIEW
     }
 

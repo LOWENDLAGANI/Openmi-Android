@@ -5,15 +5,20 @@ import com.minetallest.openmi.agent.LiveCursorAction
 import com.minetallest.openmi.agent.LiveDiffEngine
 import com.minetallest.openmi.agent.LiveFileStatus
 import com.minetallest.openmi.agent.LiveViewController
+import com.minetallest.openmi.agent.OpenmiToolExecutor
 import com.minetallest.openmi.agent.SwarmController
 import com.minetallest.openmi.agent.SwarmMemberStatus
 import com.minetallest.openmi.agent.SwarmPostKind
 import com.minetallest.openmi.agent.SwarmRole
 import com.minetallest.openmi.agent.SwarmSpec
+import com.minetallest.openmi.data.ChatConversation
+import com.minetallest.openmi.data.ChatMessage
+import com.minetallest.openmi.data.ToolExecutionItem
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -114,6 +119,110 @@ class SwarmAndLiveViewTest {
 
             live.onRunFinished()
             assertFalse(live.state.value.isLive)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun liveViewHydratesAlreadyEditedFileFromConversationHistory() {
+        val dir = createTempDirectory("openmi-live-hydrate-history").toFile()
+        try {
+            val edited = File(dir, "App.kt").apply { writeText("fun main() = println(\"edited\")\n") }
+            File(dir, "README.md").apply { writeText("# Readme\n") }
+            val conv = ChatConversation(
+                id = "c1",
+                messages = listOf(
+                    ChatMessage(
+                        id = "m1",
+                        role = "assistant",
+                        tools = listOf(
+                            ToolExecutionItem(callId = "t1", toolName = "edit_file", summary = "Edit", inputPreview = "App.kt", isRunning = false),
+                            ToolExecutionItem(callId = "t2", toolName = "read_file", summary = "Read", inputPreview = "README.md", isRunning = false),
+                        ),
+                    ),
+                ),
+            )
+
+            val live = LiveViewController()
+            live.hydrateFromHistoryOrWorkspace(dir, conv)
+
+            val active = live.state.value.activeFile
+            assertNotNull(active)
+            assertEquals(edited.canonicalPath, active!!.path)
+            assertEquals(LiveFileStatus.EDITING, active.status)
+            assertTrue(active.lines.first().contains("edited"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun liveViewHydratesMostRecentWorkspaceFileWhenNoHistory() {
+        val dir = createTempDirectory("openmi-live-hydrate-ws").toFile()
+        try {
+            val older = File(dir, "old.txt").apply {
+                writeText("old content")
+                setLastModified(System.currentTimeMillis() - 60_000L)
+            }
+            val newer = File(dir, "index.html").apply {
+                writeText("<h1>Hello</h1>")
+                setLastModified(System.currentTimeMillis() - 5_000L)
+            }
+            assertTrue(older.exists() && newer.exists())
+
+            val live = LiveViewController()
+            live.hydrateFromHistoryOrWorkspace(dir, null)
+
+            val active = live.state.value.activeFile
+            assertNotNull(active)
+            assertEquals(newer.canonicalPath, active!!.path)
+            assertEquals("index.html", active.fileName)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun shellCommandFileChangesAreReportedToLiveView() {
+        val dir = createTempDirectory("openmi-live-shell-diff").toFile()
+        try {
+            val live = LiveViewController()
+            val before1 = OpenmiToolExecutor.snapshotWorkspaceFiles(dir)
+
+            val script = File(dir, "script.py").apply { writeText("print('v1')\n") }
+            OpenmiToolExecutor.reportShellFileChanges(
+                beforeSnapshot = before1,
+                workspaceDir = dir,
+                liveView = live,
+                agentName = "openmi",
+                agentRole = SwarmRole.COORDINATOR,
+                agentColorArgb = SwarmSpec.colorForIndex(0),
+            )
+
+            val createdSnap = live.state.value.activeFile
+            assertNotNull(createdSnap)
+            assertEquals(script.canonicalPath, createdSnap!!.path)
+            assertEquals(LiveFileStatus.CREATED, createdSnap.status)
+
+            val before2 = OpenmiToolExecutor.snapshotWorkspaceFiles(dir)
+            script.writeText("print('v1')\nprint('v2')\n")
+            script.setLastModified(System.currentTimeMillis() + 2_000L)
+
+            OpenmiToolExecutor.reportShellFileChanges(
+                beforeSnapshot = before2,
+                workspaceDir = dir,
+                liveView = live,
+                agentName = "openmi",
+                agentRole = SwarmRole.COORDINATOR,
+                agentColorArgb = SwarmSpec.colorForIndex(0),
+            )
+
+            val editedSnap = live.state.value.activeFile
+            assertNotNull(editedSnap)
+            assertEquals(LiveFileStatus.EDITING, editedSnap!!.status)
+            assertEquals(1, editedSnap.addedCount)
+            assertTrue(editedSnap.diffLines.any { it.kind == DiffLineKind.ADDED && it.text == "print('v2')" })
         } finally {
             dir.deleteRecursively()
         }
