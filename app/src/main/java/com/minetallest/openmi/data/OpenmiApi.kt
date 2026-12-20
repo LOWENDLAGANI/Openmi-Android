@@ -587,7 +587,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         var handoffCount = 0
         var rateLimitAttempt = 0
         val maxHandoffs = 24
-        val maxRateLimitRetries = 3
+        val maxRateLimitRetries = 4
 
         while (currentCoroutineContext().isActive) {
             val reqBuilder = authedRequest("$baseUrl/functions/v1/chat", accessToken)
@@ -625,7 +625,18 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                             rateLimitAttempt++
                             val retryHdr = resp.header("Retry-After")?.trim()?.toLongOrNull()
                             val retryBody = errObj?.get("retry_after")?.jsonPrimitive?.longOrNull
-                            resumeAfterSecs = (retryHdr ?: retryBody ?: 3L).coerceIn(1L, 15L)
+                            val maxWait = if (code == "rate_limited_tpm") 65L else 20L
+                            val waitSecs = (retryHdr ?: retryBody ?: (3L * rateLimitAttempt)).coerceIn(1L, maxWait)
+                            resumeAfterSecs = waitSecs
+                            onEvent(
+                                ChatStreamEvent.QueueStatus(
+                                    status = "waiting",
+                                    position = 1,
+                                    estimatedWaitSec = waitSecs.toInt(),
+                                    tier = "cooldown",
+                                    pool = code,
+                                ),
+                            )
                             return@use
                         }
                         throw ApiException(resp.code, code, msg)

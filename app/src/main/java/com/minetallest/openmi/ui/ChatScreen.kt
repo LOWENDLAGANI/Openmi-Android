@@ -1051,96 +1051,66 @@ fun ChatScreen(
                                 }
                             }
 
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 10.dp, end = 10.dp, top = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Surface(
-                                    onClick = {
-                                        vm.haptic(H.SELECTION)
-                                        vm.swarmModeEnabled = !vm.swarmModeEnabled
-                                    },
-                                    shape = Pill,
-                                    color = if (vm.swarmModeEnabled) cs.primaryContainer else cs.surfaceContainerHighest.copy(alpha = 0.65f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (vm.swarmModeEnabled) cs.primary.copy(alpha = 0.6f) else cs.outlineVariant.copy(alpha = 0.35f),
-                                    ),
+                            if (swarmSession.hasContent || liveState.isLive || liveState.files.isNotEmpty()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 10.dp, top = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(
-                                            Sym.Hive,
-                                            contentDescription = "Swarm Mode",
-                                            tint = if (vm.swarmModeEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            if (vm.swarmModeEnabled) "Swarm ON" else "Swarm",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (vm.swarmModeEnabled) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (vm.swarmModeEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-
-                                if (swarmSession.hasContent) {
-                                    Surface(
-                                        onClick = {
-                                            vm.haptic(H.LIGHT)
-                                            vm.showSwarmSheet = true
-                                        },
-                                        shape = Pill,
-                                        color = cs.secondaryContainer.copy(alpha = 0.7f),
-                                    ) {
-                                        Row(
-                                            Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    if (swarmSession.hasContent) {
+                                        Surface(
+                                            onClick = {
+                                                vm.haptic(H.LIGHT)
+                                                vm.showSwarmSheet = true
+                                            },
+                                            shape = Pill,
+                                            color = cs.secondaryContainer.copy(alpha = 0.7f),
                                         ) {
-                                            Icon(Sym.Forum, null, tint = cs.onSecondaryContainer, modifier = Modifier.size(13.dp))
-                                            Text(
-                                                "Board (${swarmSession.board.size})",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = cs.onSecondaryContainer,
-                                            )
+                                            Row(
+                                                Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(Sym.Forum, null, tint = cs.onSecondaryContainer, modifier = Modifier.size(13.dp))
+                                                Text(
+                                                    "Board (${swarmSession.board.size})",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSecondaryContainer,
+                                                )
+                                            }
                                         }
                                     }
-                                }
 
-                                if (liveState.isLive || liveState.files.isNotEmpty()) {
-                                    Surface(
-                                        onClick = {
-                                            vm.haptic(H.LIGHT)
-                                            vm.openLiveView()
-                                        },
-                                        shape = Pill,
-                                        color = if (liveState.isLive) Color(0xFF064E3B) else cs.surfaceContainerHighest.copy(alpha = 0.7f),
-                                        border = if (liveState.isLive) BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.7f)) else null,
-                                    ) {
-                                        Row(
-                                            Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    if (liveState.isLive || liveState.files.isNotEmpty()) {
+                                        Surface(
+                                            onClick = {
+                                                vm.haptic(H.LIGHT)
+                                                vm.openLiveView()
+                                            },
+                                            shape = Pill,
+                                            color = if (liveState.isLive) Color(0xFF064E3B) else cs.surfaceContainerHighest.copy(alpha = 0.7f),
+                                            border = if (liveState.isLive) BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.7f)) else null,
                                         ) {
-                                            Icon(
-                                                Sym.Visibility,
-                                                null,
-                                                tint = if (liveState.isLive) Color(0xFF6EE7B7) else cs.onSurfaceVariant,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                            Text(
-                                                if (liveState.isLive) "Watch Live" else "Live View",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (liveState.isLive) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = if (liveState.isLive) Color(0xFF6EE7B7) else cs.onSurfaceVariant,
-                                            )
+                                            Row(
+                                                Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    Sym.Visibility,
+                                                    null,
+                                                    tint = if (liveState.isLive) Color(0xFF6EE7B7) else cs.onSurfaceVariant,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    if (liveState.isLive) "Watch Live" else "Live View",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (liveState.isLive) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (liveState.isLive) Color(0xFF6EE7B7) else cs.onSurfaceVariant,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1200,7 +1170,6 @@ fun ChatScreen(
                                             if (input.isEmpty()) {
                                                 Text(
                                                     when {
-                                                        vm.swarmModeEnabled -> "Describe a Swarm mission…"
                                                         staged.isNotEmpty() -> "Add a message…"
                                                         else -> "Ask Openmi or /swarm…"
                                                     },

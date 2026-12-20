@@ -77,24 +77,51 @@ object SubAgents {
         if (cap == null || text.length <= cap) text
         else text.take(cap) + "\n…(truncated, ${text.length - cap} chars omitted)"
 
-    private fun contentOf(o: JsonObject): String = o["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    private fun contentOf(o: JsonObject): String {
+        val el = o["content"] ?: return ""
+        return (el as? JsonPrimitive)?.contentOrNull ?: el.toString()
+    }
 
     /**
-     * Elides the oldest tool outputs (never the first two messages) until the history
-     * fits [maxChars]. Returns true if anything changed.
+     * Elides the oldest tool outputs (preserving system prompt and the most recent turns)
+     * until the history fits [maxChars]. If still over budget, trims older middle text
+     * messages so long sessions stay safely under input-token and TPM limits.
+     * Returns true if anything changed.
      */
     fun trimHistory(wire: MutableList<JsonObject>, maxChars: Int): Boolean {
         var total = wire.sumOf { contentOf(it).length }
+        if (total <= maxChars) return false
         var changed = false
+
+        // Pass 1: elide oldest tool outputs first (never touching index 0..1)
         var i = 2
         while (total > maxChars && i < wire.size) {
             val m = wire[i]
-            val isTool = m["role"]?.jsonPrimitive?.contentOrNull == "tool"
+            val isTool = (m["role"] as? JsonPrimitive)?.contentOrNull == "tool"
             val len = contentOf(m).length
             if (isTool && len > ELIDED.length) {
                 wire[i] = buildJsonObject { put("role", "tool"); put("content", ELIDED) }
                 total -= len - ELIDED.length
                 changed = true
+            }
+            i++
+        }
+
+        // Pass 2: if still over budget, trim oversized older assistant/user text messages in the middle
+        val protectedTail = (wire.size - 2).coerceAtLeast(2)
+        i = 2
+        while (total > maxChars && i < protectedTail) {
+            val m = wire[i]
+            val role = (m["role"] as? JsonPrimitive)?.contentOrNull
+            val prim = m["content"] as? JsonPrimitive
+            if ((role == "assistant" || role == "user") && prim != null) {
+                val text = prim.contentOrNull.orEmpty()
+                if (text.length > 600) {
+                    val trimmed = text.take(400) + "\n…[older message trimmed to save context]"
+                    wire[i] = buildJsonObject { put("role", role); put("content", trimmed) }
+                    total -= text.length - trimmed.length
+                    changed = true
+                }
             }
             i++
         }

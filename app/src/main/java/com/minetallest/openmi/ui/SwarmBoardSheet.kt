@@ -117,7 +117,7 @@ fun SwarmBoardSheet(
                             } else if (session.hasContent) {
                                 "Finished · ${session.members.size} agents · ${session.board.size} posts"
                             } else {
-                                "Type /swarm <task> or enable Swarm toggle"
+                                "Type /swarm <task> in chat"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant,
@@ -195,7 +195,7 @@ fun SwarmBoardSheet(
                             color = cs.onSurface,
                         )
                         Text(
-                            "Enable the Swarm toggle in chat or start a message with /swarm to coordinate parallel Workers, Researchers, and a Verifier on a shared board.",
+                            "Start a message with /swarm <task> to coordinate parallel Workers, Researchers, and a Verifier on a shared board.",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )

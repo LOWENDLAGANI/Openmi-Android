@@ -59,6 +59,7 @@ import com.minetallest.openmi.agent.LiveFileStatus
 import com.minetallest.openmi.agent.LiveTerminalEntry
 import com.minetallest.openmi.agent.LiveViewState
 import com.minetallest.openmi.agent.SwarmSession
+import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -105,6 +106,16 @@ fun LiveViewScreen(
     val codeListState = rememberLazyListState()
     val terminalListState = rememberLazyListState()
 
+    // Remember which (filePath -> editSequence) have already finished their line-by-line reveal
+    // so switching tabs/files doesn't replay old edits.
+    val completedRevealSeqs = remember { mutableStateMapOf<String, Long>() }
+    var revealProgressCount by remember { mutableIntStateOf(Int.MAX_VALUE) }
+    var activeWritingIndex by remember { mutableStateOf<Int?>(null) }
+    var activeWritingLineNo by remember { mutableStateOf<Int?>(null) }
+    var activeWritingCol by remember { mutableIntStateOf(0) }
+
+    val showDiffForFile = diffMode && displayedFile != null && displayedFile.diffLines.isNotEmpty()
+
     // Auto-scroll code canvas to the AI cursor's target line when Follow AI is enabled
     val activeCursorForFile = remember(liveState.cursors, displayedFile?.path, selectedAgent) {
         val list = liveState.cursors.values.toList()
@@ -118,6 +129,118 @@ fun LiveViewScreen(
         }
     }
 
+    // Progressive line-by-line writer: smoothly reveals newly created or edited lines instead of snapping
+    LaunchedEffect(displayedFile?.path, displayedFile?.editSequence, showDiffForFile) {
+        val file = displayedFile
+        if (file == null) {
+            revealProgressCount = Int.MAX_VALUE
+            activeWritingIndex = null
+            activeWritingLineNo = null
+            return@LaunchedEffect
+        }
+        val isWriteOrEdit = (file.status == LiveFileStatus.CREATED || file.status == LiveFileStatus.EDITING) &&
+            file.lastModifiedBy != "you"
+        val alreadyRevealed = completedRevealSeqs[file.path] == file.editSequence
+        val isFreshEdit = liveState.isLive || (System.currentTimeMillis() - file.lastUpdatedMs) < 12_000L
+
+        if (!isWriteOrEdit || alreadyRevealed || !isFreshEdit) {
+            revealProgressCount = Int.MAX_VALUE
+            activeWritingIndex = null
+            activeWritingLineNo = null
+            return@LaunchedEffect
+        }
+
+        if (showDiffForFile) {
+            val diffLines = file.diffLines
+            val firstChangedIdx = diffLines.indexOfFirst { it.kind != DiffLineKind.UNCHANGED }
+            val lastChangedIdx = diffLines.indexOfLast { it.kind != DiffLineKind.UNCHANGED }
+            if (firstChangedIdx < 0 || lastChangedIdx < firstChangedIdx) {
+                revealProgressCount = diffLines.size
+                activeWritingIndex = null
+                activeWritingLineNo = null
+                completedRevealSeqs[file.path] = file.editSequence
+                return@LaunchedEffect
+            }
+            val spanCount = (lastChangedIdx - firstChangedIdx + 1).coerceAtLeast(1)
+            // Keep per-line cadence smooth (~42ms) while capping total reveal at ~3.2s on large files
+            val baseStepMs = (3_200L / spanCount).coerceIn(14L, 52L)
+            revealProgressCount = firstChangedIdx
+            if (followAi) {
+                codeListState.animateScrollToItem((firstChangedIdx - 4).coerceAtLeast(0))
+            }
+            for (idx in firstChangedIdx..lastChangedIdx) {
+                val line = diffLines[idx]
+                revealProgressCount = idx + 1
+                activeWritingIndex = idx
+                activeWritingLineNo = line.newLineNumber ?: line.oldLineNumber ?: (idx + 1)
+                activeWritingCol = line.text.length.coerceIn(2, 42)
+                if (followAi) {
+                    val vis = codeListState.layoutInfo.visibleItemsInfo
+                    val lastVis = vis.lastOrNull()?.index ?: 0
+                    val firstVis = vis.firstOrNull()?.index ?: 0
+                    if (vis.isEmpty() || idx >= lastVis - 3 || idx < firstVis + 1) {
+                        codeListState.animateScrollToItem((idx - 5).coerceAtLeast(0))
+                    }
+                }
+                val stepDelay = when (line.kind) {
+                    DiffLineKind.ADDED -> baseStepMs
+                    DiffLineKind.REMOVED -> (baseStepMs / 2L).coerceAtLeast(10L)
+                    DiffLineKind.UNCHANGED -> (baseStepMs / 3L).coerceAtLeast(8L)
+                }
+                delay(stepDelay)
+            }
+            revealProgressCount = diffLines.size
+            activeWritingIndex = null
+            activeWritingLineNo = null
+            completedRevealSeqs[file.path] = file.editSequence
+        } else {
+            val lines = file.lines
+            if (lines.isEmpty()) {
+                revealProgressCount = 0
+                activeWritingIndex = null
+                activeWritingLineNo = null
+                completedRevealSeqs[file.path] = file.editSequence
+                return@LaunchedEffect
+            }
+            val startIdx = if (file.status == LiveFileStatus.CREATED) {
+                0
+            } else {
+                ((file.changedLineRange?.first ?: file.focusLine) - 1).coerceIn(0, lines.lastIndex)
+            }
+            val endIdx = if (file.status == LiveFileStatus.CREATED) {
+                lines.lastIndex
+            } else {
+                ((file.changedLineRange?.last ?: file.focusLine) - 1).coerceIn(startIdx, lines.lastIndex)
+            }
+            val spanCount = (endIdx - startIdx + 1).coerceAtLeast(1)
+            val stepMs = (3_200L / spanCount).coerceIn(14L, 52L)
+            revealProgressCount = startIdx
+            if (followAi) {
+                codeListState.animateScrollToItem((startIdx - 4).coerceAtLeast(0))
+            }
+            for (idx in startIdx..endIdx) {
+                revealProgressCount = idx + 1
+                activeWritingIndex = idx
+                activeWritingLineNo = idx + 1
+                activeWritingCol = lines[idx].length.coerceIn(2, 42)
+                if (followAi) {
+                    val vis = codeListState.layoutInfo.visibleItemsInfo
+                    val lastVis = vis.lastOrNull()?.index ?: 0
+                    val firstVis = vis.firstOrNull()?.index ?: 0
+                    if (vis.isEmpty() || idx >= lastVis - 3 || idx < firstVis + 1) {
+                        codeListState.animateScrollToItem((idx - 5).coerceAtLeast(0))
+                    }
+                }
+                delay(stepMs)
+            }
+            revealProgressCount = lines.size
+            activeWritingIndex = null
+            activeWritingLineNo = null
+            completedRevealSeqs[file.path] = file.editSequence
+        }
+    }
+
+    // Gentle scroll when reading/navigating files (not mid-write reveal)
     LaunchedEffect(
         displayedFile?.path,
         displayedFile?.editSequence,
@@ -125,7 +248,7 @@ fun LiveViewScreen(
         followAi,
         diffMode,
     ) {
-        if (!followAi || displayedFile == null) return@LaunchedEffect
+        if (!followAi || displayedFile == null || activeWritingIndex != null) return@LaunchedEffect
         val targetLine = activeCursorForFile?.takeIf { it.targetFile == displayedFile.path }?.targetLine
             ?: displayedFile.focusLine
         val idx = if (diffMode && displayedFile.diffLines.isNotEmpty()) {
@@ -425,6 +548,8 @@ fun LiveViewScreen(
                                 file = displayedFile,
                                 diffMode = diffMode,
                                 listState = codeListState,
+                                revealLimit = revealProgressCount,
+                                activeWritingIndex = activeWritingIndex,
                             )
                         }
 
@@ -436,8 +561,23 @@ fun LiveViewScreen(
                             }
                         }
                         visibleCursors.forEachIndexed { idx, cursor ->
+                            val writingLine = activeWritingLineNo
+                            val syncedCursor = if (
+                                writingLine != null &&
+                                displayedFile != null &&
+                                cursor.targetFile == displayedFile.path &&
+                                cursor.agentName == displayedFile.lastModifiedBy
+                            ) {
+                                cursor.copy(
+                                    targetLine = writingLine,
+                                    targetColumn = activeWritingCol,
+                                    actionKind = LiveCursorAction.TYPING,
+                                )
+                            } else {
+                                cursor
+                            }
                             AnimatedAiCursorOverlay(
-                                cursor = cursor,
+                                cursor = syncedCursor,
                                 canvasSize = canvasSize,
                                 file = displayedFile,
                                 firstVisibleLine = codeListState.firstVisibleItemIndex + 1,
@@ -672,9 +812,23 @@ private fun LiveCodeAndDiffCanvas(
     file: LiveFileSnapshot,
     diffMode: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    revealLimit: Int,
+    activeWritingIndex: Int?,
 ) {
     val showDiff = diffMode && file.diffLines.isNotEmpty()
     val hScroll = rememberScrollState()
+    val accentColor = Color(file.lastModifiedColorArgb)
+
+    val visibleDiffLines = remember(file.path, file.editSequence, file.diffLines, revealLimit, showDiff) {
+        if (!showDiff) emptyList()
+        else if (revealLimit >= file.diffLines.size) file.diffLines
+        else file.diffLines.take(revealLimit.coerceAtLeast(0))
+    }
+    val visiblePlainLines = remember(file.path, file.editSequence, file.lines, revealLimit, showDiff) {
+        if (showDiff) emptyList()
+        else if (revealLimit >= file.lines.size) file.lines
+        else file.lines.take(revealLimit.coerceAtLeast(0))
+    }
 
     LazyColumn(
         state = listState,
@@ -685,14 +839,21 @@ private fun LiveCodeAndDiffCanvas(
     ) {
         if (showDiff) {
             itemsIndexed(
-                items = file.diffLines,
+                items = visibleDiffLines,
                 key = { idx, line -> "${file.path}:d:$idx:${line.kind}" },
-            ) { _, diffLine ->
-                DiffCodeRow(diffLine = diffLine, language = file.language, hScroll = hScroll)
+            ) { idx, diffLine ->
+                DiffCodeRow(
+                    diffLine = diffLine,
+                    language = file.language,
+                    hScroll = hScroll,
+                    isWritingNow = activeWritingIndex == idx,
+                    animateEntrance = activeWritingIndex != null && idx >= (activeWritingIndex - 3),
+                    accentColor = accentColor,
+                )
             }
         } else {
             itemsIndexed(
-                items = file.lines,
+                items = visiblePlainLines,
                 key = { idx, _ -> "${file.path}:c:$idx" },
             ) { idx, lineText ->
                 val lineNo = idx + 1
@@ -702,8 +863,10 @@ private fun LiveCodeAndDiffCanvas(
                     text = lineText,
                     language = file.language,
                     highlighted = isChanged,
-                    highlightColor = Color(file.lastModifiedColorArgb),
+                    highlightColor = accentColor,
                     hScroll = hScroll,
+                    isWritingNow = activeWritingIndex == idx,
+                    animateEntrance = activeWritingIndex != null && idx >= (activeWritingIndex - 3),
                 )
             }
         }
@@ -715,19 +878,33 @@ private fun DiffCodeRow(
     diffLine: LiveDiffLine,
     language: String,
     hScroll: androidx.compose.foundation.ScrollState,
+    isWritingNow: Boolean,
+    animateEntrance: Boolean,
+    accentColor: Color,
 ) {
+    val entranceAlpha = remember(animateEntrance) {
+        androidx.compose.animation.core.Animatable(if (animateEntrance) 0f else 1f)
+    }
+    LaunchedEffect(animateEntrance) {
+        if (animateEntrance) {
+            entranceAlpha.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
+        }
+    }
     val bg by animateColorAsState(
-        targetValue = when (diffLine.kind) {
-            DiffLineKind.ADDED -> Color(0xFF14532D).copy(alpha = 0.45f)
-            DiffLineKind.REMOVED -> Color(0xFF7F1D1D).copy(alpha = 0.42f)
-            DiffLineKind.UNCHANGED -> Color.Transparent
+        targetValue = when {
+            isWritingNow -> accentColor.copy(alpha = 0.24f)
+            diffLine.kind == DiffLineKind.ADDED -> Color(0xFF14532D).copy(alpha = 0.45f)
+            diffLine.kind == DiffLineKind.REMOVED -> Color(0xFF7F1D1D).copy(alpha = 0.42f)
+            else -> Color.Transparent
         },
+        animationSpec = tween(180),
         label = "diff_bg",
     )
-    val gutterColor = when (diffLine.kind) {
-        DiffLineKind.ADDED -> Color(0xFF4ADE80)
-        DiffLineKind.REMOVED -> Color(0xFFF87171)
-        DiffLineKind.UNCHANGED -> Color(0xFF475569)
+    val gutterColor = when {
+        isWritingNow -> accentColor
+        diffLine.kind == DiffLineKind.ADDED -> Color(0xFF4ADE80)
+        diffLine.kind == DiffLineKind.REMOVED -> Color(0xFFF87171)
+        else -> Color(0xFF475569)
     }
     val prefix = when (diffLine.kind) {
         DiffLineKind.ADDED -> "+"
@@ -740,6 +917,7 @@ private fun DiffCodeRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .alpha(entranceAlpha.value)
             .background(bg)
             .padding(horizontal = 8.dp, vertical = 1.5.dp),
         verticalAlignment = Alignment.Top,
@@ -754,18 +932,31 @@ private fun DiffCodeRow(
             color = gutterColor,
             modifier = Modifier.width(48.dp),
         )
-        Text(
-            text = styled,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            ),
-            softWrap = false,
-            modifier = Modifier
+        Row(
+            Modifier
                 .weight(1f)
                 .horizontalScroll(hScroll),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = styled,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                ),
+                softWrap = false,
+            )
+            if (isWritingNow) {
+                Box(
+                    Modifier
+                        .padding(start = 2.dp)
+                        .width(2.dp)
+                        .height(14.dp)
+                        .background(accentColor),
+                )
+            }
+        }
     }
 }
 
@@ -777,12 +968,32 @@ private fun PlainCodeRow(
     highlighted: Boolean,
     highlightColor: Color,
     hScroll: androidx.compose.foundation.ScrollState,
+    isWritingNow: Boolean,
+    animateEntrance: Boolean,
 ) {
+    val entranceAlpha = remember(animateEntrance) {
+        androidx.compose.animation.core.Animatable(if (animateEntrance) 0f else 1f)
+    }
+    LaunchedEffect(animateEntrance) {
+        if (animateEntrance) {
+            entranceAlpha.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
+        }
+    }
+    val bg by animateColorAsState(
+        targetValue = when {
+            isWritingNow -> highlightColor.copy(alpha = 0.24f)
+            highlighted -> highlightColor.copy(alpha = 0.14f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(180),
+        label = "plain_bg",
+    )
     val styled = remember(text, language) { highlightCodeLine(text, language) }
     Row(
         Modifier
             .fillMaxWidth()
-            .background(if (highlighted) highlightColor.copy(alpha = 0.14f) else Color.Transparent)
+            .alpha(entranceAlpha.value)
+            .background(bg)
             .padding(horizontal = 8.dp, vertical = 1.5.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -793,21 +1004,34 @@ private fun PlainCodeRow(
                 fontSize = 11.5.sp,
                 lineHeight = 17.sp,
             ),
-            color = if (highlighted) highlightColor else Color(0xFF475569),
+            color = if (isWritingNow || highlighted) highlightColor else Color(0xFF475569),
             modifier = Modifier.width(40.dp),
         )
-        Text(
-            text = styled,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            ),
-            softWrap = false,
-            modifier = Modifier
+        Row(
+            Modifier
                 .weight(1f)
                 .horizontalScroll(hScroll),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = styled,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                ),
+                softWrap = false,
+            )
+            if (isWritingNow) {
+                Box(
+                    Modifier
+                        .padding(start = 2.dp)
+                        .width(2.dp)
+                        .height(14.dp)
+                        .background(highlightColor),
+                )
+            }
+        }
     }
 }
 

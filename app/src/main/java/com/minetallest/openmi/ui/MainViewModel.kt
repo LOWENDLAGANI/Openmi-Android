@@ -104,7 +104,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showNotificationsSheet by mutableStateOf(false)
     var showAdminUnlockDialog by mutableStateOf(false)
     var showSwarmSheet by mutableStateOf(false)
-    var swarmModeEnabled by mutableStateOf(false)
     var liveViewFocusAgent by mutableStateOf<String?>(null)
 
     fun openLiveView(agentName: String? = null) {
@@ -1619,7 +1618,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val staged = pendingChatAttachments
         if ((cleanRaw.isBlank() && staged.isEmpty()) || isAgentRunning) return
 
-        // Handle `/swarm` command (e.g. `/swarm build a login page` or `/swarm` to toggle/open board)
+        // Handle `/swarm` command (Swarm runs strictly via `/swarm <task>`)
         val isSlashSwarm = cleanRaw.equals("/swarm", ignoreCase = true) ||
             cleanRaw.startsWith("/swarm ", ignoreCase = true) ||
             cleanRaw.startsWith("/swarm\n", ignoreCase = true)
@@ -1628,12 +1627,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (agentController.swarmController.session.value.hasContent) {
                 showSwarmSheet = true
             } else {
-                swarmModeEnabled = !swarmModeEnabled
-                showToast(if (swarmModeEnabled) "Swarm mode ON · parallel agents ready" else "Swarm mode OFF")
+                showToast("Usage: /swarm <task> to launch parallel agents")
             }
             return
         }
-        val effectiveSwarm = swarmModeEnabled || isSlashSwarm
+        val effectiveSwarm = isSlashSwarm
         val clean = if (isSlashSwarm) cleanRaw.removePrefix("/swarm").removePrefix("/SWARM").trim() else cleanRaw
         if (clean.isBlank() && staged.isEmpty()) return
 
