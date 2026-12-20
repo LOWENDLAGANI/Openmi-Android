@@ -292,8 +292,27 @@ fun SettingsScreen(
                 )
             }
 
-            // ==================== Linux & Storage ====================
+            // ==================== AI Agent ====================
             Column(Modifier.reveal(5)) {
+                SectionTitle("AI Agent")
+                SettingRow(
+                    i = 0, n = 1,
+                    icon = Sym.DoneAll, iconColor = Caution,
+                    title = "Approve All Without Asking",
+                    subtitle = "Auto-run shell commands without confirmation",
+                    trailing = {
+                        PixelSwitch(
+                            checked = s.autoApproveCommands,
+                            onCheckedChange = { on ->
+                                vm.updateSettings { it.copy(autoApproveCommands = on) }
+                            },
+                        )
+                    },
+                )
+            }
+
+            // ==================== Linux & Storage ====================
+            Column(Modifier.reveal(6)) {
                 SectionTitle("Linux & Storage")
                 SettingRow(
                     i = 0, n = 5,
@@ -338,7 +357,7 @@ fun SettingsScreen(
             }
 
             // ==================== Account ====================
-            Column(Modifier.reveal(6)) {
+            Column(Modifier.reveal(7)) {
                 SectionTitle("Account")
                 val boundSummary = remember(session.identities, session.email) {
                     val providers = session.identities

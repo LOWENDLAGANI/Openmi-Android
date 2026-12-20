@@ -198,6 +198,7 @@ fun OpenmiRoot(
                                 CommandApprovalDialog(
                                     pending = pending,
                                     onApprove = { vm.resolveCommandApproval(true) },
+                                    onApproveAlways = { vm.resolveCommandApproval(approved = true, alwaysApprove = true) },
                                     onDeny = { vm.resolveCommandApproval(false) },
                                 )
                             }
@@ -1129,8 +1130,9 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
     Spacer(Modifier.height(12.dp))
     val isUltra = vm.credits.isUltra
     val isPaid = isUltra || vm.credits.isPaid
+    val activeModelIdx = vm.activeModelIndex(vm.models, s.selectedModel, s.selectedModelKey)
     vm.models.forEachIndexed { idx, m ->
-        val selected = s.selectedModel == m.id
+        val selected = idx == activeModelIdx
         val lockedUltra = !m.isByok && m.ultraOnly && !isUltra
         val lockedPaid = !m.isByok && !m.ultraOnly && m.paidOnly && !isPaid
         GroupItem(idx, vm.models.size, selected = selected, onClick = {
@@ -1988,6 +1990,7 @@ private fun NotificationsInboxSheet(
 private fun CommandApprovalDialog(
     pending: PendingCommandApproval,
     onApprove: () -> Unit,
+    onApproveAlways: () -> Unit,
     onDeny: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -2024,6 +2027,15 @@ private fun CommandApprovalDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant,
                 )
+                FilledTonalButton(
+                    onClick = onApproveAlways,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Sym.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Approve without asking again")
+                }
             }
         },
         dismissButton = {

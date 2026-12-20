@@ -254,8 +254,8 @@ fun ChatScreen(
         vm.sendMessage(clean)
     }
 
-    val activeModel = remember(vm.models, s.selectedModel) {
-        vm.models.firstOrNull { it.id == s.selectedModel }
+    val activeModel = remember(vm.models, s.selectedModel, s.selectedModelKey, vm.credits.isPaid, vm.credits.isUltra) {
+        vm.activeModelInfo()
     }
     val activeModelLabel = activeModel?.shownName ?: s.selectedModel
     val activeModelVisionCapable = remember(activeModel, s.selectedModel) {

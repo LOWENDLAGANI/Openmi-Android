@@ -106,7 +106,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var pendingCommandApproval by mutableStateOf<PendingCommandApproval?>(agentController.pendingCommandApproval.value)
         private set
 
-    fun resolveCommandApproval(approved: Boolean) {
+    fun resolveCommandApproval(approved: Boolean, alwaysApprove: Boolean = false) {
+        if (approved && alwaysApprove) {
+            updateSettings { it.copy(autoApproveCommands = true) }
+            showToast("Auto-approve enabled · change anytime in Settings")
+        }
         agentController.resolveCommandApproval(approved)
     }
 
@@ -1389,9 +1393,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         overlay = OverlayScreen.NONE
     }
 
+    fun isModelLocked(model: ModelInfo): Boolean {
+        val isUltra = credits.isUltra
+        val isPaid = isUltra || credits.isPaid
+        val lockedUltra = !model.isByok && model.ultraOnly && !isUltra
+        val lockedPaid = !model.isByok && !model.ultraOnly && model.paidOnly && !isPaid
+        return lockedUltra || lockedPaid
+    }
+
+    fun activeModelIndex(
+        list: List<ModelInfo> = models,
+        selectedId: String = settings.value.selectedModel,
+        selectedKey: String = settings.value.selectedModelKey,
+    ): Int {
+        val id = selectedId.ifBlank { "openmi-default" }
+        if (selectedKey.isNotBlank()) {
+            val exactIdx = list.indexOfFirst { it.id == id && it.selectionKey == selectedKey }
+            if (exactIdx >= 0) {
+                if (!isModelLocked(list[exactIdx])) return exactIdx
+                val unlockedSameId = list.indexOfFirst { it.id == id && !isModelLocked(it) }
+                return if (unlockedSameId >= 0) unlockedSameId else exactIdx
+            }
+        }
+        val unlockedIdx = list.indexOfFirst { it.id == id && !isModelLocked(it) }
+        if (unlockedIdx >= 0) return unlockedIdx
+        return list.indexOfFirst { it.id == id }
+    }
+
     fun activeModelInfo(): ModelInfo? {
-        val id = settings.value.selectedModel.ifBlank { "openmi-default" }
-        return models.firstOrNull { it.id == id }
+        return models.getOrNull(activeModelIndex())
     }
 
     fun isActiveModelVisionCapable(): Boolean {
@@ -1521,7 +1551,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dataConsentError = null
             return false
         }
-        updateSettings { it.copy(selectedModel = model.id) }
+        updateSettings { it.copy(selectedModel = model.id, selectedModelKey = model.selectionKey) }
         return true
     }
 
@@ -1546,7 +1576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 models = models.map {
                     if (it.id == target.id) it.copy(dataConsentAccepted = true) else it
                 }
-                updateSettings { it.copy(selectedModel = target.id) }
+                updateSettings { it.copy(selectedModel = target.id, selectedModelKey = target.selectionKey) }
                 pendingDataConsentModel = null
                 pendingDataConsentPrompt = null
                 dataConsentSaving = false

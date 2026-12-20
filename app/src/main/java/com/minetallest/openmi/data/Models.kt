@@ -31,6 +31,7 @@ data class AppSettings(
     val terminalFontSizeSp: Int = 13,
     val terminalKeepAwake: Boolean = true,
     val selectedModel: String = "openmi-default",
+    val selectedModelKey: String = "",
     val reasoningEffort: String = "auto", // auto | low | medium | high
     val activeWorkspacePath: String = "",
     val savedProjects: List<SavedProject> = emptyList(),
@@ -43,6 +44,7 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true,
     val autoDownloadOnWifi: Boolean = true,
     val commandTimeoutSec: Int = 30,
+    val autoApproveCommands: Boolean = false,
     val subAgentsEnabled: Boolean = true,
     val selectedCountryCode: String = "", // "" = auto-detect from device; ISO2 = manual override
 )
@@ -135,6 +137,16 @@ data class ModelInfo(
     @SerialName("data_consent_accepted") val dataConsentAccepted: Boolean = false,
 ) {
     val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: label.ifBlank { id }
+    val selectionKey: String
+        get() = buildString {
+            append(id)
+            append('|')
+            append(shownName)
+            append('|')
+            append(if (isByok) "byok" else if (ultraOnly) "ultra" else if (paidOnly) "pro" else "free")
+            append('|')
+            append(tokenMultiplier)
+        }
     val isVisionCapable: Boolean
         get() = isVisionModel(
             modelId = id,

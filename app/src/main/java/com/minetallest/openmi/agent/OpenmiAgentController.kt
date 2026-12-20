@@ -241,6 +241,9 @@ class OpenmiAgentController(
         reason: String,
         workspaceDir: File,
     ): Boolean = commandApprovalMutex.withLock {
+        if (store.settings.value.autoApproveCommands) {
+            return@withLock true
+        }
         val deferred = CompletableDeferred<Boolean>()
         val request = PendingCommandApproval(
             command = command,
