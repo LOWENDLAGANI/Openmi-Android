@@ -635,9 +635,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         store.saveSession(s)
                         refreshAccountData()
                         consumePostAuthDestination()
-                        showToast("Welcome! 1,000,000 starter tokens ready.")
+                        showToast("Welcome! 2,000,000 starter tokens ready.")
                     } else {
-                        authNotice = "Verification email sent! Confirm your inbox, then sign in to claim your 1,000,000 free starter tokens."
+                        authNotice = "Verification email sent! Confirm your inbox, then sign in to claim your 2,000,000 free starter tokens."
                     }
                 }
                 .onFailure { err ->

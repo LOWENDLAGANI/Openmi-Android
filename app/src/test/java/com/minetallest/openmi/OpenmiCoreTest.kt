@@ -45,7 +45,7 @@ class OpenmiCoreTest {
     @Test
     fun `CreditStatus and AdminAppSettings default to updated Paid and Ultra token quotas`() {
         val status = CreditStatus()
-        assertEquals(1_000_000L, status.freeStarterQuota)
+        assertEquals(2_000_000L, status.freeStarterQuota)
         assertEquals(25_000_000L, status.pass15Quota)
         assertEquals(50_000_000L, status.pass30Quota)
         assertEquals(200_000_000L, status.ultra30Quota)

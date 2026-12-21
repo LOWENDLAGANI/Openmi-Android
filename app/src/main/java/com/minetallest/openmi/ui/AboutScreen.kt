@@ -92,7 +92,7 @@ fun AboutScreen(
         val targetFrac = if (c.passQuotaTotal > 0) {
             (c.passQuotaRemaining.toFloat() / c.passQuotaTotal.toFloat()).coerceIn(0f, 1f)
         } else {
-            (c.quotaWallet.toFloat() / 1_000_000f).coerceIn(0.08f, 1f)
+            (c.quotaWallet.toFloat() / c.freeStarterQuota.coerceAtLeast(1L).toFloat()).coerceIn(0.08f, 1f)
         }
         val prog by animateFloatAsState(
             targetValue = if (!shown) 0f else targetFrac,

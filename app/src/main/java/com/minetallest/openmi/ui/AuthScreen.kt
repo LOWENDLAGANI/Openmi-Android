@@ -61,7 +61,7 @@ fun AuthScreen(
         )
 
         Spacer(Modifier.height(18.dp))
-        // One-time 1M free starter tokens highlight pill
+        // One-time 2M free starter tokens highlight pill
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = cs.tertiaryContainer,
@@ -81,7 +81,7 @@ fun AuthScreen(
                     Icon(Sym.CardGiftcard, null, tint = cs.onTertiaryContainer, modifier = Modifier.size(20.dp))
                 }
                 Text(
-                    "New accounts include 1,000,000 free starter tokens — never expires.",
+                    "New accounts include 2,000,000 free starter tokens — never expires.",
                     style = MaterialTheme.typography.labelLarge,
                     color = cs.onTertiaryContainer,
                 )
@@ -179,7 +179,7 @@ fun AuthScreen(
         Spacer(Modifier.height(16.dp))
 
         CtaButton(
-            text = if (isSignUp) "Create Account & Claim 1M Tokens" else "Sign In",
+            text = if (isSignUp) "Create Account & Claim 2M Tokens" else "Sign In",
             icon = if (isSignUp) Sym.RocketLaunch else Sym.Login,
             loading = vm.authBusy,
             modifier = Modifier.reveal(5),
