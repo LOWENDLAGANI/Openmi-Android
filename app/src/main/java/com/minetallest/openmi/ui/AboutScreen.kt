@@ -76,6 +76,13 @@ fun AboutScreen(
             )
             Text("Openmi", style = MaterialTheme.typography.displaySmallEmphasized, color = cs.onSurface)
             Text(
+                "Making for everyone",
+                Modifier.padding(top = 2.dp),
+                style = MaterialTheme.typography.titleSmall,
+                color = cs.primary,
+                textAlign = TextAlign.Center,
+            )
+            Text(
                 "v${BuildConfig.VERSION_NAME} · ${vm.paths.termuxArch}",
                 Modifier.padding(top = 4.dp),
                 style = MaterialTheme.typography.bodySmall,

@@ -1,5 +1,7 @@
 # Openmi Android
 
+> **Openmi — Making for everyone**
+
 **Openmi — your AI coding agent, on your phone.**
 
 Openmi Android gives Android developers and students a native Kotlin AI coding agent with an on-device Linux shell (Alpine ~3.5 MB or Ubuntu ~28 MB). Clone repositories, run `git`, `python`, `node`, and tests, and ship fixes right from your phone — using your own API keys (BYOK) or **2M free starter tokens (no card required)**.
