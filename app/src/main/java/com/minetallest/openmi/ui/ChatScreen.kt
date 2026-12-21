@@ -249,11 +249,13 @@ fun ChatScreen(
             vm.sendMessage(clean)
             return
         }
-        vm.haptic(H.LIGHT)
-        showComposerSheet = false
-        input = ""
-        stickToBottom = true
-        vm.sendMessage(clean)
+        val sent = vm.sendMessage(clean)
+        if (sent || vm.pendingDataConsentModel != null) {
+            vm.haptic(H.LIGHT)
+            showComposerSheet = false
+            input = ""
+            stickToBottom = true
+        }
     }
 
     val activeModel = remember(vm.models, s.selectedModel, s.selectedModelKey, vm.credits.isPaid, vm.credits.isUltra) {

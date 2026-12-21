@@ -25,6 +25,7 @@ data class BackgroundTaskInfo(
     val startedAtMs: Long,
     val maxDurationMs: Long = OpenmiShellEngine.DEFAULT_BG_TIMEOUT_MS,
     @Volatile var finished: Boolean = false,
+    @Volatile var finishedAtMs: Long = 0L,
     @Volatile var timedOut: Boolean = false,
     @Volatile var exitCode: Int? = null,
 )
@@ -114,6 +115,7 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
         cwd: File? = null,
         maxDurationMs: Long = DEFAULT_BG_TIMEOUT_MS,
     ): String {
+        pruneFinishedBackgroundTasks()
         paths.ensureBaseDirs()
         val workDir = (cwd?.takeIf { it.isDirectory } ?: paths.projectsDir).apply { mkdirs() }
         val pb = buildShellProcessBuilder(command, workDir).apply {
@@ -163,9 +165,24 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
             }.onFailure {
                 info.exitCode = -1
             }
+            info.finishedAtMs = System.currentTimeMillis()
             info.finished = true
         }
         return taskId
+    }
+
+    private fun pruneFinishedBackgroundTasks() {
+        val now = System.currentTimeMillis()
+        val finished = backgroundTasks.values.filter { it.finished }
+        finished.filter { it.finishedAtMs > 0L && now - it.finishedAtMs > FINISHED_TASK_TTL_MS }
+            .forEach { backgroundTasks.remove(it.taskId) }
+        val remainingFinished = backgroundTasks.values.filter { it.finished }
+        if (remainingFinished.size > MAX_FINISHED_TASKS) {
+            remainingFinished
+                .sortedBy { it.finishedAtMs }
+                .take(remainingFinished.size - MAX_FINISHED_TASKS)
+                .forEach { backgroundTasks.remove(it.taskId) }
+        }
     }
 
     fun readBackgroundTask(taskId: String): String {
@@ -211,6 +228,8 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
 
     companion object {
         private const val MAX_BUFFER_CHARS = 128 * 1024
+        private const val FINISHED_TASK_TTL_MS = 15 * 60_000L
+        private const val MAX_FINISHED_TASKS = 32
         const val MAX_OUTPUT_BYTES = 16 * 1024
         const val MIN_TIMEOUT_MS = 2_000L
         const val MAX_TIMEOUT_MS = 600_000L

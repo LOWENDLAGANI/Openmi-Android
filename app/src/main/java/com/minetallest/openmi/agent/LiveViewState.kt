@@ -769,12 +769,24 @@ class LiveViewController {
         )
         private const val MAX_PREVIEW_BYTES = 512_000L
 
-        private fun resolveWorkspaceHistoryFile(workspaceCanon: File, rawPath: String): File? {
+        internal fun resolveWorkspaceHistoryFile(workspaceCanon: File, rawPath: String): File? {
             val cleaned = rawPath.trim().removeSurrounding("\"").removeSurrounding("'")
             if (cleaned.isBlank()) return null
             val candidate = if (cleaned.startsWith("/")) {
                 val abs = File(cleaned)
-                if (abs.exists()) abs else File(workspaceCanon, cleaned.trimStart('/'))
+                if (abs.exists()) {
+                    abs
+                } else {
+                    val guestStripped = when {
+                        cleaned == "/workspace" -> ""
+                        cleaned.startsWith("/workspace/") -> cleaned.removePrefix("/workspace/")
+                        cleaned.startsWith("/home/openmi/projects/") -> cleaned.removePrefix("/home/openmi/projects/")
+                        cleaned.startsWith("/home/openmi/") -> cleaned.removePrefix("/home/openmi/")
+                        cleaned.startsWith("/root/") -> cleaned.removePrefix("/root/")
+                        else -> cleaned.trimStart('/')
+                    }
+                    if (guestStripped.isBlank()) workspaceCanon else File(workspaceCanon, guestStripped)
+                }
             } else {
                 File(workspaceCanon, cleaned)
             }

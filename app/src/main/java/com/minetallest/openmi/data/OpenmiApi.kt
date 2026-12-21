@@ -252,8 +252,9 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         if (ageMs < 0L || ageMs > PKCE_TTL_MS) {
             throw ApiException(400, "oauth_state_expired", "OAuth sign-in expired. Please try again.")
         }
-        // Require matching state when pendingPkce.state is set.
-        val returnedState = queryParams["state"].orEmpty()
+        // Require matching state when pendingPkce.state is set (query takes precedence over fragment).
+        val returnedState = queryParams["state"]?.takeIf { it.isNotBlank() }
+            ?: fragmentParams["state"].orEmpty()
         if (pendingPkce.state.isNotBlank() &&
             (returnedState.isBlank() || !constantTimeEquals(returnedState, pendingPkce.state))
         ) {

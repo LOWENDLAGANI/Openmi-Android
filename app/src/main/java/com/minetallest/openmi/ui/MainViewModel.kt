@@ -549,17 +549,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 showLinuxSetup = false
-                haptic(H.SUCCESS)
-                showToast("${distro.displayName} is ready")
+                val warningState = bootstrap.state.value as? BootstrapState.ReadyWithWarning
+                if (warningState != null) {
+                    haptic(H.WARNING)
+                    showToast(warningState.message)
+                } else {
+                    haptic(H.SUCCESS)
+                    showToast("${distro.displayName} is ready")
+                }
                 _terminalService.value?.let { svc ->
                     svc.closeAllSessions()
-                    svc.createSession(cwd = activeWorkspaceDir().absolutePath)
+                    svc.createSession(cwd = activeWorkspaceDir(ensureExists = true).absolutePath)
                 }
             }.onFailure { err ->
                 haptic(H.ERROR)
                 showToast(err.message ?: "Linux setup failed")
             }
         }
+    }
+
+    fun dismissBootstrapWarning() {
+        bootstrap.dismissWarning()
     }
 
     fun skipLinuxSetup() {
@@ -1307,10 +1317,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== Workspace & Conversations ====================
 
-    fun activeWorkspaceDir(): File {
+    fun activeWorkspaceDir(ensureExists: Boolean = false): File {
         val configured = settings.value.activeWorkspacePath.trim()
         val f = if (configured.isNotBlank()) File(configured) else paths.projectsDir
-        if (!f.exists()) f.mkdirs()
+        if (ensureExists && !f.exists()) f.mkdirs()
         return f
     }
 
@@ -1586,9 +1596,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPendingDataConsent() {
         if (dataConsentSaving) return
+        val unsentPrompt = pendingDataConsentPrompt
         pendingDataConsentModel = null
         pendingDataConsentPrompt = null
         dataConsentError = null
+        if (!unsentPrompt.isNullOrBlank()) {
+            pendingChatDraft = if (pendingChatDraft.isBlank()) unsentPrompt else "$unsentPrompt\n\n$pendingChatDraft"
+        }
     }
 
     fun acceptPendingDataConsent() {
@@ -1623,10 +1637,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendMessage(prompt: String, skipConsentCheck: Boolean = false) {
+    fun sendMessage(prompt: String, skipConsentCheck: Boolean = false): Boolean {
         val cleanRaw = prompt.trim()
         val staged = pendingChatAttachments
-        if ((cleanRaw.isBlank() && staged.isEmpty()) || isAgentRunning) return
+        if ((cleanRaw.isBlank() && staged.isEmpty()) || isAgentRunning) return false
 
         // Handle `/swarm` command (Swarm runs strictly via `/swarm <task>`)
         val isSlashSwarm = cleanRaw.equals("/swarm", ignoreCase = true) ||
@@ -1639,11 +1653,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 showToast("Usage: /swarm <task> to launch parallel agents")
             }
-            return
+            return false
         }
         val effectiveSwarm = isSlashSwarm
-        val clean = if (isSlashSwarm) cleanRaw.removePrefix("/swarm").removePrefix("/SWARM").trim() else cleanRaw
-        if (clean.isBlank() && staged.isEmpty()) return
+        val clean = if (isSlashSwarm) cleanRaw.substring(6).trim() else cleanRaw
+        if (clean.isBlank() && staged.isEmpty()) return false
 
         val activeModel = activeModelInfo()
         if (!skipConsentCheck && activeModel != null && activeModel.requiresDataConsent && !activeModel.dataConsentAccepted) {
@@ -1651,7 +1665,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingDataConsentModel = activeModel
             pendingDataConsentPrompt = cleanRaw
             dataConsentError = null
-            return
+            return false
         }
 
         if (staged.any { it.isImage } && !isActiveModelVisionCapable()) {
@@ -1659,7 +1673,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val label = activeModelInfo()?.shownName ?: settings.value.selectedModel
             showToast("$label doesn't support images. Switch to a vision model or remove the picture.")
             showModelSheet = true
-            return
+            return false
         }
 
         val conv = activeConversation()
@@ -1685,7 +1699,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.copy(title = newTitle, messages = c.messages + userMsg)
         }
 
-        val workspaceDir = activeWorkspaceDir()
+        val workspaceDir = activeWorkspaceDir(ensureExists = true)
         val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
         val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
         val supportsVision = isActiveModelVisionCapable()
@@ -1701,6 +1715,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             maxImagesInHistory = maxImagesInHistory,
             swarmMode = effectiveSwarm,
         )
+        return true
     }
 
     private fun applyTurnUsage(done: ChatStreamEvent.Done) {

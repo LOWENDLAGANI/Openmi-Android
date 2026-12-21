@@ -574,9 +574,13 @@ fun formatTokens(units: Long): String {
     return when {
         abs >= 1_000_000L -> {
             val m = abs / 1_000_000.0
-            if (m >= 10.0) "$sign${"%.1f".format(m)}M" else "$sign${"%.2f".format(m)}M"
+            if (m >= 10.0) {
+                "$sign${String.format(java.util.Locale.US, "%.1f", m)}M"
+            } else {
+                "$sign${String.format(java.util.Locale.US, "%.2f", m)}M"
+            }
         }
-        abs >= 1_000L -> "$sign${"%.1f".format(abs / 1_000.0)}K"
+        abs >= 1_000L -> "$sign${String.format(java.util.Locale.US, "%.1f", abs / 1_000.0)}K"
         else -> "$sign$abs"
     }
 }

@@ -1183,14 +1183,19 @@ fun WorkspaceScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val clean = folderName.trim().replace("/", "_")
-                        if (clean.isNotEmpty()) {
+                        val dir = resolveSafeWorkspaceChild(currentDir, folderName)
+                        if (dir == null) {
+                            vm.showToast("Invalid folder name")
+                        } else if (dir.exists()) {
+                            vm.showToast("${dir.name} already exists")
+                        } else if (dir.mkdirs()) {
                             vm.haptic(H.SUCCESS)
-                            val dir = File(currentDir, clean).apply { mkdirs() }
                             currentDir = dir
                             refreshTick++
+                            showNewFolderDialog = false
+                        } else {
+                            vm.showToast("Could not create folder ${dir.name}")
                         }
-                        showNewFolderDialog = false
                     },
                     shapes = ButtonDefaults.shapes(),
                 ) { Text("Create") }
@@ -1225,19 +1230,22 @@ fun WorkspaceScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val clean = fileName.trim().replace("/", "_")
-                        if (clean.isNotEmpty()) {
-                            val newFile = File(currentDir, clean)
-                            if (newFile.exists()) {
-                                vm.showToast("${newFile.name} already exists")
-                            } else {
-                                runCatching { newFile.createNewFile() }
+                        val newFile = resolveSafeWorkspaceChild(currentDir, fileName)
+                        if (newFile == null) {
+                            vm.showToast("Invalid file name")
+                        } else if (newFile.exists()) {
+                            vm.showToast("${newFile.name} already exists")
+                        } else {
+                            val created = runCatching { newFile.createNewFile() }.getOrDefault(false)
+                            if (created) {
                                 vm.haptic(H.SUCCESS)
                                 refreshTick++
                                 editingFile = newFile
+                                showNewFileDialog = false
+                            } else {
+                                vm.showToast("Could not create ${newFile.name}")
                             }
                         }
-                        showNewFileDialog = false
                     },
                     shapes = ButtonDefaults.shapes(),
                 ) { Text("Create") }
@@ -1266,27 +1274,29 @@ fun WorkspaceScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val clean = newName.trim().replace("/", "_")
-                        if (clean.isNotEmpty() && clean != target.name) {
-                            val dest = File(target.parentFile, clean)
-                            if (dest.exists()) {
-                                vm.showToast("$clean already exists")
-                            } else {
-                                val wasActive = canonicalOrAbs(target) == activeCanon
-                                if (target.renameTo(dest)) {
-                                    if (dest.isDirectory) {
-                                        vm.renameSavedProjectPath(target, dest)
-                                        if (wasActive) vm.setWorkspaceDir(dest)
-                                    }
-                                    vm.haptic(H.SUCCESS)
-                                    vm.showToast("Renamed to $clean")
-                                    refreshTick++
-                                } else {
-                                    vm.showToast("Could not rename ${target.name}")
+                        val parent = target.parentFile
+                        val dest = if (parent != null) resolveSafeWorkspaceChild(parent, newName) else null
+                        if (dest == null) {
+                            vm.showToast("Invalid name")
+                        } else if (dest.name == target.name) {
+                            renameTarget = null
+                        } else if (dest.exists()) {
+                            vm.showToast("${dest.name} already exists")
+                        } else {
+                            val wasActive = canonicalOrAbs(target) == activeCanon
+                            if (target.renameTo(dest)) {
+                                if (dest.isDirectory) {
+                                    vm.renameSavedProjectPath(target, dest)
+                                    if (wasActive) vm.setWorkspaceDir(dest)
                                 }
+                                vm.haptic(H.SUCCESS)
+                                vm.showToast("Renamed to ${dest.name}")
+                                refreshTick++
+                                renameTarget = null
+                            } else {
+                                vm.showToast("Could not rename ${target.name}")
                             }
                         }
-                        renameTarget = null
                     },
                     shapes = ButtonDefaults.shapes(),
                 ) { Text("Rename") }
@@ -1553,8 +1563,9 @@ private fun FileEditorSheet(
     onDismiss: () -> Unit,
 ) = OpenmiSheet(onDismiss) {
     val close = LocalSheetClose.current
-    val initialText = remember(file) { runCatching { file.readText() }.getOrDefault("") }
+    var initialText by remember(file) { mutableStateOf(runCatching { file.readText() }.getOrDefault("")) }
     var text by remember(file) { mutableStateOf(initialText) }
+    var saveError by remember(file) { mutableStateOf<String?>(null) }
     val hasChanges = text != initialText
     val subtitle = if (hasChanges) "${formatFileSize(file.length())} · Unsaved changes" else formatFileSize(file.length())
 
@@ -1562,10 +1573,15 @@ private fun FileEditorSheet(
     Spacer(Modifier.height(12.dp))
     OutlinedTextField(
         value = text,
-        onValueChange = { text = it },
+        onValueChange = {
+            text = it
+            if (saveError != null) saveError = null
+        },
         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         minLines = 10,
         maxLines = 22,
+        isError = saveError != null,
+        supportingText = saveError?.let { err -> { Text(err, color = MaterialTheme.colorScheme.error) } },
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth(),
     )
@@ -1592,11 +1608,29 @@ private fun FileEditorSheet(
             modifier = Modifier.weight(1f),
             onClick = {
                 runCatching { file.writeText(text) }
-                onSaved()
-                close()
+                    .onSuccess {
+                        initialText = text
+                        saveError = null
+                        onSaved()
+                        close()
+                    }
+                    .onFailure { err ->
+                        saveError = "Failed to save: ${err.message ?: "Write error"}"
+                    }
             },
         )
     }
+}
+
+internal fun resolveSafeWorkspaceChild(parentDir: File, rawName: String): File? {
+    val clean = rawName.trim()
+    if (clean.isEmpty() || clean == "." || clean == "..") return null
+    if (clean.contains('/') || clean.contains('\\') || clean.contains('\u0000')) return null
+    val parentCanon = runCatching { parentDir.canonicalFile }.getOrNull() ?: return null
+    val child = File(parentCanon, clean)
+    val childCanon = runCatching { child.canonicalFile }.getOrNull() ?: return null
+    if (childCanon.parentFile != parentCanon) return null
+    return childCanon
 }
 
 private fun canonicalOrAbs(file: File): String =

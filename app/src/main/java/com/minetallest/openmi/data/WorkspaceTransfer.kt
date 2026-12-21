@@ -213,13 +213,14 @@ object WorkspaceTransfer {
     }
 
     fun buildShareFileIntent(context: Context, file: File): Intent {
+        val shareableFile = ensureShareableFile(context, file)
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
-            file,
+            shareableFile,
         )
         val ext = file.extension.lowercase()
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "text/plain"
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
         val share = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -227,6 +228,36 @@ object WorkspaceTransfer {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return Intent.createChooser(share, "Share ${file.name}")
+    }
+
+    internal fun isUnderConfiguredFileProviderRoot(context: Context, file: File): Boolean {
+        val canon = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
+        val configuredRoots = listOf(
+            File(context.cacheDir, "updates"),
+            File(context.cacheDir, "exports"),
+            File(context.cacheDir, "camera"),
+            File(context.filesDir, "home"),
+        )
+        return configuredRoots.any { root ->
+            val rootCanon = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+            canon.path == rootCanon || canon.path.startsWith("$rootCanon${File.separator}")
+        }
+    }
+
+    private fun ensureShareableFile(context: Context, file: File): File {
+        if (isUnderConfiguredFileProviderRoot(context, file)) return file
+        val shareDir = File(context.cacheDir, "exports/shared").apply { mkdirs() }
+        // Keep the share staging cache small by clearing previous staged files
+        shareDir.listFiles()?.forEach { runCatching { it.delete() } }
+        val safeName = file.name
+            .replace('/', '_')
+            .replace('\\', '_')
+            .replace("\u0000", "")
+            .takeIf { it.isNotBlank() && it != "." && it != ".." }
+            ?: "shared_file"
+        val dest = uniqueFile(shareDir, safeName)
+        file.copyTo(dest, overwrite = true)
+        return dest
     }
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {

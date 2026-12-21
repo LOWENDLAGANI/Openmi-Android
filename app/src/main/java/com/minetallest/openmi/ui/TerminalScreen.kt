@@ -152,6 +152,30 @@ fun TerminalScreen(
                     onUseFallback = { vm.haptic(H.LIGHT); vm.useFallbackShell() },
                 )
             }
+            is BootstrapState.ReadyWithWarning -> {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = cs.tertiaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Sym.Warning, null, Modifier.size(18.dp), tint = cs.onTertiaryContainer)
+                        Text(
+                            st.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onTertiaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { vm.dismissBootstrapWarning() }) {
+                            Text("Dismiss")
+                        }
+                    }
+                }
+            }
             else -> Unit
         }
 

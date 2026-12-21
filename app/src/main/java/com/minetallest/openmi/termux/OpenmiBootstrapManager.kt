@@ -59,6 +59,7 @@ sealed interface BootstrapState {
     data class Extracting(val progress: Float, val message: String) : BootstrapState
     data class Configuring(val message: String) : BootstrapState
     data object Ready : BootstrapState
+    data class ReadyWithWarning(val message: String) : BootstrapState
     data object FallbackShell : BootstrapState
     data class Error(val message: String) : BootstrapState
 }
@@ -88,6 +89,12 @@ class OpenmiBootstrapManager(
         val next = if (paths.isBootstrapInstalled) BootstrapState.Ready else BootstrapState.NotInstalled
         _state.value = next
         return next
+    }
+
+    fun dismissWarning() {
+        if (_state.value is BootstrapState.ReadyWithWarning) {
+            _state.value = BootstrapState.Ready
+        }
     }
 
     fun useFallbackShell() {
@@ -140,6 +147,7 @@ class OpenmiBootstrapManager(
 
             configureRootfs(distro)
 
+            var devPackWarning: String? = null
             if (installDevPack && shellEngine != null) {
                 _state.value = BootstrapState.Configuring("Installing AI dev tools (git, curl, jq, python3, node, ripgrep)…")
                 val res = shellEngine.runCommand(
@@ -155,11 +163,15 @@ class OpenmiBootstrapManager(
                 )
                 if (res.exitCode != 0) {
                     // Keep the installed Linux rootfs usable even if optional dev pack hits a transient network glitch
-                    _state.value = BootstrapState.Configuring("Base Linux ready (dev pack partial: exit ${res.exitCode})")
+                    devPackWarning = "Base Linux ready, but AI dev pack partially failed (exit ${res.exitCode})."
                 }
             }
 
-            _state.value = BootstrapState.Ready
+            _state.value = if (devPackWarning != null) {
+                BootstrapState.ReadyWithWarning(devPackWarning)
+            } else {
+                BootstrapState.Ready
+            }
         }.onFailure { err ->
             _state.value = BootstrapState.Error(err.message ?: "Failed to install Linux environment")
         }
@@ -188,7 +200,12 @@ class OpenmiBootstrapManager(
             }
             _state.value = BootstrapState.Ready
         }.onFailure { err ->
-            _state.value = BootstrapState.Ready
+            val msg = err.message ?: "Failed to install AI dev tools"
+            _state.value = if (paths.isLinuxRootfsInstalled) {
+                BootstrapState.ReadyWithWarning(msg)
+            } else {
+                BootstrapState.Error(msg)
+            }
         }
     }
 

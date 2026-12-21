@@ -142,7 +142,7 @@ class OpenmiToolExecutor(
                 "read_file" -> execReadFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
                 "write_file" -> execWriteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
                 "edit_file" -> execEditFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                "delete_file" -> execDeleteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                "delete_file" -> execDeleteFile(args, workspaceDir, confirmCommand, liveView, agentName, agentRole, agentColorArgb)
                 "move_file" -> execMoveFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
                 "list_dir" -> execListDir(args, workspaceDir)
                 "grep" -> execGrep(args, workspaceDir)
@@ -304,9 +304,10 @@ class OpenmiToolExecutor(
         return ToolExecutionOutput("Updated ${file.relativeToOrSelf(workspaceDir).path} ($count replacement${if (count == 1) "" else "s"}).", exitCode = 0)
     }
 
-    private fun execDeleteFile(
+    private suspend fun execDeleteFile(
         args: JsonObject,
         workspaceDir: File,
+        confirmCommand: (suspend (command: String, reason: String) -> Boolean)?,
         liveView: LiveViewController?,
         agentName: String,
         agentRole: SwarmRole,
@@ -314,9 +315,37 @@ class OpenmiToolExecutor(
     ): ToolExecutionOutput {
         val file = resolvePath(workspaceDir, args.str("path"))
         if (!file.exists()) return ToolExecutionOutput("File already absent: ${file.path}", exitCode = 0)
-        val ok = file.deleteRecursively()
+        val targetCanon = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
+        val wsCanon = runCatching { workspaceDir.canonicalFile }.getOrElse { workspaceDir.absoluteFile }
+        val protectedRoots = listOf(wsCanon, paths.projectsDir, paths.homeDir, paths.rootfsDir)
+            .map { root -> runCatching { root.canonicalFile }.getOrElse { root.absoluteFile } }
+        val isProtectedRootOrAncestor = protectedRoots.any { root ->
+            targetCanon.path == root.path || root.path.startsWith(targetCanon.path + File.separator)
+        }
+        if (isProtectedRootOrAncestor) {
+            return ToolExecutionOutput(
+                "Error: Refusing to delete protected workspace or system root: ${file.path}",
+                exitCode = 1,
+            )
+        }
+        val relPath = file.relativeToOrSelf(workspaceDir).path
+        val isNonEmptyDir = file.isDirectory && (file.listFiles()?.isNotEmpty() == true)
+        if (isNonEmptyDir) {
+            val reason = "recursively deletes non-empty directory '$relPath'"
+            if (confirmCommand == null) {
+                return ToolExecutionOutput(
+                    "Blocked recursive directory deletion ($reason): user confirmation is required.",
+                    exitCode = 1,
+                )
+            }
+            val approved = confirmCommand("delete_file $relPath", reason)
+            if (!approved) {
+                return ToolExecutionOutput("Deletion denied by user ($reason).", exitCode = 1)
+            }
+        }
+        val ok = if (isNonEmptyDir) file.deleteRecursively() else file.delete()
         if (ok) liveView?.onFileDeleted(agentName, agentRole, agentColorArgb, file, workspaceDir)
-        return ToolExecutionOutput(if (ok) "Deleted ${file.relativeToOrSelf(workspaceDir).path}" else "Failed to delete ${file.path}", exitCode = if (ok) 0 else 1)
+        return ToolExecutionOutput(if (ok) "Deleted $relPath" else "Failed to delete ${file.path}", exitCode = if (ok) 0 else 1)
     }
 
     private fun execMoveFile(
@@ -492,7 +521,13 @@ class OpenmiToolExecutor(
                 .replace(Regex("[ \\t\\r]+"), " ")
                 .replace(Regex("\\n{3,}"), "\n\n")
                 .trim()
-            return ToolExecutionOutput("HTTP ${resp.code}\n${stripped.take(maxChars)}", exitCode = if (resp.isSuccessful) 0 else 1)
+            val bodyText = stripped.take(maxChars)
+            val resultText = if (resp.isSuccessful) {
+                "HTTP ${resp.code}\n$bodyText"
+            } else {
+                "Error: HTTP ${resp.code} ${resp.message.ifBlank { "Request failed" }}\n$bodyText"
+            }
+            return ToolExecutionOutput(resultText, exitCode = if (resp.isSuccessful) 0 else 1)
         }
     }
 

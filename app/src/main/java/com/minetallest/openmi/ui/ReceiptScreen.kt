@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.minetallest.openmi.data.CountryCurrency
 import com.minetallest.openmi.data.CurrencyManager
+import com.minetallest.openmi.data.OpenmiNotifications
 import com.minetallest.openmi.data.PaymentRequestInfo
 import com.minetallest.openmi.data.PlanInfo
 import com.minetallest.openmi.data.ReceiptFileDraft
@@ -513,10 +514,11 @@ fun PaymentHistorySection(
                         )
                     }
 
-                    if (!req.receiptUrl.isNullOrBlank()) {
+                    val safeReceiptUrl = req.receiptUrl?.trim()?.takeIf { OpenmiNotifications.isSafeActionUrl(it) }
+                    if (safeReceiptUrl != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(
-                                onClick = { onOpenReceiptUrl(req.receiptUrl) },
+                                onClick = { onOpenReceiptUrl(safeReceiptUrl) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             ) {
                                 Icon(Sym.OpenInNew, null, Modifier.size(15.dp))

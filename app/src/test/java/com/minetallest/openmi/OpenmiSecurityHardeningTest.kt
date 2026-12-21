@@ -353,4 +353,68 @@ class OpenmiSecurityHardeningTest {
             ),
         )
     }
+
+    @Test
+    fun `validateOAuthCallbackParams accepts state returned in fragment while keeping code query-only`() {
+        val api = OpenmiApi { AppSettings() }
+        val started = api.buildOAuthAuthorizeUrl("github")
+
+        val code = api.validateOAuthCallbackParams(
+            queryParams = mapOf("code" to "auth-code-frag-state"),
+            fragmentParams = mapOf("state" to started.pendingPkce.state),
+            pendingPkce = started.pendingPkce,
+        )
+        assertEquals("auth-code-frag-state", code)
+    }
+
+    @Test
+    fun `resolveSafeWorkspaceChild rejects traversal and invalid filenames`() {
+        val dir = Files.createTempDirectory("openmi_safe_child").toFile()
+        try {
+            assertNull(com.minetallest.openmi.ui.resolveSafeWorkspaceChild(dir, ""))
+            assertNull(com.minetallest.openmi.ui.resolveSafeWorkspaceChild(dir, "   "))
+            assertNull(com.minetallest.openmi.ui.resolveSafeWorkspaceChild(dir, "."))
+            assertNull(com.minetallest.openmi.ui.resolveSafeWorkspaceChild(dir, ".."))
+            assertNull(com.minetallest.openmi.ui.resolveSafeWorkspaceChild(dir, "a/b"))
+            assertNull(com.minetallest.openmi.ui.resolveSafeWorkspaceChild(dir, "a\\b"))
+            assertNull(com.minetallest.openmi.ui.resolveSafeWorkspaceChild(dir, "bad\u0000name"))
+
+            val ok = com.minetallest.openmi.ui.resolveSafeWorkspaceChild(dir, "notes.md")
+            assertNotNull(ok)
+            assertEquals(dir.canonicalFile, ok!!.parentFile)
+            assertEquals("notes.md", ok.name)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `formatTokens uses US decimal point regardless of default locale`() {
+        val prev = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY)
+            assertEquals("15.0M", com.minetallest.openmi.data.formatTokens(15_000_000L))
+            assertEquals("1.50M", com.minetallest.openmi.data.formatTokens(1_500_000L))
+            assertEquals("250.5K", com.minetallest.openmi.data.formatTokens(250_500L))
+        } finally {
+            java.util.Locale.setDefault(prev)
+        }
+    }
+
+    @Test
+    fun `LiveView resolveWorkspaceHistoryFile maps guest absolute paths to workspace`() {
+        val ws = Files.createTempDirectory("openmi_lv_guest").toFile().canonicalFile
+        try {
+            val file = File(ws, "app/Main.kt").apply {
+                parentFile?.mkdirs()
+                writeText("fun main() {}")
+            }
+            assertEquals(file, com.minetallest.openmi.agent.LiveViewController.resolveWorkspaceHistoryFile(ws, "/workspace/app/Main.kt"))
+            assertEquals(file, com.minetallest.openmi.agent.LiveViewController.resolveWorkspaceHistoryFile(ws, "/root/app/Main.kt"))
+            assertEquals(file, com.minetallest.openmi.agent.LiveViewController.resolveWorkspaceHistoryFile(ws, "/home/openmi/app/Main.kt"))
+            assertNull(com.minetallest.openmi.agent.LiveViewController.resolveWorkspaceHistoryFile(ws, "/workspace/../outside.kt"))
+        } finally {
+            ws.deleteRecursively()
+        }
+    }
 }

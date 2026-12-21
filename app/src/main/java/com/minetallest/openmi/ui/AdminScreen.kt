@@ -333,9 +333,10 @@ private fun AdminOverviewTab(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (!p.receiptUrl.isNullOrBlank()) {
+                            val safeReceiptUrl = p.receiptUrl?.trim()?.takeIf { OpenmiNotifications.isSafeActionUrl(it) }
+                            if (safeReceiptUrl != null) {
                                 OutlinedButton(
-                                    onClick = { onLaunchCustomTab(p.receiptUrl) },
+                                    onClick = { onLaunchCustomTab(safeReceiptUrl) },
                                     shape = RoundedCornerShape(12.dp),
                                 ) {
                                     Icon(Sym.OpenInNew, null, Modifier.size(15.dp))
@@ -538,10 +539,11 @@ private fun AdminPaymentReviewSheet(
         }
     }
 
-    if (!payment.receiptUrl.isNullOrBlank()) {
+    val safeReceiptUrl = payment.receiptUrl?.trim()?.takeIf { OpenmiNotifications.isSafeActionUrl(it) }
+    if (safeReceiptUrl != null) {
         Spacer(Modifier.height(10.dp))
         FilledTonalButton(
-            onClick = { onOpenReceipt(payment.receiptUrl) },
+            onClick = { onOpenReceipt(safeReceiptUrl) },
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
