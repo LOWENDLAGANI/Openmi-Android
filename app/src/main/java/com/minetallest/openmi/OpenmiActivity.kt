@@ -17,6 +17,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
@@ -45,7 +46,7 @@ class OpenmiActivity : ComponentActivity() {
     private var pendingCameraCaptureFile: File? = null
 
     private val pickChatImagesLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments(),
+        ActivityResultContracts.PickMultipleVisualMedia(ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE),
     ) { uris ->
         if (uris.isNotEmpty()) {
             vm.stageChatAttachmentsFromUris(uris, forceImages = true)
@@ -202,7 +203,9 @@ class OpenmiActivity : ComponentActivity() {
                 )
             },
             pickChatImages = {
-                pickChatImagesLauncher.launch(arrayOf("image/*"))
+                pickChatImagesLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
             },
             captureChatPhoto = {
                 runCatching {
@@ -297,23 +300,72 @@ class OpenmiActivity : ComponentActivity() {
             }
             Intent.ACTION_SEND -> {
                 val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-                val streamUri = getParcelableExtraCompat<Uri>(intent, Intent.EXTRA_STREAM)
-                if (streamUri != null) {
-                    vm.importFilesToWorkspace(listOf(streamUri))
-                    vm.currentTab = MainTab.WORKSPACE
-                }
-                if (!sharedText.isNullOrBlank()) {
-                    vm.openPromptInChat(sharedText, autoSend = false)
-                }
+                val uris = extractSharedUris(intent, multiple = false)
+                handleSharedUris(uris, intent.type, sharedText)
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = getParcelableArrayListExtraCompat<Uri>(intent, Intent.EXTRA_STREAM).orEmpty()
-                if (uris.isNotEmpty()) {
-                    vm.importFilesToWorkspace(uris)
-                    vm.currentTab = MainTab.WORKSPACE
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                val uris = extractSharedUris(intent, multiple = true)
+                handleSharedUris(uris, intent.type, sharedText)
+            }
+        }
+    }
+
+    private fun handleSharedUris(uris: List<Uri>, intentMimeType: String?, sharedText: String?) {
+        val imageUris = mutableListOf<Uri>()
+        val otherUris = mutableListOf<Uri>()
+        for (uri in uris) {
+            if (isSharedImageUri(uri, intentMimeType)) {
+                imageUris += uri
+            } else {
+                otherUris += uri
+            }
+        }
+        if (imageUris.isNotEmpty()) {
+            vm.stageChatAttachmentsFromUris(imageUris, forceImages = true)
+            vm.currentTab = MainTab.CHAT
+        }
+        if (otherUris.isNotEmpty()) {
+            vm.importFilesToWorkspace(otherUris)
+            if (imageUris.isEmpty() && sharedText.isNullOrBlank()) {
+                vm.currentTab = MainTab.WORKSPACE
+            }
+        }
+        if (!sharedText.isNullOrBlank()) {
+            vm.openPromptInChat(sharedText, autoSend = false)
+        }
+    }
+
+    private fun extractSharedUris(intent: Intent, multiple: Boolean): List<Uri> {
+        val result = LinkedHashSet<Uri>()
+        if (multiple) {
+            getParcelableArrayListExtraCompat<Uri>(intent, Intent.EXTRA_STREAM)?.let { result.addAll(it) }
+        } else {
+            getParcelableExtraCompat<Uri>(intent, Intent.EXTRA_STREAM)?.let { result.add(it) }
+        }
+        if (result.isEmpty()) {
+            val clip = intent.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i)?.uri?.let { result.add(it) }
                 }
             }
         }
+        return result.toList()
+    }
+
+    private fun isSharedImageUri(uri: Uri, intentMimeType: String?): Boolean {
+        val resolvedMime = runCatching { contentResolver.getType(uri) }.getOrNull()
+        val displayName = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx) else null
+                } else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+        return ChatAttachmentStore.isImageMimeOrName(resolvedMime, displayName) ||
+            ChatAttachmentStore.isImageMimeOrName(intentMimeType, null)
     }
 
     @Suppress("DEPRECATION")

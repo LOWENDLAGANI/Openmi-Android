@@ -3,7 +3,9 @@ package com.minetallest.openmi.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,6 +33,10 @@ object ChatAttachmentStore {
     const val MAX_FILE_BYTES = 5L * 1024L * 1024L // 5 MB
     const val MAX_INLINE_TEXT_CHARS = 48_000
 
+    private val IMAGE_EXTENSIONS = setOf(
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif",
+    )
+
     private val TEXT_EXTENSIONS = setOf(
         "txt", "md", "markdown", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "env",
         "xml", "html", "htm", "css", "scss", "less", "svg", "csv", "tsv", "log", "sql", "graphql",
@@ -48,6 +54,13 @@ object ChatAttachmentStore {
     fun createCameraCaptureFile(context: Context): File =
         File(cameraCaptureDir(context), "photo_${System.currentTimeMillis()}.jpg")
 
+    fun isImageMimeOrName(mimeType: String?, displayName: String? = null): Boolean {
+        val normMime = mimeType?.trim()?.lowercase().orEmpty()
+        if (normMime.startsWith("image/")) return true
+        val ext = displayName?.substringAfterLast('.', "")?.trim()?.lowercase().orEmpty()
+        return ext.isNotEmpty() && ext in IMAGE_EXTENSIONS
+    }
+
     suspend fun prepareFromUri(
         context: Context,
         uri: Uri,
@@ -57,12 +70,10 @@ object ChatAttachmentStore {
             val (rawName, declaredSize) = queryDisplayNameAndSize(context, uri)
             val displayName = sanitizeFileName(rawName.ifBlank { if (forceImage) "photo.jpg" else "attachment" })
             val mime = (context.contentResolver.getType(uri) ?: inferMimeType(displayName)).lowercase()
-            val isImage = forceImage || mime.startsWith("image/")
+            val isImage = forceImage || isImageMimeOrName(mime, displayName)
 
             if (isImage) {
-                prepareImageStream(context, displayName) {
-                    context.contentResolver.openInputStream(uri)
-                }
+                prepareImageFromUri(context, uri, displayName)
             } else {
                 if (declaredSize > MAX_FILE_BYTES) {
                     error("$displayName exceeds the ${formatFileSize(MAX_FILE_BYTES)} limit.")
@@ -83,37 +94,97 @@ object ChatAttachmentStore {
                 error("Captured photo is empty.")
             }
             val displayName = captureFile.name.ifBlank { "camera_photo.jpg" }
-            val attachment = prepareImageStream(context, displayName) {
-                captureFile.inputStream()
-            }
+            val attachment = prepareImageFromFile(context, captureFile, displayName)
             runCatching { captureFile.delete() }
             attachment
         }
     }
 
-    private fun prepareImageStream(
+    private fun prepareImageFromUri(
         context: Context,
+        uri: Uri,
         displayName: String,
-        openStream: () -> java.io.InputStream?,
     ): ChatAttachment {
-        // 1. Decode bounds only to compute safe subsampling
+        val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                decodeWithImageDecoder(source)
+            }.getOrNull()
+        } else {
+            null
+        } ?: decodeBitmapFromStream { context.contentResolver.openInputStream(uri) }
+
+        return saveBitmapAttachment(context, displayName, decoded)
+    }
+
+    private fun prepareImageFromFile(
+        context: Context,
+        file: File,
+        displayName: String,
+    ): ChatAttachment {
+        val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val source = ImageDecoder.createSource(file)
+                decodeWithImageDecoder(source)
+            }.getOrNull()
+        } else {
+            null
+        } ?: decodeBitmapFromStream { file.inputStream() }
+
+        return saveBitmapAttachment(context, displayName, decoded)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
+    private fun decodeWithImageDecoder(source: ImageDecoder.Source): Bitmap {
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val srcW = info.size.width
+            val srcH = info.size.height
+            val curMax = max(srcW, srcH)
+            if (curMax > MAX_IMAGE_DIMENSION_PX) {
+                val ratio = MAX_IMAGE_DIMENSION_PX.toFloat() / curMax.toFloat()
+                val targetW = (srcW * ratio).toInt().coerceAtLeast(1)
+                val targetH = (srcH * ratio).toInt().coerceAtLeast(1)
+                decoder.setTargetSize(targetW, targetH)
+            }
+        }
+    }
+
+    private fun decodeBitmapFromStream(
+        openStream: () -> java.io.InputStream?,
+    ): Bitmap {
+        // 1. Decode bounds only to compute safe subsampling.
+        // Note: BitmapFactory.decodeStream always returns null when inJustDecodeBounds = true,
+        // so check that openStream() itself succeeded rather than checking the decodeStream result.
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: error("Could not open image.")
+        val boundsStream = openStream() ?: error("Could not open image.")
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             error("Selected file is not a valid image.")
         }
 
         val maxDim = max(bounds.outWidth, bounds.outHeight)
-        var sampleSize = 1
-        while (maxDim / sampleSize > MAX_IMAGE_DIMENSION_PX * 2) {
-            sampleSize *= 2
-        }
+        val sampleSize = computeSampleSize(maxDim, MAX_IMAGE_DIMENSION_PX)
 
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val decoded = openStream()?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+        val decodeStream = openStream() ?: error("Could not open image.")
+        return decodeStream.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
             ?: error("Could not decode image.")
+    }
 
+    internal fun computeSampleSize(maxDim: Int, targetMaxDim: Int): Int {
+        var sampleSize = 1
+        while (maxDim / sampleSize > targetMaxDim * 2) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
+
+    private fun saveBitmapAttachment(
+        context: Context,
+        displayName: String,
+        decoded: Bitmap,
+    ): ChatAttachment {
         val scaled = try {
             val curMax = max(decoded.width, decoded.height)
             if (curMax > MAX_IMAGE_DIMENSION_PX) {

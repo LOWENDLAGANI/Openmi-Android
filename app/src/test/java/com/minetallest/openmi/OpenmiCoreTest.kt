@@ -423,6 +423,27 @@ class OpenmiCoreTest {
     }
 
     @Test
+    fun `ChatAttachmentStore detects image MIME types and extensions and computes safe sample size`() {
+        val store = com.minetallest.openmi.data.ChatAttachmentStore
+        assertTrue(store.isImageMimeOrName("image/jpeg", null))
+        assertTrue(store.isImageMimeOrName("IMAGE/PNG", null))
+        assertTrue(store.isImageMimeOrName("image/heic", "IMG_001"))
+        assertTrue(store.isImageMimeOrName("application/octet-stream", "Screenshot_2026.jpg"))
+        assertTrue(store.isImageMimeOrName(null, "photo.webp"))
+        assertTrue(store.isImageMimeOrName(null, "pic.HEIC"))
+
+        assertFalse(store.isImageMimeOrName("application/pdf", "receipt.pdf"))
+        assertFalse(store.isImageMimeOrName("text/plain", "notes.txt"))
+        assertFalse(store.isImageMimeOrName("*/*", "archive.zip"))
+        assertFalse(store.isImageMimeOrName(null, null))
+
+        assertEquals(1, store.computeSampleSize(1600, 1600))
+        assertEquals(1, store.computeSampleSize(3200, 1600))
+        assertEquals(2, store.computeSampleSize(4000, 1600))
+        assertEquals(4, store.computeSampleSize(8000, 1600))
+    }
+
+    @Test
     fun `OpenmiToolExecutor assessCommandRisk flags risky commands and allows safe commands`() {
         // Risky commands that must prompt for confirmation
         assertNotNull(OpenmiToolExecutor.assessCommandRisk("rm -rf /workspace/src"))
