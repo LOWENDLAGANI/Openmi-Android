@@ -147,4 +147,77 @@ class SubAgentTest {
         } catch (e: kotlinx.coroutines.CancellationException) {
         }
     }
+
+    @Test fun continues_on_length_and_interrupted_finish_reasons() = runBlocking {
+        var turn = 0
+        val runner = OpenmiAgentRunner(
+            stream = { _, _, onEvent ->
+                when (turn++) {
+                    0 -> {
+                        onEvent(ChatStreamEvent.TextDelta("Part 1"))
+                        onEvent(ChatStreamEvent.Done(finishReason = "interrupted"))
+                    }
+                    1 -> {
+                        onEvent(ChatStreamEvent.TextDelta("Part 2"))
+                        onEvent(ChatStreamEvent.Done(finishReason = "length"))
+                    }
+                    else -> {
+                        onEvent(ChatStreamEvent.TextDelta("Final"))
+                        onEvent(ChatStreamEvent.Done(finishReason = "stop"))
+                    }
+                }
+            },
+            executeTool = { _, _ -> ToolExecutionOutput("ok") },
+        )
+        val r = runner.run(emptyList())
+        assertEquals(3, r.requests)
+        assertEquals("Final", r.finalText)
+        assertNull(r.error)
+    }
+
+    @Test fun recovers_from_empty_turn_after_tool_call() = runBlocking {
+        var turn = 0
+        val runner = OpenmiAgentRunner(
+            stream = { _, _, onEvent ->
+                when (turn++) {
+                    0 -> {
+                        onEvent(call("1", "run_command", "command" to "mkdir -p server"))
+                        onEvent(ChatStreamEvent.Done(finishReason = "tool_calls"))
+                    }
+                    1 -> {
+                        // Slow provider emits only thinking or empty turn after tool execution
+                        onEvent(ChatStreamEvent.ThinkingDelta("thinking..."))
+                        onEvent(ChatStreamEvent.Done(finishReason = "stop"))
+                    }
+                    else -> {
+                        onEvent(ChatStreamEvent.TextDelta("Scaffolded project."))
+                        onEvent(ChatStreamEvent.Done(finishReason = "stop"))
+                    }
+                }
+            },
+            executeTool = { _, _ -> ToolExecutionOutput("ok") },
+        )
+        val r = runner.run(emptyList())
+        assertEquals(3, r.requests)
+        assertEquals("Scaffolded project.", r.finalText)
+        assertNull(r.error)
+    }
+
+    @Test fun fails_loudly_if_provider_stays_empty_after_tools() = runBlocking {
+        var turn = 0
+        val runner = OpenmiAgentRunner(
+            stream = { _, _, onEvent ->
+                if (turn++ == 0) {
+                    onEvent(call("1", "run_command", "command" to "echo hi"))
+                    onEvent(ChatStreamEvent.Done(finishReason = "tool_calls"))
+                } else {
+                    onEvent(ChatStreamEvent.Done(finishReason = "stop"))
+                }
+            },
+            executeTool = { _, _ -> ToolExecutionOutput("ok") },
+        )
+        val r = runner.run(emptyList())
+        assertEquals(4, r.requests) // 1 tool turn + 1 empty + 2 empty retries
+        assertNotNull(r.error)
+    }
 }

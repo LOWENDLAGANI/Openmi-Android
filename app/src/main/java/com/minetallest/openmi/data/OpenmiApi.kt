@@ -34,8 +34,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
     }
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(150, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -574,6 +574,34 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }
     }
 
+    private fun isTransientSseError(code: String, message: String): Boolean {
+        val normCode = code.trim().lowercase()
+        if (normCode in setOf(
+                "502",
+                "503",
+                "504",
+                "upstream_error",
+                "upstream_timeout",
+                "upstream_unreachable",
+                "stream_truncated",
+                "stream_error",
+                "overloaded",
+            )
+        ) {
+            return true
+        }
+        val lowerMsg = message.lowercase()
+        return lowerMsg.contains("timed out") ||
+            lowerMsg.contains("timeout") ||
+            lowerMsg.contains("stalled") ||
+            lowerMsg.contains("closed the stream") ||
+            lowerMsg.contains("edge time limit") ||
+            lowerMsg.contains("temporarily unavailable") ||
+            lowerMsg.contains("overloaded") ||
+            lowerMsg.contains("bad gateway") ||
+            lowerMsg.contains("retry your request")
+    }
+
     suspend fun streamChat(
         accessToken: String,
         model: String,
@@ -587,8 +615,10 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         var queueTicket: String? = null
         var handoffCount = 0
         var rateLimitAttempt = 0
+        var transientAttempt = 0
         val maxHandoffs = 24
         val maxRateLimitRetries = 4
+        val maxTransientRetries = 3
 
         while (currentCoroutineContext().isActive) {
             val reqBuilder = authedRequest("$baseUrl/functions/v1/chat", accessToken)
@@ -605,6 +635,10 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 if (cause != null) call.cancel()
             }
             var resumeAfterSecs: Long? = null
+            var sawDone = false
+            var sawError = false
+            var emittedText = false
+            var emittedToolCall = false
             try {
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) {
@@ -640,6 +674,21 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                             )
                             return@use
                         }
+                        if (resp.code in 502..504 && transientAttempt < maxTransientRetries) {
+                            transientAttempt++
+                            val waitSecs = (2L * transientAttempt).coerceAtMost(8L)
+                            resumeAfterSecs = waitSecs
+                            onEvent(
+                                ChatStreamEvent.QueueStatus(
+                                    status = "waiting",
+                                    position = transientAttempt,
+                                    estimatedWaitSec = waitSecs.toInt(),
+                                    tier = "retrying",
+                                    pool = code,
+                                ),
+                            )
+                            return@use
+                        }
                         throw ApiException(resp.code, code, msg)
                     }
 
@@ -667,12 +716,70 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                                 resumeAfterSecs = event.retryAfter.coerceIn(1L, 5L)
                                 break
                             }
-                            else -> {
+                            is ChatStreamEvent.TextDelta -> {
+                                if (event.text.isNotEmpty()) emittedText = true
                                 onEvent(event)
-                                if (event is ChatStreamEvent.Done || event is ChatStreamEvent.Error) break
                             }
+                            is ChatStreamEvent.ToolCall -> {
+                                emittedToolCall = true
+                                onEvent(event)
+                            }
+                            is ChatStreamEvent.Done -> {
+                                sawDone = true
+                                onEvent(event)
+                                break
+                            }
+                            is ChatStreamEvent.Error -> {
+                                if (!emittedText &&
+                                    !emittedToolCall &&
+                                    transientAttempt < maxTransientRetries &&
+                                    isTransientSseError(event.code, event.message)
+                                ) {
+                                    transientAttempt++
+                                    val waitSecs = (2L * transientAttempt).coerceAtMost(8L)
+                                    resumeAfterSecs = waitSecs
+                                    onEvent(
+                                        ChatStreamEvent.QueueStatus(
+                                            status = "waiting",
+                                            position = transientAttempt,
+                                            estimatedWaitSec = waitSecs.toInt(),
+                                            tier = "retrying",
+                                            pool = event.code,
+                                        ),
+                                    )
+                                    break
+                                }
+                                sawError = true
+                                onEvent(event)
+                                break
+                            }
+                            else -> onEvent(event)
                         }
                     }
+                }
+            } catch (e: java.io.IOException) {
+                if (!currentCoroutineContext().isActive) throw e
+                if (emittedToolCall) {
+                    sawDone = true
+                    onEvent(ChatStreamEvent.Done(finishReason = "tool_calls"))
+                } else if (emittedText) {
+                    sawDone = true
+                    onEvent(ChatStreamEvent.Done(finishReason = "interrupted"))
+                } else if (transientAttempt < maxTransientRetries) {
+                    transientAttempt++
+                    val waitSecs = (2L * transientAttempt).coerceAtMost(8L)
+                    resumeAfterSecs = waitSecs
+                    onEvent(
+                        ChatStreamEvent.QueueStatus(
+                            status = "waiting",
+                            position = transientAttempt,
+                            estimatedWaitSec = waitSecs.toInt(),
+                            tier = "retrying",
+                            pool = "network_retry",
+                        ),
+                    )
+                } else {
+                    throw e
                 }
             } finally {
                 cancelHandle?.dispose()
@@ -681,6 +788,39 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             if (resumeAfterSecs != null) {
                 delay(resumeAfterSecs!! * 1000L)
                 continue
+            }
+
+            if (!sawDone && !sawError && currentCoroutineContext().isActive) {
+                when {
+                    emittedToolCall -> {
+                        onEvent(ChatStreamEvent.Done(finishReason = "tool_calls"))
+                    }
+                    emittedText -> {
+                        onEvent(ChatStreamEvent.Done(finishReason = "interrupted"))
+                    }
+                    transientAttempt < maxTransientRetries -> {
+                        transientAttempt++
+                        val waitSecs = (2L * transientAttempt).coerceAtMost(8L)
+                        onEvent(
+                            ChatStreamEvent.QueueStatus(
+                                status = "waiting",
+                                position = transientAttempt,
+                                estimatedWaitSec = waitSecs.toInt(),
+                                tier = "retrying",
+                                pool = "stream_truncated",
+                            ),
+                        )
+                        delay(waitSecs * 1000L)
+                        continue
+                    }
+                    else -> {
+                        throw ApiException(
+                            502,
+                            "stream_truncated",
+                            "The provider closed the stream before finishing its response. Please try again.",
+                        )
+                    }
+                }
             }
             break
         }

@@ -54,23 +54,37 @@ class OpenmiAgentRunner(
     private val maxParallel: Int = SubAgents.MAX_PARALLEL,
     private val timeMs: () -> Long = System::currentTimeMillis,
 ) {
-    private class Turn(val text: String, val calls: List<ChatStreamEvent.ToolCall>, val error: String?)
+    private class Turn(
+        val text: String,
+        val calls: List<ChatStreamEvent.ToolCall>,
+        val error: String?,
+        val finishReason: String = "stop",
+        val hadThinking: Boolean = false,
+    )
 
     private suspend fun streamTurn(wire: List<JsonObject>, allowed: List<String>?, hooks: AgentHooks): Turn {
         val calls = mutableListOf<ChatStreamEvent.ToolCall>()
         val text = StringBuilder()
         var error: String? = null
+        var finishReason = "stop"
+        var hadThinking = false
         try {
             stream(wire, allowed) { ev ->
                 when (ev) {
-                    is ChatStreamEvent.ThinkingDelta -> hooks.onThinking(ev.text)
+                    is ChatStreamEvent.ThinkingDelta -> {
+                        if (ev.text.isNotEmpty()) hadThinking = true
+                        hooks.onThinking(ev.text)
+                    }
                     is ChatStreamEvent.TextDelta -> { text.append(ev.text); hooks.onText(ev.text) }
                     is ChatStreamEvent.Failover -> hooks.onFailover(ev.message)
                     is ChatStreamEvent.QueueStatus -> hooks.onQueueStatus(ev.status, ev.position, ev.estimatedWaitSec, ev.tier, ev.pool)
                     is ChatStreamEvent.QueueHandoff -> hooks.onQueueStatus("waiting", ev.position, ev.estimatedWaitSec, ev.tier, ev.pool)
                     is ChatStreamEvent.ToolCall -> calls += ev
                     is ChatStreamEvent.Error -> error = ev.message
-                    is ChatStreamEvent.Done -> hooks.onTurnUsage(ev)
+                    is ChatStreamEvent.Done -> {
+                        ev.finishReason?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+                        hooks.onTurnUsage(ev)
+                    }
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -78,7 +92,7 @@ class OpenmiAgentRunner(
         } catch (e: Exception) {
             error = e.message ?: "Request failed"
         }
-        return Turn(text.toString(), calls, error)
+        return Turn(text.toString(), calls, error, finishReason, hadThinking)
     }
 
     private suspend fun runTool(
@@ -108,6 +122,9 @@ class OpenmiAgentRunner(
         var lastText = ""
         var failure: String? = null
         var iteration = 0
+        var continuations = 0
+        var emptyRetries = 0
+        var ranAnyTool = false
 
         while (true) {
             if (iteration >= cfg.maxIterations) {
@@ -125,7 +142,40 @@ class OpenmiAgentRunner(
             if (turn.text.isNotEmpty()) {
                 wire += buildJsonObject { put("role", "assistant"); put("content", turn.text) }
             }
-            if (turn.calls.isEmpty()) return AgentRunResult(lastText, requests)
+            if (turn.calls.isEmpty()) {
+                val reason = turn.finishReason.lowercase()
+                if ((reason == "length" || reason == "interrupted") && continuations < MAX_CONTINUATIONS) {
+                    continuations++
+                    val prompt = if (reason == "length") {
+                        "Your previous response or tool call was cut off because it reached the output token limit. Continue right where you left off (split large files into smaller edits if needed) and complete the remaining steps."
+                    } else {
+                        "Your previous response was interrupted mid-stream by a slow provider timeout. Continue right where you left off and complete the remaining steps."
+                    }
+                    wire += buildJsonObject { put("role", "user"); put("content", prompt) }
+                    if (turn.text.isNotEmpty()) hooks.onTurnEnd()
+                    continue
+                }
+                if (turn.text.isBlank() && (ranAnyTool || turn.hadThinking) && emptyRetries < MAX_EMPTY_RETRIES) {
+                    emptyRetries++
+                    wire += buildJsonObject {
+                        put("role", "user")
+                        put(
+                            "content",
+                            "Your previous turn produced no visible response or tool call. Continue executing the next step of the task or provide your final summary.",
+                        )
+                    }
+                    continue
+                }
+                if (turn.text.isBlank() && ranAnyTool) {
+                    failure = "The provider stopped responding after running tools. Send a follow-up message to continue."
+                    break
+                }
+                return AgentRunResult(lastText, requests)
+            }
+
+            continuations = 0
+            emptyRetries = 0
+            ranAnyTool = true
 
             val previews = turn.calls.map { tc ->
                 val (label, preview) = summarize(tc.toolName, tc.arguments)
@@ -160,5 +210,10 @@ class OpenmiAgentRunner(
             }
         }
         return AgentRunResult(lastText, requests, failure)
+    }
+
+    companion object {
+        private const val MAX_CONTINUATIONS = 3
+        private const val MAX_EMPTY_RETRIES = 2
     }
 }

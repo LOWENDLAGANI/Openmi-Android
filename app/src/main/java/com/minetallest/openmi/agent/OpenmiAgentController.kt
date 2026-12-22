@@ -646,15 +646,19 @@ class OpenmiAgentController(
 
             override fun onQueueStatus(status: String, position: Int, estimatedWaitSec: Int, tier: String, pool: String) {
                 if (status == "waiting") {
-                    val note = if (tier.equals("cooldown", ignoreCase = true)) {
-                        "Rate limit cooldown · auto-retrying in ~${estimatedWaitSec}s…"
-                    } else {
-                        val tierLabel = when (tier.lowercase()) {
-                            "ultra" -> "Ultra"
-                            "paid" -> "Paid"
-                            else -> "Free"
+                    val note = when {
+                        tier.equals("cooldown", ignoreCase = true) ->
+                            "Rate limit cooldown · auto-retrying in ~${estimatedWaitSec}s…"
+                        tier.equals("retrying", ignoreCase = true) ->
+                            "Slow provider · auto-retrying ($position/3) in ~${estimatedWaitSec}s…"
+                        else -> {
+                            val tierLabel = when (tier.lowercase()) {
+                                "ultra" -> "Ultra"
+                                "paid" -> "Paid"
+                                else -> "Free"
+                            }
+                            "Queued (#$position) · Est. ~${estimatedWaitSec}s · Priority: $tierLabel"
                         }
-                        "Queued (#$position) · Est. ~${estimatedWaitSec}s · Priority: $tierLabel"
                     }
                     _statusText.value = note
                     updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(queueNote = note) }
