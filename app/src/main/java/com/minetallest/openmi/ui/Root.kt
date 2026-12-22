@@ -841,16 +841,20 @@ private fun GlobalSearchSheet(vm: MainViewModel, onDismiss: () -> Unit) = Openmi
                     Icon(if (m.ultraOnly || m.paidOnly) Sym.Diamond else Sym.AutoAwesome, null, tint = if (m.ultraOnly) cs.primary else cs.secondary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(m.shownName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Text(
-                        when {
-                            lockedUltra -> "ULTRA · LOCKED"
-                            m.ultraOnly -> "ULTRA · ${m.tokenMultiplier}x"
-                            lockedPaid -> "PRO · LOCKED"
-                            else -> "${m.tokenMultiplier}x"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (lockedUltra || lockedPaid) cs.error else cs.onSurfaceVariant,
-                    )
+                    val tierLabel = when {
+                        lockedUltra -> "ULTRA · LOCKED"
+                        m.ultraOnly -> "ULTRA"
+                        lockedPaid -> "PRO · LOCKED"
+                        m.paidOnly -> "PRO"
+                        else -> ""
+                    }
+                    if (tierLabel.isNotEmpty()) {
+                        Text(
+                            tierLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (lockedUltra || lockedPaid) cs.error else cs.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -1242,7 +1246,7 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
                         }
                     }
                     Text(
-                        "${m.tokenMultiplier}x · ${formatTokens(m.contextWindow.toLong())}",
+                        formatTokens(m.contextWindow.toLong()),
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                         maxLines = 1,
