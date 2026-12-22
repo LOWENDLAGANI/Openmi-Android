@@ -286,7 +286,7 @@ class OpenmiTerminalService : Service() {
                 "Openmi Background Engine",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Keeps embedded Termux Linux sessions and autonomous AI runs active in the background"
+                description = "Keeps on-device Linux shell sessions and autonomous AI runs active in the background"
             }
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)

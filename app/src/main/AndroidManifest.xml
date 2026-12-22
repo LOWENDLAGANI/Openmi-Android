@@ -109,7 +109,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Embedded Termux Linux shell sessions and AI coding tool execution" />
+                android:value="On-device Linux shell sessions (Alpine/Ubuntu via PRoot) and AI coding tool execution" />
         </service>
     </application>
 </manifest>

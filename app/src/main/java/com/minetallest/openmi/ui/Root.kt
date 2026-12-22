@@ -1558,7 +1558,7 @@ private fun BindAccountSheet(
 
     Spacer(Modifier.height(10.dp))
     Text(
-        "All linked methods share the same Openmi credits, plans, and CLI account.",
+        "All linked methods share the same Openmi account, credits, and plans across Android, Desktop, CLI, and Web.",
         style = MaterialTheme.typography.labelSmall,
         color = cs.onSurfaceVariant,
     )

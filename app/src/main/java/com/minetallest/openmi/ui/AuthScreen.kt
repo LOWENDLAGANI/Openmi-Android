@@ -53,7 +53,7 @@ fun AuthScreen(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "Fast native AI coding assistant with embedded Termux Linux",
+            "Fast native AI coding assistant with an on-device Linux shell (Alpine/Ubuntu)",
             style = MaterialTheme.typography.bodyLarge,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -223,7 +223,7 @@ fun AuthScreen(
 
         Spacer(Modifier.height(16.dp))
         Text(
-            "Connected to Openmi Cloud (same account as Openmi CLI)",
+            "Connected to Openmi Cloud (one account across Android, Desktop, CLI & Web)",
             style = MaterialTheme.typography.labelSmall,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center,

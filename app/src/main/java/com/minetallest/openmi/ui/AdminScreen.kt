@@ -86,7 +86,7 @@ fun AdminScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Deploy mobile-admin Edge Function", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = cs.onErrorContainer)
                     Text(
-                        "Run `supabase db push` and `supabase functions deploy mobile-admin` from this repo against your Openmi Supabase project to enable live admin controls.",
+                        "Run `supabase db push` and `supabase functions deploy mobile-admin` from the Openmi-cli repository against your Openmi Supabase project to enable live admin controls.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onErrorContainer,
                     )
