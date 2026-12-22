@@ -613,6 +613,7 @@ class OpenmiAgentController(
                             askUser = { question, options, allowCustom ->
                                 requestUserQuestion(convId, question, options, allowCustom)
                             },
+                            accessTokenProvider = { validAccessToken() },
                             liveView = liveViewController,
                             agentName = leadName,
                             agentRole = SwarmRole.COORDINATOR,
@@ -840,6 +841,7 @@ class OpenmiAgentController(
                             workspaceDir = workspaceDir,
                             onLiveOutput = onLive,
                             confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
+                            accessTokenProvider = { validAccessToken() },
                             liveView = liveViewController,
                             agentName = member.name,
                             agentRole = role,
@@ -962,7 +964,9 @@ class OpenmiAgentController(
             is SubAgents.SpawnRequest.Refused -> return ToolExecutionOutput(req.message, exitCode = 1)
             is SubAgents.SpawnRequest.Ok -> req
         }
-        val exploreColor = SwarmSpec.colorForIndex(2)
+        val isResearcher = ok.type == "researcher"
+        val subAgentName = ok.type
+        val subAgentColor = SwarmSpec.colorForIndex(if (isResearcher) 5 else 2)
         val child = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
                 api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, emptyList(), onEvent)
@@ -973,18 +977,20 @@ class OpenmiAgentController(
                     args = tc.arguments,
                     workspaceDir = workspaceDir,
                     onLiveOutput = onLive,
+                    accessTokenProvider = { validAccessToken() },
                     liveView = liveViewController,
-                    agentName = "explore",
+                    agentName = subAgentName,
                     agentRole = SwarmRole.RESEARCHER,
-                    agentColorArgb = exploreColor,
+                    agentColorArgb = subAgentColor,
                 )
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
         )
+        val systemPrompt = if (isResearcher) SubAgents.RESEARCHER_SYSTEM_PROMPT else SubAgents.EXPLORE_SYSTEM_PROMPT
         val messages = listOf(
             buildJsonObject {
                 put("role", "system")
-                put("content", SubAgents.EXPLORE_SYSTEM_PROMPT + "\n\n" + toolExecutor.buildRuntimeSystemContext(workspaceDir))
+                put("content", systemPrompt + "\n\n" + toolExecutor.buildRuntimeSystemContext(workspaceDir))
             },
             buildJsonObject {
                 put("role", "user")
@@ -992,20 +998,20 @@ class OpenmiAgentController(
             },
         )
         val cfg = RunConfig(
-            allowedTools = SubAgents.EXPLORE_TOOLS,
-            maxIterations = SubAgents.MAX_SUBAGENT_ITERATIONS,
+            allowedTools = if (isResearcher) SubAgents.RESEARCHER_TOOLS else SubAgents.EXPLORE_TOOLS,
+            maxIterations = if (isResearcher) SubAgents.MAX_RESEARCHER_ITERATIONS else SubAgents.MAX_SUBAGENT_ITERATIONS,
             toolResultCap = SubAgents.MAX_TOOL_RESULT_CHARS,
             maxHistoryChars = SubAgents.MAX_HISTORY_CHARS,
             finalizeOnFailure = true,
         )
         val progressHooks = object : AgentHooks {
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
-                liveViewController.onToolStarted("explore:${call.callId}", "explore", SwarmRole.RESEARCHER, exploreColor, call.toolName, summary, preview)
+                liveViewController.onToolStarted("$subAgentName:${call.callId}", subAgentName, SwarmRole.RESEARCHER, subAgentColor, call.toolName, summary, preview)
                 onProgress("→ $summary ${preview.take(100)}")
             }
 
             override fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {
-                liveViewController.onToolFinished("explore:${call.callId}", output.resultText, output.exitCode)
+                liveViewController.onToolFinished("$subAgentName:${call.callId}", output.resultText, output.exitCode)
             }
 
             override fun onTurnUsage(done: ChatStreamEvent.Done) {
@@ -1013,7 +1019,7 @@ class OpenmiAgentController(
             }
         }
         val result = child.run(messages, cfg, progressHooks)
-        val summary = SubAgents.formatSummary(result.finalText)
+        val summary = SubAgents.formatSummary(result.finalText, ok.type)
         val text = if (result.error != null) "$summary\n\n(sub-agent stopped early: ${result.error})" else summary
         return ToolExecutionOutput(
             text,

@@ -549,6 +549,50 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         runCatching { executeJson(req) }
     }
 
+    // ==================== Web Search (/functions/v1/search) ====================
+
+    data class WebSearchResult(
+        val title: String,
+        val url: String,
+        val snippet: String,
+        val published: String? = null,
+    )
+
+    suspend fun webSearch(
+        accessToken: String,
+        query: String,
+        maxResults: Int = 5,
+        domains: List<String> = emptyList(),
+        recency: String? = null,
+    ): List<WebSearchResult> = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("query", query)
+            put("max_results", maxResults)
+            if (domains.isNotEmpty()) {
+                put("domains", JsonArray(domains.map { JsonPrimitive(it) }))
+            }
+            if (!recency.isNullOrBlank()) {
+                put("recency", recency)
+            }
+        }.toString()
+        val req = authedRequest("$baseUrl/functions/v1/search", accessToken)
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        val obj = executeJson(req).jsonObject
+        val arr = obj["results"]?.jsonArray ?: JsonArray(emptyList())
+        arr.mapNotNull { elem ->
+            val item = elem as? JsonObject ?: return@mapNotNull null
+            val url = item["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (url.isBlank()) return@mapNotNull null
+            WebSearchResult(
+                title = item["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { url },
+                url = url,
+                snippet = item["snippet"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                published = item["published"]?.jsonPrimitive?.contentOrNull?.trim()?.ifBlank { null },
+            )
+        }
+    }
+
     // ==================== Streaming AI Chat (/functions/v1/chat) ====================
 
     fun buildChatPayload(

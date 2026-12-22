@@ -60,10 +60,33 @@ class SubAgentTest {
         assertEquals("abc", SubAgents.capToolResult("abc", 10))
     }
 
+    @Test fun parse_accepts_researcher_subagent_type() {
+        val r = SubAgents.parseSpawn(args("prompt" to "latest kotlin release", "subagent_type" to "researcher"), 0)
+        assertEquals(SubAgents.SpawnRequest.Ok("latest kotlin release", "", "researcher"), r)
+        assertTrue(SubAgents.formatSummary("Kotlin 2.1", "researcher").startsWith("[subagent:researcher summary]\nKotlin 2.1"))
+    }
+
+    @Test fun researcher_tools_are_read_only_and_include_web_search() {
+        assertTrue("web_search" in SubAgents.RESEARCHER_TOOLS)
+        assertTrue("web_fetch" in SubAgents.RESEARCHER_TOOLS)
+        assertTrue("read_file" in SubAgents.RESEARCHER_TOOLS)
+        assertTrue("grep" in SubAgents.RESEARCHER_TOOLS)
+        assertTrue("glob" in SubAgents.RESEARCHER_TOOLS)
+        assertFalse("write_file" in SubAgents.RESEARCHER_TOOLS)
+        assertFalse("edit_file" in SubAgents.RESEARCHER_TOOLS)
+        assertFalse("run_command" in SubAgents.RESEARCHER_TOOLS)
+        assertFalse("spawn_agent" in SubAgents.RESEARCHER_TOOLS)
+        assertTrue("web_search" in SubAgents.EXPLORE_TOOLS)
+        assertTrue("web_search" in SwarmSpec.RESEARCHER_TOOLS)
+        assertTrue("web_search" in SwarmSpec.WORKER_TOOLS)
+    }
+
     @Test fun payload_contains_allowed_tools() {
         val api = com.minetallest.openmi.data.OpenmiApi { com.minetallest.openmi.data.AppSettings() }
         val with = api.buildChatPayload("m", emptyList(), "auto", SubAgents.EXPLORE_TOOLS)
-        assertEquals(5, with["allowed_tools"]!!.jsonArray.size)
+        assertEquals(SubAgents.EXPLORE_TOOLS.size, with["allowed_tools"]!!.jsonArray.size)
+        val withResearcher = api.buildChatPayload("m", emptyList(), "auto", SubAgents.RESEARCHER_TOOLS)
+        assertEquals(SubAgents.RESEARCHER_TOOLS.size, withResearcher["allowed_tools"]!!.jsonArray.size)
         assertNull(api.buildChatPayload("m", emptyList(), "auto")["allowed_tools"])
     }
 
