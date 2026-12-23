@@ -71,6 +71,9 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             val body = buildJsonObject {
                 put("email", email.trim())
                 put("password", password)
+                put("data", buildJsonObject {
+                    put("signup_platform", "android")
+                })
             }.toString()
             val req = Request.Builder()
                 .url("$baseUrl/auth/v1/signup")
@@ -219,7 +222,42 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             .post(body.toRequestBody(jsonMedia))
             .build()
         val obj = executeJson(req).jsonObject
-        parseAuthSession(obj)
+        val session = parseAuthSession(obj)
+        stampAndroidSignupPlatformIfNew(obj["user"]?.jsonObject, session.accessToken)
+        session
+    }
+
+    private fun stampAndroidSignupPlatformIfNew(userObj: JsonObject?, accessToken: String) {
+        if (userObj == null || accessToken.isBlank()) return
+        val existing = userObj["user_metadata"]?.jsonObject
+            ?.get("signup_platform")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (existing.isNotBlank()) return
+        val createdAtRaw = userObj["created_at"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val createdMs = parseIsoUtcMillis(createdAtRaw) ?: return
+        val ageMs = System.currentTimeMillis() - createdMs
+        if (ageMs < -60_000L || ageMs > NEW_USER_SIGNUP_WINDOW_MS) return
+        runCatching {
+            val body = buildJsonObject {
+                put("data", buildJsonObject {
+                    put("signup_platform", "android")
+                })
+            }.toString()
+            val req = authedRequest("$baseUrl/auth/v1/user", accessToken)
+                .header("Content-Type", "application/json")
+                .put(body.toRequestBody(jsonMedia))
+                .build()
+            http.newCall(req).execute().use { /* best-effort signup platform tracking */ }
+        }
+    }
+
+    private fun parseIsoUtcMillis(iso: String): Long? {
+        if (iso.length < 19) return null
+        val core = iso.substring(0, 19)
+        return runCatching {
+            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+            fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            fmt.parse(core)?.time
+        }.getOrNull()
     }
 
     suspend fun handleOAuthCallback(uri: Uri, pendingPkce: PendingOAuthPkce?): AuthSession? {
@@ -1365,6 +1403,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
 
     companion object {
         internal const val PKCE_TTL_MS: Long = 15 * 60 * 1000L
+        internal const val NEW_USER_SIGNUP_WINDOW_MS: Long = 15 * 60 * 1000L
         private const val BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
         internal fun base64UrlNoPad(bytes: ByteArray): String {
