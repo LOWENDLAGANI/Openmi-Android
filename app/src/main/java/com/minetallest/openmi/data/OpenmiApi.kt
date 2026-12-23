@@ -252,11 +252,15 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         if (ageMs < 0L || ageMs > PKCE_TTL_MS) {
             throw ApiException(400, "oauth_state_expired", "OAuth sign-in expired. Please try again.")
         }
-        // Require matching state when pendingPkce.state is set (query takes precedence over fragment).
+        // Supabase GoTrue uses its own internal OAuth state with upstream IdPs and redirects
+        // back with `?code=<uuid>` (omitting any client-supplied `state`), relying on PKCE S256
+        // (`code_verifier` bound to `code_challenge`) to prevent login CSRF. If `state` IS echoed
+        // back in query or fragment, verify it matches `pendingPkce.state` in constant time.
         val returnedState = queryParams["state"]?.takeIf { it.isNotBlank() }
             ?: fragmentParams["state"].orEmpty()
         if (pendingPkce.state.isNotBlank() &&
-            (returnedState.isBlank() || !constantTimeEquals(returnedState, pendingPkce.state))
+            returnedState.isNotBlank() &&
+            !constantTimeEquals(returnedState, pendingPkce.state)
         ) {
             throw ApiException(400, "oauth_state_mismatch", "OAuth state verification failed. Please try signing in again.")
         }

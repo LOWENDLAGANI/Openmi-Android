@@ -261,7 +261,7 @@ class OpenmiSecurityHardeningTest {
     }
 
     @Test
-    fun `OpenmiApi OAuth authorize URL includes state and callback rejects missing or mismatched state`() {
+    fun `OpenmiApi OAuth callback accepts PKCE code without echoed state and rejects mismatched state`() {
         val api = OpenmiApi { AppSettings() }
         val started = api.buildOAuthAuthorizeUrl("github")
         val parsed = started.authorizeUrl.toHttpUrl()
@@ -279,17 +279,13 @@ class OpenmiSecurityHardeningTest {
         )
         assertEquals("auth-code-123", code)
 
-        // Missing state fails with oauth_state_mismatch
-        try {
-            api.validateOAuthCallbackParams(
-                queryParams = mapOf("code" to "auth-code-123"),
-                fragmentParams = emptyMap(),
-                pendingPkce = started.pendingPkce,
-            )
-            fail("Expected oauth_state_mismatch when state is missing")
-        } catch (e: ApiException) {
-            assertEquals("oauth_state_mismatch", e.errorCode)
-        }
+        // Omitted state (standard Supabase GoTrue PKCE redirect `?code=...`) succeeds
+        val codeWithoutState = api.validateOAuthCallbackParams(
+            queryParams = mapOf("code" to "auth-code-pkce-only"),
+            fragmentParams = emptyMap(),
+            pendingPkce = started.pendingPkce,
+        )
+        assertEquals("auth-code-pkce-only", codeWithoutState)
 
         // Mismatched state fails with oauth_state_mismatch
         try {
