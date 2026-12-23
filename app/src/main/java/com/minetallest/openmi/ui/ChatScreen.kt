@@ -588,6 +588,41 @@ fun ChatScreen(
                         }
                     }
 
+                    // In-app AI Browser button (highlighted when active)
+                    val browserState by vm.browserController.state.collectAsState()
+                    if (s.browserEnabled && (browserState.isActive || browserState.url.isNotBlank())) {
+                        Surface(
+                            onClick = { vm.openBrowserSheet() },
+                            shape = Pill,
+                            color = if (browserState.userTakeOver) cs.primaryContainer else cs.surfaceContainerHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (browserState.isLoading || browserState.userTakeOver) cs.primary.copy(alpha = 0.5f) else cs.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    Sym.Public,
+                                    contentDescription = "AI Browser",
+                                    tint = if (browserState.userTakeOver) cs.onPrimaryContainer else cs.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                if (browserState.consoleErrorCount > 0) {
+                                    Text(
+                                        "${browserState.consoleErrorCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = cs.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Swarm Board badge button (when a swarm is active or has history)
                     if (swarmSession.hasContent) {
                         Surface(
@@ -736,6 +771,16 @@ fun ChatScreen(
                             onDismiss = { vm.haptic(H.LIGHT); vm.dismissAnnouncement(notice.id) },
                         )
                     }
+                }
+
+                // Live AI Browser status strip
+                val liveBrowserState by vm.browserController.state.collectAsState()
+                AnimatedVisibility(s.browserEnabled && (liveBrowserState.isActive || liveBrowserState.url.isNotBlank())) {
+                    BrowserLiveBanner(
+                        state = liveBrowserState,
+                        onClick = { vm.openBrowserSheet() },
+                        modifier = Modifier.readableWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                    )
                 }
 
                 // Compact checklist strip when AI uses todo_write
@@ -2230,6 +2275,7 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                                 tool.toolName == "spawn_agent" -> Sym.TravelExplore
                                 tool.toolName == "web_search" -> Sym.Search
                                 tool.toolName == "web_fetch" -> Sym.TravelExplore
+                                tool.toolName == "browser" -> Sym.Public
                                 tool.toolName == "ask_user" -> Sym.HelpOutline
                                 else -> Sym.Build
                             },
@@ -2257,6 +2303,7 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                         "${tool.progressLog.lines().count { it.isNotBlank() }} steps"
                     tool.isRunning && tool.toolName == "web_search" -> "searching"
                     tool.isRunning && tool.toolName == "web_fetch" -> "fetching"
+                    tool.isRunning && tool.toolName == "browser" -> "browsing"
                     tool.isRunning && tool.toolName == "ask_user" -> "waiting"
                     tool.isRunning -> "…"
                     tool.timedOut -> "timeout"

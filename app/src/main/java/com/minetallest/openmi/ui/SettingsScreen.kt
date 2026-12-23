@@ -293,13 +293,14 @@ fun SettingsScreen(
             }
 
             // ==================== AI Agent ====================
+            var showBrowserDomainsDialog by remember { mutableStateOf(false) }
             Column(Modifier.reveal(5)) {
                 SectionTitle("AI Agent")
                 SettingRow(
-                    i = 0, n = 1,
+                    i = 0, n = 5,
                     icon = Sym.DoneAll, iconColor = Caution,
                     title = "Approve All Without Asking",
-                    subtitle = "Auto-run shell commands without confirmation",
+                    subtitle = "Auto-run shell commands & external domains without confirmation",
                     trailing = {
                         PixelSwitch(
                             checked = s.autoApproveCommands,
@@ -307,6 +308,121 @@ fun SettingsScreen(
                                 vm.updateSettings { it.copy(autoApproveCommands = on) }
                             },
                         )
+                    },
+                )
+                SettingRow(
+                    i = 1, n = 5,
+                    icon = Sym.Public, iconColor = cs.primary,
+                    title = "In-App AI Browser",
+                    subtitle = "Let the AI open localhost or web pages to verify work & navigate",
+                    trailing = {
+                        PixelSwitch(
+                            checked = s.browserEnabled,
+                            onCheckedChange = { on ->
+                                vm.updateSettings { it.copy(browserEnabled = on) }
+                            },
+                        )
+                    },
+                )
+                SettingRow(
+                    i = 2, n = 5,
+                    icon = Sym.Speed, iconColor = cs.secondary,
+                    title = "Browser Action Cap",
+                    subtitle = "${s.browserMaxActionsPerRun} browser actions per AI run (tap to cycle)",
+                    onClick = {
+                        val steps = listOf(20, 40, 80, 120)
+                        val next = steps.firstOrNull { it > s.browserMaxActionsPerRun } ?: steps.first()
+                        vm.updateSettings { it.copy(browserMaxActionsPerRun = next) }
+                        vm.haptic(H.LIGHT)
+                    },
+                )
+                SettingRow(
+                    i = 3, n = 5,
+                    icon = Sym.VerifiedUser, iconColor = Safe,
+                    title = "Always-Allowed Domains",
+                    subtitle = if (s.browserAlwaysAllowedDomains.isEmpty()) {
+                        "Localhost & workspace auto-allowed; ask per external domain"
+                    } else {
+                        s.browserAlwaysAllowedDomains.joinToString(", ").take(60)
+                    },
+                    onClick = { showBrowserDomainsDialog = true },
+                )
+                SettingRow(
+                    i = 4, n = 5,
+                    icon = Sym.DeleteSweep, iconColor = cs.error,
+                    title = "Clear Browser Data",
+                    subtitle = "Remove AI browser cookies, cache & history",
+                    onClick = {
+                        vm.haptic(H.WARNING)
+                        vm.clearBrowserData()
+                    },
+                )
+            }
+
+            if (showBrowserDomainsDialog) {
+                var domainDraft by remember { mutableStateOf("") }
+                AlertDialog(
+                    onDismissRequest = { showBrowserDomainsDialog = false },
+                    title = { Text("Always-Allowed Domains") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Localhost (127.0.0.1) and workspace files are always allowed. Add external domains the AI can visit without asking:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = domainDraft,
+                                onValueChange = { domainDraft = it },
+                                placeholder = { Text("example.com") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (s.browserAlwaysAllowedDomains.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    s.browserAlwaysAllowedDomains.forEach { d ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(d, style = MaterialTheme.typography.bodyMedium)
+                                            TextButton(
+                                                onClick = {
+                                                    vm.updateSettings {
+                                                        it.copy(browserAlwaysAllowedDomains = it.browserAlwaysAllowedDomains - d)
+                                                    }
+                                                },
+                                            ) { Text("Remove") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val cleaned = domainDraft.trim().lowercase()
+                                    .removePrefix("https://")
+                                    .removePrefix("http://")
+                                    .substringBefore('/')
+                                    .trimEnd('.')
+                                if (cleaned.isNotEmpty() && '.' in cleaned) {
+                                    vm.updateSettings {
+                                        it.copy(
+                                            browserAlwaysAllowedDomains = (it.browserAlwaysAllowedDomains + cleaned).distinct(),
+                                        )
+                                    }
+                                    domainDraft = ""
+                                } else {
+                                    showBrowserDomainsDialog = false
+                                }
+                            },
+                        ) { Text(if (domainDraft.isBlank()) "Done" else "Add") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showBrowserDomainsDialog = false }) { Text("Close") }
                     },
                 )
             }

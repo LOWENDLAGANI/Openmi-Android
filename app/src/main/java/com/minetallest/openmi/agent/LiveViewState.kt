@@ -23,6 +23,7 @@ enum class LiveCursorAction(val label: String) {
     TYPING("Typing"),
     SEARCHING("Searching"),
     RUNNING("Running"),
+    BROWSING("Browsing"),
     IDLE("Idle"),
 }
 
@@ -527,6 +528,7 @@ class LiveViewController {
             "grep", "glob", "list_dir" -> LiveCursorAction.SEARCHING
             "write_file", "edit_file" -> LiveCursorAction.TYPING
             "read_file" -> LiveCursorAction.READING
+            "browser" -> LiveCursorAction.BROWSING
             else -> LiveCursorAction.CLICKING
         }
         val entry = LiveTerminalEntry(

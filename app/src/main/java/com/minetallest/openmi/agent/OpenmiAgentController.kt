@@ -1,5 +1,7 @@
 package com.minetallest.openmi.agent
 
+import com.minetallest.openmi.browser.BrowserController
+import com.minetallest.openmi.browser.BrowserTool
 import com.minetallest.openmi.data.ApiException
 import com.minetallest.openmi.data.ChatAttachmentStore
 import com.minetallest.openmi.data.ChatConversation
@@ -68,6 +70,7 @@ class OpenmiAgentController(
     private val toolExecutor: OpenmiToolExecutor,
     private val shellEngine: OpenmiShellEngine,
     private val paths: OpenmiPaths,
+    private val browserController: BrowserController? = null,
     private val ensureForegroundService: () -> Unit = {},
     private val notifyBackgroundComplete: (convId: String, title: String, preview: String, isError: Boolean) -> Unit = { _, _, _, _ -> },
     private val notifyApprovalNeeded: (convId: String, command: String, reason: String) -> Unit = { _, _, _ -> },
@@ -75,6 +78,9 @@ class OpenmiAgentController(
     private val cancelQuestionNotification: () -> Unit = {},
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
+    init {
+        browserController?.setOnStopAgentCallback { stopAgent() }
+    }
     private val _activeConversationId = MutableStateFlow("")
     val activeConversationId: StateFlow<String> = _activeConversationId.asStateFlow()
 
@@ -451,6 +457,8 @@ class OpenmiAgentController(
         swarmMode: Boolean = false,
     ): String? {
         val currentConv = store.conversations.value.firstOrNull { it.id == convId } ?: return null
+        val browserEnabled = store.settings.value.browserEnabled
+        browserController?.onAgentRunStarted(store.settings.value.browserMaxActionsPerRun)
         val leadName = if (swarmMode) "coordinator" else "openmi"
         val leadColor = SwarmSpec.colorForIndex(0)
         liveViewController.onRunStarted(workspaceDir, agentName = leadName, colorArgb = leadColor)
@@ -466,6 +474,10 @@ class OpenmiAgentController(
             append(toolExecutor.buildRuntimeSystemContext(workspaceDir))
             append("\n\n")
             append(SubAgents.MAIN_AGENT_HINT)
+            if (browserEnabled) {
+                append("\n\n")
+                append(BrowserTool.SYSTEM_PROMPT_HINT)
+            }
             if (swarmMode) {
                 append("\n\n")
                 append(SwarmSpec.coordinatorSystemPrompt())
@@ -527,7 +539,10 @@ class OpenmiAgentController(
             )
         }
 
-        val coordinatorExtraTools = if (swarmMode) SwarmSpec.coordinatorToolSchemas() else emptyList()
+        val coordinatorExtraTools = buildList {
+            if (swarmMode) addAll(SwarmSpec.coordinatorToolSchemas())
+            if (browserEnabled) add(BrowserTool.toolSchema())
+        }
         val parallelSet = if (swarmMode) {
             setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
         } else {
@@ -549,7 +564,7 @@ class OpenmiAgentController(
             executeTool = { tc, onLive ->
                 when (tc.toolName) {
                     "spawn_agent" -> {
-                        runExploreSubAgent(tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
+                        runExploreSubAgent(convId, tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
                                 m.copy(
                                     tools = m.tools.map { t ->
@@ -618,6 +633,7 @@ class OpenmiAgentController(
                             agentName = leadName,
                             agentRole = SwarmRole.COORDINATOR,
                             agentColorArgb = leadColor,
+                            supportsVision = supportsVision,
                         )
                     }
                 }
@@ -953,6 +969,7 @@ class OpenmiAgentController(
     }
 
     private suspend fun runExploreSubAgent(
+        convId: String,
         args: JsonObject,
         workspaceDir: File,
         modelId: String,
@@ -965,11 +982,13 @@ class OpenmiAgentController(
             is SubAgents.SpawnRequest.Ok -> req
         }
         val isResearcher = ok.type == "researcher"
+        val allowResearcherBrowser = isResearcher && store.settings.value.browserEnabled
         val subAgentName = ok.type
         val subAgentColor = SwarmSpec.colorForIndex(if (isResearcher) 5 else 2)
+        val childExtraTools = if (allowResearcherBrowser) listOf(BrowserTool.toolSchema()) else emptyList()
         val child = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
-                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, emptyList(), onEvent)
+                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, childExtraTools, onEvent)
             },
             executeTool = { tc, onLive ->
                 toolExecutor.execute(
@@ -977,11 +996,13 @@ class OpenmiAgentController(
                     args = tc.arguments,
                     workspaceDir = workspaceDir,
                     onLiveOutput = onLive,
+                    confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
                     accessTokenProvider = { validAccessToken() },
                     liveView = liveViewController,
                     agentName = subAgentName,
                     agentRole = SwarmRole.RESEARCHER,
                     agentColorArgb = subAgentColor,
+                    supportsVision = false,
                 )
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
@@ -997,8 +1018,13 @@ class OpenmiAgentController(
                 put("content", SubAgents.buildChildPrompt(ok.prompt, ok.context))
             },
         )
+        val allowed = if (isResearcher) {
+            if (allowResearcherBrowser) SubAgents.RESEARCHER_TOOLS else SubAgents.RESEARCHER_TOOLS.filter { it != BrowserTool.TOOL_NAME }
+        } else {
+            SubAgents.EXPLORE_TOOLS
+        }
         val cfg = RunConfig(
-            allowedTools = if (isResearcher) SubAgents.RESEARCHER_TOOLS else SubAgents.EXPLORE_TOOLS,
+            allowedTools = allowed,
             maxIterations = if (isResearcher) SubAgents.MAX_RESEARCHER_ITERATIONS else SubAgents.MAX_SUBAGENT_ITERATIONS,
             toolResultCap = SubAgents.MAX_TOOL_RESULT_CHARS,
             maxHistoryChars = SubAgents.MAX_HISTORY_CHARS,

@@ -46,6 +46,9 @@ data class AppSettings(
     val commandTimeoutSec: Int = 30,
     val autoApproveCommands: Boolean = false,
     val subAgentsEnabled: Boolean = true,
+    val browserEnabled: Boolean = true,
+    val browserMaxActionsPerRun: Int = 40,
+    val browserAlwaysAllowedDomains: List<String> = emptyList(),
     val selectedCountryCode: String = "", // "" = auto-detect from device; ISO2 = manual override
 )
 

@@ -76,6 +76,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val bootstrap = app.bootstrapManager
     val shellEngine = app.shellEngine
     val toolExecutor = app.toolExecutor
+    val browserController = app.browserController
     val api = app.api
     val updater = app.updater
     val agentController = app.agentController
@@ -105,7 +106,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showNotificationsSheet by mutableStateOf(false)
     var showAdminUnlockDialog by mutableStateOf(false)
     var showSwarmSheet by mutableStateOf(false)
+    var showBrowserSheet by mutableStateOf(false)
     var liveViewFocusAgent by mutableStateOf<String?>(null)
+
+    fun openBrowserSheet() {
+        haptic(H.LIGHT)
+        showBrowserSheet = true
+    }
+
+    fun closeBrowserSession() {
+        showBrowserSheet = false
+        viewModelScope.launch {
+            browserController.closeSession()
+        }
+    }
+
+    fun clearBrowserData() {
+        viewModelScope.launch {
+            browserController.clearBrowserData()
+            showToast("Browser cookies, cache & history cleared")
+        }
+    }
 
     fun syncLiveViewForActiveWorkspace() {
         val workspaceDir = activeWorkspaceDir()

@@ -3,6 +3,7 @@ package com.minetallest.openmi
 import android.app.Application
 import com.minetallest.openmi.agent.OpenmiAgentController
 import com.minetallest.openmi.agent.OpenmiToolExecutor
+import com.minetallest.openmi.browser.BrowserController
 import com.minetallest.openmi.data.OpenmiApi
 import com.minetallest.openmi.data.OpenmiNotifications
 import com.minetallest.openmi.data.SettingsStore
@@ -21,6 +22,8 @@ class OpenmiApp : Application() {
         private set
     lateinit var shellEngine: OpenmiShellEngine
         private set
+    lateinit var browserController: BrowserController
+        private set
     lateinit var toolExecutor: OpenmiToolExecutor
         private set
     lateinit var api: OpenmiApi
@@ -37,7 +40,13 @@ class OpenmiApp : Application() {
         bootstrapManager = OpenmiBootstrapManager(this, paths)
         shellEngine = OpenmiShellEngine(paths)
         api = OpenmiApi { settingsStore.settings.value }
-        toolExecutor = OpenmiToolExecutor(paths, shellEngine, api = api) { settingsStore.settings.value }
+        browserController = BrowserController(this)
+        toolExecutor = OpenmiToolExecutor(
+            paths = paths,
+            shellEngine = shellEngine,
+            api = api,
+            browserController = browserController,
+        ) { settingsStore.settings.value }
         updater = OpenmiUpdater(this)
         agentController = OpenmiAgentController(
             store = settingsStore,
@@ -45,6 +54,7 @@ class OpenmiApp : Application() {
             toolExecutor = toolExecutor,
             shellEngine = shellEngine,
             paths = paths,
+            browserController = browserController,
             ensureForegroundService = { OpenmiTerminalService.ensureStarted(this) },
             notifyBackgroundComplete = { convId, title, preview, isError ->
                 OpenmiNotifications.showAgentCompleted(this, convId, title, preview, isError)

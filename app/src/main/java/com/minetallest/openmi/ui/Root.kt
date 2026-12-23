@@ -210,6 +210,16 @@ fun OpenmiRoot(
                                     onDismiss = { vm.showSwarmSheet = false },
                                 )
                             }
+                            if (vm.showBrowserSheet) {
+                                val isRunning by vm.agentController.isRunning.collectAsState()
+                                BrowserPanelSheet(
+                                    controller = vm.browserController,
+                                    workspaceDir = vm.activeWorkspaceDir(),
+                                    isAgentRunning = isRunning,
+                                    onCloseSession = { vm.closeBrowserSession() },
+                                    onDismiss = { vm.showBrowserSheet = false },
+                                )
+                            }
                             vm.pendingCommandApproval?.let { pending ->
                                 CommandApprovalDialog(
                                     pending = pending,

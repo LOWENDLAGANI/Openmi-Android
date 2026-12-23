@@ -1,5 +1,7 @@
 package com.minetallest.openmi.agent
 
+import com.minetallest.openmi.browser.BrowserController
+import com.minetallest.openmi.browser.BrowserTool
 import com.minetallest.openmi.data.AppSettings
 import com.minetallest.openmi.data.OpenmiApi
 import com.minetallest.openmi.data.TodoItem
@@ -23,6 +25,7 @@ data class ToolExecutionOutput(
     val updatedTodos: List<TodoItem>? = null,
     val timedOut: Boolean = false,
     val subAgentRequests: Int = 0,
+    val followUpImageDataUrl: String? = null,
 )
 
 /**
@@ -30,13 +33,14 @@ data class ToolExecutionOutput(
  * Implements all tools declared by the live Openmi-cli `/functions/v1/chat` Edge Function
  * (`run_command`, `read_task_output`, `read_file`, `write_file`, `edit_file`, `delete_file`,
  * `move_file`, `list_dir`, `grep`, `glob`, `todo_write`, `memory_write`, `web_search`, `web_fetch`,
- * `ask_user`, plus `spawn_agent` (read-only explore/researcher, handled by OpenmiAgentController).
+ * `ask_user`, `browser`, plus `spawn_agent` (read-only explore/researcher, handled by OpenmiAgentController).
  * Executes workspace/Linux tools directly and prompts for user confirmation before risky shell commands.
  */
 class OpenmiToolExecutor(
     private val paths: OpenmiPaths,
     private val shellEngine: OpenmiShellEngine,
     private val api: OpenmiApi? = null,
+    private val browserController: BrowserController? = null,
     private val settingsProvider: () -> AppSettings = { AppSettings() },
 ) {
     private val webFetchHttp = OkHttpClient.Builder()
@@ -102,6 +106,7 @@ class OpenmiToolExecutor(
             "memory_write" -> "Memory" to str("mode").ifBlank { "append" }
             "web_search" -> "Search web" to str("query").take(80)
             "web_fetch" -> "Fetch" to str("url")
+            BrowserTool.TOOL_NAME -> BrowserTool.summarizeCall(args)
             "ask_user" -> "Ask" to str("question").take(80)
             "spawn_agent" -> {
                 val subType = str("subagent_type").ifBlank { "explore" }
@@ -132,6 +137,7 @@ class OpenmiToolExecutor(
         agentName: String = "coordinator",
         agentRole: SwarmRole = SwarmRole.COORDINATOR,
         agentColorArgb: Long = SwarmSpec.colorForIndex(0),
+        supportsVision: Boolean = false,
     ): ToolExecutionOutput = withContext(Dispatchers.IO) {
         workspaceDir.mkdirs()
         runCatching {
@@ -159,6 +165,7 @@ class OpenmiToolExecutor(
                 "memory_write" -> execMemoryWrite(args)
                 "web_search" -> execWebSearch(args, accessTokenProvider)
                 "web_fetch" -> execWebFetch(args)
+                BrowserTool.TOOL_NAME -> execBrowser(args, workspaceDir, supportsVision, confirmCommand)
                 "ask_user" -> executeAskUser(args, onLiveOutput, askUser)
                 else -> ToolExecutionOutput("Tool '$toolName' is not supported in this build; use run_command instead.")
             }
@@ -166,6 +173,43 @@ class OpenmiToolExecutor(
             if (err is kotlinx.coroutines.CancellationException) throw err
             ToolExecutionOutput("Error executing $toolName: ${err.message ?: err.javaClass.simpleName}", exitCode = 1)
         }
+    }
+
+    private suspend fun execBrowser(
+        args: JsonObject,
+        workspaceDir: File,
+        supportsVision: Boolean,
+        confirmCommand: (suspend (command: String, reason: String) -> Boolean)?,
+    ): ToolExecutionOutput {
+        val settings = settingsProvider()
+        if (!settings.browserEnabled) {
+            return ToolExecutionOutput(
+                "Error: In-app AI Browser is disabled in Openmi Settings.",
+                exitCode = 1,
+            )
+        }
+        val controller = browserController ?: return ToolExecutionOutput(
+            "Error: In-app browser controller is not available in this environment.",
+            exitCode = 1,
+        )
+        val parsed = when (val r = BrowserTool.parseArgs(args)) {
+            is BrowserTool.ParseResult.Invalid -> return ToolExecutionOutput("Error: ${r.error}", exitCode = 1)
+            is BrowserTool.ParseResult.Ok -> r.action
+        }
+        val res = controller.execute(
+            action = parsed,
+            workspaceDir = workspaceDir,
+            supportsVision = supportsVision,
+            alwaysAllowedDomains = settings.browserAlwaysAllowedDomains.toSet(),
+            autoApproveDomains = settings.autoApproveCommands,
+            maxActionsPerRun = settings.browserMaxActionsPerRun,
+            requestApproval = confirmCommand,
+        )
+        return ToolExecutionOutput(
+            resultText = res.text,
+            exitCode = res.exitCode,
+            followUpImageDataUrl = res.screenshotDataUrl,
+        )
     }
 
     private suspend fun execRunCommand(
