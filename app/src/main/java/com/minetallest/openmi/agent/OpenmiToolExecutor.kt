@@ -106,7 +106,7 @@ class OpenmiToolExecutor(
             "memory_write" -> "Memory" to str("mode").ifBlank { "append" }
             "web_search" -> "Search web" to str("query").take(80)
             "web_fetch" -> "Fetch" to str("url")
-            BrowserTool.TOOL_NAME -> BrowserTool.summarizeCall(args)
+            BrowserTool.TOOL_NAME, BrowserTool.LEGACY_ALIAS -> BrowserTool.summarizeCall(args)
             "ask_user" -> "Ask" to str("question").take(80)
             "spawn_agent" -> {
                 val subType = str("subagent_type").ifBlank { "explore" }
@@ -165,7 +165,7 @@ class OpenmiToolExecutor(
                 "memory_write" -> execMemoryWrite(args)
                 "web_search" -> execWebSearch(args, accessTokenProvider)
                 "web_fetch" -> execWebFetch(args)
-                BrowserTool.TOOL_NAME -> execBrowser(args, workspaceDir, supportsVision, confirmCommand)
+                BrowserTool.TOOL_NAME, BrowserTool.LEGACY_ALIAS -> execBrowser(args, workspaceDir, supportsVision, confirmCommand)
                 "ask_user" -> executeAskUser(args, onLiveOutput, askUser)
                 else -> ToolExecutionOutput("Tool '$toolName' is not supported in this build; use run_command instead.")
             }

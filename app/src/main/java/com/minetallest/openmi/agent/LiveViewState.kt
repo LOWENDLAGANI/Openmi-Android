@@ -528,7 +528,7 @@ class LiveViewController {
             "grep", "glob", "list_dir" -> LiveCursorAction.SEARCHING
             "write_file", "edit_file" -> LiveCursorAction.TYPING
             "read_file" -> LiveCursorAction.READING
-            "browser" -> LiveCursorAction.BROWSING
+            "mcp__openmi__browser", "browser" -> LiveCursorAction.BROWSING
             else -> LiveCursorAction.CLICKING
         }
         val entry = LiveTerminalEntry(

@@ -18,9 +18,12 @@ import kotlinx.serialization.json.putJsonObject
  */
 object BrowserTool {
 
-    const val TOOL_NAME = "browser"
+    const val TOOL_NAME = "mcp__openmi__browser"
+    const val LEGACY_ALIAS = "browser"
     const val DEFAULT_MAX_ACTIONS_PER_RUN = 40
     const val MAX_WAIT_MS = 10_000
+
+    fun isBrowserToolName(name: String): Boolean = name == TOOL_NAME || name == LEGACY_ALIAS
 
     sealed class Action {
         data class Open(val url: String) : Action()
@@ -218,8 +221,8 @@ object BrowserTool {
     }
 
     const val SYSTEM_PROMPT_HINT =
-        "## In-App Browser (`browser` tool)\n" +
-            "- You have a real in-app Android WebView browser via the `browser` tool.\n" +
+        "## In-App Browser (`mcp__openmi__browser` tool)\n" +
+            "- You have a real in-app Android WebView browser via the `mcp__openmi__browser` tool.\n" +
             "- Use it to (1) **verify your own web/UI work** (start a dev server with `run_command(..., run_in_background=true)` bound to `127.0.0.1` or `0.0.0.0`, open `http://127.0.0.1:<port>`, inspect `snapshot` and `console` for runtime/JS errors, and take a `screenshot` if visual layout matters) and (2) **browse or navigate websites** requested by the user.\n" +
             "- Standard loop: `open` -> `snapshot` (numbered elements `[id]`) -> `click`/`type`/`scroll`/`press` -> `snapshot`/`console`/`screenshot` to verify.\n" +
             "- Prefer `snapshot` (text-first) over `screenshot` unless checking visual layout or styling.\n" +

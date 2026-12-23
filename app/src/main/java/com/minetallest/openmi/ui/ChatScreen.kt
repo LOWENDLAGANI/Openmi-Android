@@ -2275,7 +2275,7 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                                 tool.toolName == "spawn_agent" -> Sym.TravelExplore
                                 tool.toolName == "web_search" -> Sym.Search
                                 tool.toolName == "web_fetch" -> Sym.TravelExplore
-                                tool.toolName == "browser" -> Sym.Public
+                                tool.toolName == "mcp__openmi__browser" || tool.toolName == "browser" -> Sym.Public
                                 tool.toolName == "ask_user" -> Sym.HelpOutline
                                 else -> Sym.Build
                             },
@@ -2303,7 +2303,7 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
                         "${tool.progressLog.lines().count { it.isNotBlank() }} steps"
                     tool.isRunning && tool.toolName == "web_search" -> "searching"
                     tool.isRunning && tool.toolName == "web_fetch" -> "fetching"
-                    tool.isRunning && tool.toolName == "browser" -> "browsing"
+                    tool.isRunning && (tool.toolName == "mcp__openmi__browser" || tool.toolName == "browser") -> "browsing"
                     tool.isRunning && tool.toolName == "ask_user" -> "waiting"
                     tool.isRunning -> "…"
                     tool.timedOut -> "timeout"

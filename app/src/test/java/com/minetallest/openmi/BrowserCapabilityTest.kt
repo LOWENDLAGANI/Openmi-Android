@@ -155,8 +155,12 @@ class BrowserCapabilityTest {
 
     @Test
     fun `researcher sub-agent has browser tool while explore does not`() {
-        assertTrue("browser" in SubAgents.RESEARCHER_TOOLS)
-        assertFalse("browser" in SubAgents.EXPLORE_TOOLS)
+        assertTrue(
+            "Browser tool name must match chat Edge Function MCP regex",
+            Regex("^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$").matches(BrowserTool.TOOL_NAME),
+        )
+        assertTrue(BrowserTool.TOOL_NAME in SubAgents.RESEARCHER_TOOLS)
+        assertFalse(BrowserTool.TOOL_NAME in SubAgents.EXPLORE_TOOLS)
     }
 
     @Test
@@ -171,7 +175,7 @@ class BrowserCapabilityTest {
                     onEvent(
                         ChatStreamEvent.ToolCall(
                             callId = "c1",
-                            toolName = "browser",
+                            toolName = BrowserTool.TOOL_NAME,
                             arguments = buildJsonObject { put("action", "screenshot") },
                         ),
                     )
