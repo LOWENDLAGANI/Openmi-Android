@@ -45,6 +45,8 @@ data class AppSettings(
     val autoDownloadOnWifi: Boolean = true,
     val commandTimeoutSec: Int = 30,
     val autoApproveCommands: Boolean = false,
+    val safetyMode: String = "", // "" migrates from autoApproveCommands -> ask | trusted | read-only | full-access
+    val planMode: Boolean = false,
     val subAgentsEnabled: Boolean = true,
     val browserEnabled: Boolean = true,
     val browserMaxActionsPerRun: Int = 40,

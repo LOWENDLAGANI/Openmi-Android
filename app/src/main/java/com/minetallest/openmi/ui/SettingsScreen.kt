@@ -294,24 +294,50 @@ fun SettingsScreen(
 
             // ==================== AI Agent ====================
             var showBrowserDomainsDialog by remember { mutableStateOf(false) }
+            var showSafetyModeDialog by remember { mutableStateOf(false) }
+            var showFullAccessConfirmDialog by remember { mutableStateOf(false) }
+            var fullAccessPhraseInput by remember { mutableStateOf("") }
+            val currentSafetyMode = com.minetallest.openmi.agent.SafetyMode.fromWire(s.safetyMode, s.autoApproveCommands)
+            LaunchedEffect(s.activeWorkspacePath) { vm.refreshWorkspaceExtras() }
             Column(Modifier.reveal(5)) {
                 SectionTitle("AI Agent")
                 SettingRow(
-                    i = 0, n = 5,
+                    i = 0, n = 8,
                     icon = Sym.DoneAll, iconColor = Caution,
-                    title = "Approve All Without Asking",
-                    subtitle = "Auto-run shell commands & external domains without confirmation",
-                    trailing = {
-                        PixelSwitch(
-                            checked = s.autoApproveCommands,
-                            onCheckedChange = { on ->
-                                vm.updateSettings { it.copy(autoApproveCommands = on) }
-                            },
-                        )
+                    title = "Safety Mode: ${currentSafetyMode.label}",
+                    subtitle = currentSafetyMode.description,
+                    onClick = { showSafetyModeDialog = true },
+                )
+                SettingRow(
+                    i = 1, n = 8,
+                    icon = Sym.Code, iconColor = cs.primary,
+                    title = "Skills",
+                    subtitle = "Manage, install, and import slash-command skills",
+                    onClick = {
+                        vm.refreshWorkspaceExtras()
+                        vm.overlay = OverlayScreen.SKILLS
                     },
                 )
                 SettingRow(
-                    i = 1, n = 5,
+                    i = 2, n = 8,
+                    icon = Sym.Terminal, iconColor = cs.secondary,
+                    title = "MCP & Helper Agents",
+                    subtitle = "Configure stdio/HTTP tool servers and custom agents",
+                    onClick = {
+                        vm.refreshWorkspaceExtras(reconnectMcp = vm.mcpStatuses.value.isEmpty())
+                        vm.overlay = OverlayScreen.MCP
+                    },
+                )
+                SettingRow(
+                    i = 3, n = 8,
+                    icon = Sym.Description, iconColor = cs.tertiary,
+                    title = "Project Rules",
+                    subtitle = vm.loadedProjectRuleFile?.let { "Loaded: $it" }
+                        ?: "None loaded (add OPENMI.md, CLAUDE.md, or AGENTS.md)",
+                    onClick = { vm.refreshWorkspaceExtras() },
+                )
+                SettingRow(
+                    i = 4, n = 8,
                     icon = Sym.Public, iconColor = cs.primary,
                     title = "In-App AI Browser",
                     subtitle = "Let the AI open localhost or web pages to verify work & navigate",
@@ -324,6 +350,72 @@ fun SettingsScreen(
                         )
                     },
                 )
+            }
+            if (showSafetyModeDialog) {
+                AlertDialog(
+                    onDismissRequest = { showSafetyModeDialog = false },
+                    title = { Text("Select Safety Mode") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.minetallest.openmi.agent.SafetyMode.entries.forEach { mode ->
+                                Surface(
+                                    onClick = {
+                                        showSafetyModeDialog = false
+                                        if (mode == com.minetallest.openmi.agent.SafetyMode.FULL_ACCESS &&
+                                            currentSafetyMode != com.minetallest.openmi.agent.SafetyMode.FULL_ACCESS
+                                        ) {
+                                            fullAccessPhraseInput = ""
+                                            showFullAccessConfirmDialog = true
+                                        } else {
+                                            vm.setSafetyMode(mode)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (mode == currentSafetyMode) cs.primaryContainer else cs.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text(mode.label, style = MaterialTheme.typography.titleSmall)
+                                        Text(mode.description, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showSafetyModeDialog = false }) { Text("Close") } },
+                )
+            }
+            if (showFullAccessConfirmDialog) {
+                AlertDialog(
+                    onDismissRequest = { showFullAccessConfirmDialog = false },
+                    title = { Text("Confirm Full Access") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Full Access runs commands and edits files without asking. Type `${com.minetallest.openmi.agent.SafetyMode.FULL_ACCESS_CONFIRM_PHRASE}` to enable:",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            OutlinedTextField(
+                                value = fullAccessPhraseInput,
+                                onValueChange = { fullAccessPhraseInput = it },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = fullAccessPhraseInput.trim() == com.minetallest.openmi.agent.SafetyMode.FULL_ACCESS_CONFIRM_PHRASE,
+                            onClick = {
+                                vm.setSafetyMode(com.minetallest.openmi.agent.SafetyMode.FULL_ACCESS)
+                                showFullAccessConfirmDialog = false
+                            },
+                        ) { Text("Enable") }
+                    },
+                    dismissButton = { TextButton(onClick = { showFullAccessConfirmDialog = false }) { Text("Cancel") } },
+                )
+            }
+            Column(Modifier.reveal(5)) {
                 SettingRow(
                     i = 2, n = 5,
                     icon = Sym.Speed, iconColor = cs.secondary,

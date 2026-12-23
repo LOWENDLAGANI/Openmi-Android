@@ -42,6 +42,8 @@ class OpenmiToolExecutor(
     private val api: OpenmiApi? = null,
     private val browserController: BrowserController? = null,
     private val settingsProvider: () -> AppSettings = { AppSettings() },
+    private val checkpointManager: CheckpointManager? = null,
+    private val mcpManager: McpManager? = null,
 ) {
     private val webFetchHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -51,6 +53,8 @@ class OpenmiToolExecutor(
         .build()
 
     fun buildRuntimeSystemContext(workspaceDir: File): String {
+        val settings = settingsProvider()
+        val effectiveMode = SafetyMode.fromWire(settings.safetyMode, settings.autoApproveCommands)
         val isLinux = paths.isLinuxRootfsInstalled
         val distroId = paths.installedDistroId
         val distroLabel = when (distroId) {
@@ -65,6 +69,8 @@ class OpenmiToolExecutor(
             else -> "Android sh (/system/bin/sh)"
         }
         val memory = paths.memoryFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
+        val projectRules = ProjectRulesLoader.load(workspaceDir)
+        val customAgents = CustomAgentLoader.loadProjectAgents(workspaceDir)
         return buildString {
             appendLine("## Runtime Environment")
             appendLine("- Host: Openmi Android (native app with on-device Linux)")
@@ -78,9 +84,27 @@ class OpenmiToolExecutor(
                 appendLine("- Workspace Root: ${workspaceDir.absolutePath}")
                 appendLine("- TMPDIR: ${paths.tmpDir.absolutePath}")
             }
-            appendLine("- Permission Mode: guarded (safe read/build commands run automatically; risky commands such as deletions, package installs, network uploads, or piped scripts require user confirmation)")
+            appendLine("- Safety Mode: ${effectiveMode.label} (${effectiveMode.description})")
             appendLine("- Command Timeout: You choose timeout_ms (2000-600000 ms, default 30000 ms) on run_command based on expected runtime; use run_in_background=true for servers or long watchers.")
             appendLine("- Notes: Use relative paths inside the workspace; file tools are restricted to the active workspace and Linux root folder.")
+            if (settings.planMode) {
+                appendLine()
+                appendLine("## Plan Mode")
+                appendLine(SafetyPolicy.PLAN_MODE_SYSTEM_PROMPT)
+            }
+            if (projectRules != null) {
+                appendLine()
+                appendLine("## Project Rules (${projectRules.fileName})")
+                appendLine(projectRules.content)
+            }
+            if (customAgents.isNotEmpty()) {
+                appendLine()
+                appendLine("## Custom Helper Agents")
+                appendLine("You may call these via `spawn_agent` (`subagent_type`) in addition to `explore` and `researcher`:")
+                customAgents.forEach { a ->
+                    appendLine("- `${a.name}`: ${a.description}")
+                }
+            }
             if (memory.isNotBlank()) {
                 appendLine()
                 appendLine("## Saved Project Memory")
@@ -141,8 +165,51 @@ class OpenmiToolExecutor(
     ): ToolExecutionOutput = withContext(Dispatchers.IO) {
         workspaceDir.mkdirs()
         runCatching {
-            when (toolName) {
-                "run_command" -> execRunCommand(
+            val settings = settingsProvider()
+            val effectiveMode = SafetyMode.fromWire(settings.safetyMode, settings.autoApproveCommands)
+            val projectSettings = SafetyPolicy.loadProjectSettings(workspaceDir)
+            val effectiveModeWithProject = if (projectSettings.readOnly == true) SafetyMode.READ_ONLY else effectiveMode
+            val riskyReason = if (toolName == "run_command") assessCommandRisk(args.str("command")) else null
+
+            when (val decision = SafetyPolicy.evaluate(
+                mode = effectiveModeWithProject,
+                planMode = settings.planMode,
+                toolName = toolName,
+                args = args,
+                rules = projectSettings.permissions,
+                riskyCommandReason = riskyReason,
+            )) {
+                is SafetyDecision.Deny -> {
+                    return@withContext ToolExecutionOutput(decision.reason, exitCode = 1)
+                }
+                is SafetyDecision.Ask -> {
+                    // run_command already runs its own confirmation prompt when risky; prompt here for other tools or ask rules
+                    if (toolName != "run_command" || riskyReason == null) {
+                        if (confirmCommand != null) {
+                            val (_, detail) = summarizeCall(toolName, args)
+                            val approved = confirmCommand("$toolName $detail".trim(), decision.reason)
+                            if (!approved) {
+                                return@withContext ToolExecutionOutput("Denied by user: ${decision.reason}", exitCode = 1)
+                            }
+                        }
+                    }
+                }
+                SafetyDecision.Allow -> {}
+            }
+
+            // PreToolUse hooks from .openmi/settings.json
+            val preHooks = projectSettings.hooks.effectivePreToolUse()
+            if (preHooks.isNotEmpty()) {
+                when (val outcome = HooksEngine.runPreToolHooks(preHooks, toolName, args, workspaceDir, ::runHookShellCommand)) {
+                    is HookExecutionOutcome.Block -> {
+                        return@withContext ToolExecutionOutput(outcome.reason, exitCode = 1)
+                    }
+                    is HookExecutionOutcome.Allow -> {}
+                }
+            }
+
+            val output = when {
+                toolName == "run_command" -> execRunCommand(
                     args = args,
                     workspaceDir = workspaceDir,
                     onLiveOutput = onLiveOutput,
@@ -152,27 +219,80 @@ class OpenmiToolExecutor(
                     agentRole = agentRole,
                     agentColorArgb = agentColorArgb,
                 )
-                "read_task_output" -> ToolExecutionOutput(shellEngine.readBackgroundTask(args.str("task_id")))
-                "read_file" -> execReadFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                "write_file" -> execWriteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                "edit_file" -> execEditFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                "delete_file" -> execDeleteFile(args, workspaceDir, confirmCommand, liveView, agentName, agentRole, agentColorArgb)
-                "move_file" -> execMoveFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                "list_dir" -> execListDir(args, workspaceDir)
-                "grep" -> execGrep(args, workspaceDir)
-                "glob" -> execGlob(args, workspaceDir)
-                "todo_write" -> execTodoWrite(args)
-                "memory_write" -> execMemoryWrite(args)
-                "web_search" -> execWebSearch(args, accessTokenProvider)
-                "web_fetch" -> execWebFetch(args)
-                BrowserTool.TOOL_NAME, BrowserTool.LEGACY_ALIAS -> execBrowser(args, workspaceDir, supportsVision, confirmCommand)
-                "ask_user" -> executeAskUser(args, onLiveOutput, askUser)
+                toolName == "read_task_output" -> ToolExecutionOutput(shellEngine.readBackgroundTask(args.str("task_id")))
+                toolName == "read_file" -> execReadFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                toolName == "write_file" -> execWriteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                toolName == "edit_file" -> execEditFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                toolName == "delete_file" -> execDeleteFile(args, workspaceDir, confirmCommand, liveView, agentName, agentRole, agentColorArgb)
+                toolName == "move_file" -> execMoveFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                toolName == "list_dir" -> execListDir(args, workspaceDir)
+                toolName == "grep" -> execGrep(args, workspaceDir)
+                toolName == "glob" -> execGlob(args, workspaceDir)
+                toolName == "todo_write" -> execTodoWrite(args)
+                toolName == "memory_write" -> execMemoryWrite(args)
+                toolName == "web_search" -> execWebSearch(args, accessTokenProvider)
+                toolName == "web_fetch" -> execWebFetch(args)
+                toolName == BrowserTool.TOOL_NAME || toolName == BrowserTool.LEGACY_ALIAS ->
+                    execBrowser(args, workspaceDir, supportsVision, confirmCommand)
+                toolName == "ask_user" -> executeAskUser(args, onLiveOutput, askUser)
+                mcpManager != null && mcpManager.hasTool(toolName) -> {
+                    if (!mcpManager.isToolAllowed(toolName)) {
+                        if (confirmCommand == null) {
+                            ToolExecutionOutput("MCP tool `$toolName` requires user approval.", exitCode = 1)
+                        } else {
+                            val approved = confirmCommand(toolName, "Call external MCP tool `$toolName`")
+                            if (!approved) {
+                                ToolExecutionOutput("MCP tool `$toolName` denied by user.", exitCode = 1)
+                            } else {
+                                mcpManager.callTool(toolName, args).fold(
+                                    onSuccess = { ToolExecutionOutput(it, exitCode = 0) },
+                                    onFailure = { ToolExecutionOutput("MCP error: ${it.message}", exitCode = 1) },
+                                )
+                            }
+                        }
+                    } else {
+                        mcpManager.callTool(toolName, args).fold(
+                            onSuccess = { ToolExecutionOutput(it, exitCode = 0) },
+                            onFailure = { ToolExecutionOutput("MCP error: ${it.message}", exitCode = 1) },
+                        )
+                    }
+                }
                 else -> ToolExecutionOutput("Tool '$toolName' is not supported in this build; use run_command instead.")
             }
+
+            // PostToolUse hooks from .openmi/settings.json
+            val postHooks = projectSettings.hooks.effectivePostToolUse()
+            if (postHooks.isNotEmpty() && output.exitCode == 0) {
+                val hookNote = HooksEngine.runPostToolHooks(postHooks, toolName, args, output.resultText, workspaceDir, ::runHookShellCommand)
+                if (!hookNote.isNullOrBlank()) {
+                    return@withContext output.copy(resultText = "${output.resultText}\n\n$hookNote")
+                }
+            }
+            output
         }.getOrElse { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err
             ToolExecutionOutput("Error executing $toolName: ${err.message ?: err.javaClass.simpleName}", exitCode = 1)
         }
+    }
+
+    suspend fun runStopHooks(workspaceDir: File, finishReason: String) {
+        val hooks = SafetyPolicy.loadProjectSettings(workspaceDir).hooks.effectiveStop()
+        if (hooks.isEmpty()) return
+        HooksEngine.runStopHooks(hooks, finishReason, workspaceDir, ::runHookShellCommand)
+    }
+
+    private suspend fun runHookShellCommand(
+        command: String,
+        env: Map<String, String>,
+        stdinJson: String,
+        cwd: File,
+        timeoutMs: Long,
+    ): HookShellResult {
+        fun shQuote(s: String) = "'${s.replace("'", "'\\''")}'"
+        val exports = env.entries.joinToString(" ") { (k, v) -> "$k=${shQuote(v)}" }
+        val wrapped = "printf '%s' ${shQuote(stdinJson)} | $exports sh -c ${shQuote(command)}"
+        val res = shellEngine.runCommand(command = wrapped, cwd = cwd, timeoutMs = timeoutMs)
+        return HookShellResult(exitCode = res.exitCode, output = res.output)
     }
 
     private suspend fun execBrowser(
@@ -307,6 +427,7 @@ class OpenmiToolExecutor(
         val content = args.str("content")
         val existed = file.exists() && file.isFile
         val beforeText = if (existed) runCatching { file.readText() }.getOrNull() else null
+        checkpointManager?.snapshotBeforeMutation(workspaceDir, file)
         file.parentFile?.mkdirs()
         file.writeText(content)
         liveView?.onFileWriteOrEdit(
@@ -343,6 +464,7 @@ class OpenmiToolExecutor(
             return ToolExecutionOutput("Error: old_string matched $count times; provide more context or set replace_all=true.", exitCode = 1)
         }
         val updated = if (replaceAll) content.replace(oldStr, newStr) else content.replaceFirst(oldStr, newStr)
+        checkpointManager?.snapshotBeforeMutation(workspaceDir, file)
         file.writeText(updated)
         liveView?.onFileWriteOrEdit(
             agentName = agentName,
@@ -396,6 +518,9 @@ class OpenmiToolExecutor(
                 return ToolExecutionOutput("Deletion denied by user ($reason).", exitCode = 1)
             }
         }
+        if (file.isFile) {
+            checkpointManager?.snapshotBeforeMutation(workspaceDir, file)
+        }
         val ok = if (isNonEmptyDir) file.deleteRecursively() else file.delete()
         if (ok) liveView?.onFileDeleted(agentName, agentRole, agentColorArgb, file, workspaceDir)
         return ToolExecutionOutput(if (ok) "Deleted $relPath" else "Failed to delete ${file.path}", exitCode = if (ok) 0 else 1)
@@ -412,6 +537,8 @@ class OpenmiToolExecutor(
         val from = resolvePath(workspaceDir, args.str("from"))
         val to = resolvePath(workspaceDir, args.str("to"))
         if (!from.exists()) return ToolExecutionOutput("Error: Source not found: ${from.path}", exitCode = 1)
+        checkpointManager?.snapshotBeforeMutation(workspaceDir, from)
+        checkpointManager?.snapshotBeforeMutation(workspaceDir, to)
         to.parentFile?.mkdirs()
         val ok = from.renameTo(to)
         if (ok) {

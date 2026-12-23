@@ -71,12 +71,14 @@ object SubAgents {
         data class Refused(val message: String) : SpawnRequest()
     }
 
-    fun parseSpawn(args: JsonObject, depth: Int): SpawnRequest {
+    fun parseSpawn(args: JsonObject, depth: Int, customAgentNames: Set<String> = emptySet()): SpawnRequest {
         if (depth >= 1) return SpawnRequest.Refused(NESTED_REFUSAL)
         val prompt = args["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (prompt.isBlank()) return SpawnRequest.Refused("Error: prompt is required for spawn_agent.")
         val type = args["subagent_type"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.ifBlank { null } ?: "explore"
-        if (type != "explore" && type != "researcher") return SpawnRequest.Refused(WORKER_REFUSAL)
+        if (type != "explore" && type != "researcher" && type !in customAgentNames) {
+            return SpawnRequest.Refused(WORKER_REFUSAL)
+        }
         val context = args["context"]?.let { (it as? JsonPrimitive)?.contentOrNull }?.trim().orEmpty()
         return SpawnRequest.Ok(prompt, context, type)
     }

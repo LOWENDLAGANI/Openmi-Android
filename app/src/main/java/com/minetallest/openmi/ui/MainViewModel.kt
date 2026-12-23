@@ -44,7 +44,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 enum class MainTab { CHAT, TERMINAL, WORKSPACE, SETTINGS }
-enum class OverlayScreen { NONE, PLANS, RECEIPT, ADMIN, ABOUT, LIVE_VIEW }
+enum class OverlayScreen { NONE, PLANS, RECEIPT, ADMIN, ABOUT, LIVE_VIEW, SKILLS, MCP }
 enum class H { LIGHT, MEDIUM, HEAVY, SELECTION, SUCCESS, WARNING, ERROR }
 
 private val HAPTICS = mapOf(
@@ -72,6 +72,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastVibAt = 0L
     private var toastJob: Job? = null
     val store = app.settingsStore
+    val skillsStore = app.skillsStore
+    val checkpointManager = app.checkpointManager
+    val mcpManager = app.mcpManager
     val paths = app.paths
     val bootstrap = app.bootstrapManager
     val shellEngine = app.shellEngine
@@ -82,6 +85,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val agentController = app.agentController
 
     val settings: StateFlow<AppSettings> = store.settings
+    val skills: StateFlow<List<SavedSkill>> = skillsStore.skills
+    val mcpStatuses: StateFlow<List<com.minetallest.openmi.agent.McpServerRuntimeStatus>> = mcpManager.statuses
+    val turnSnapshots: StateFlow<List<com.minetallest.openmi.agent.TurnChatSnapshot>> = agentController.turnSnapshots
     val session: StateFlow<AuthSession> = store.session
     val conversations: StateFlow<List<ChatConversation>> = store.conversations
     val bootstrapState: StateFlow<BootstrapState> = bootstrap.state
@@ -103,6 +109,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showUpdateSheet by mutableStateOf(false)
     var showAccountSheet by mutableStateOf(false)
     var showSearchSheet by mutableStateOf(false)
+    var showDiffDialog by mutableStateOf(false)
+    var showRewindDialog by mutableStateOf(false)
+    var discoveredProjectSkills by mutableStateOf<List<DiscoveredProjectSkill>>(emptyList())
+    var customHelperAgents by mutableStateOf<List<com.minetallest.openmi.agent.CustomHelperAgent>>(emptyList())
+    var loadedProjectRuleFile by mutableStateOf<String?>(null)
     var showNotificationsSheet by mutableStateOf(false)
     var showAdminUnlockDialog by mutableStateOf(false)
     var showSwarmSheet by mutableStateOf(false)
@@ -1658,6 +1669,126 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshWorkspaceExtras(reconnectMcp: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ws = activeWorkspaceDir()
+            val rules = com.minetallest.openmi.agent.ProjectRulesLoader.load(ws)
+            val existingSkillNames = skillsStore.skills.value.map { it.name }.toSet()
+            val discovered = SkillParser.discoverProjectSkills(ws, existingSkillNames)
+            val agents = com.minetallest.openmi.agent.CustomAgentLoader.loadProjectAgents(ws)
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                loadedProjectRuleFile = rules?.fileName
+                discoveredProjectSkills = discovered
+                customHelperAgents = agents
+            }
+            if (reconnectMcp) {
+                mcpManager.reloadAndConnect(ws)
+            }
+        }
+    }
+
+    fun restartMcpServer(name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mcpManager.restartServer(name, activeWorkspaceDir())
+        }
+    }
+
+    fun setSafetyMode(mode: com.minetallest.openmi.agent.SafetyMode) {
+        updateSettings {
+            it.copy(
+                safetyMode = mode.wireName,
+                autoApproveCommands = mode == com.minetallest.openmi.agent.SafetyMode.TRUSTED ||
+                    mode == com.minetallest.openmi.agent.SafetyMode.FULL_ACCESS,
+            )
+        }
+    }
+
+    fun togglePlanMode(explicit: Boolean? = null) {
+        val next = explicit ?: !settings.value.planMode
+        updateSettings { it.copy(planMode = next) }
+        showToast(if (next) "Plan Mode ON (read-only)" else "Plan Mode OFF (editing enabled)")
+    }
+
+    fun compactActiveConversation(focus: String? = null) {
+        val conv = activeConversation()
+        val result = com.minetallest.openmi.agent.ChatCompactionAndExport.compact(
+            messages = conv.messages,
+            keepRecent = 4,
+            focus = focus,
+        )
+        if (result.messagesBefore == result.messagesAfter) {
+            showToast("Chat is already short; nothing to compact.")
+            return
+        }
+        store.updateConversations(persist = true) { list ->
+            list.map { if (it.id == conv.id) it.copy(messages = result.newMessages) else it }
+        }
+        showToast(
+            "Compacted ${result.messagesBefore} → ${result.messagesAfter} messages (~${result.estimatedTokensSaved} tokens saved).",
+        )
+    }
+
+    fun rewindToTurn(turnNumber: Int, restoreChat: Boolean, restoreFiles: Boolean) {
+        val snaps = turnSnapshots.value
+        val idx = snaps.indexOfFirst { it.turnNumber == turnNumber }
+        if (idx < 0) {
+            showToast("Turn #$turnNumber not found.")
+            return
+        }
+        val snap = snaps[idx]
+        val parts = mutableListOf<String>()
+        if (restoreFiles) {
+            val count = checkpointManager.rewindFilesToTurn(snap.checkpointId)
+            parts.add("restored $count file(s) byte-for-byte")
+        }
+        if (restoreChat) {
+            val conv = activeConversation()
+            store.updateConversations(persist = true) { list ->
+                list.map { if (it.id == conv.id) it.copy(messages = snap.messages) else it }
+            }
+            agentController.truncateTurnSnapshots(idx)
+            parts.add("restored chat to before turn #$turnNumber")
+        }
+        showToast("Rewind complete: ${parts.joinToString("; ")}.")
+    }
+
+    fun exportActiveChat(format: String = "md") {
+        val conv = activeConversation()
+        if (conv.messages.isEmpty()) {
+            showToast("No messages to export yet.")
+            return
+        }
+        val isTxt = format.equals("txt", ignoreCase = true) || format.equals("text", ignoreCase = true)
+        val content = if (isTxt) {
+            com.minetallest.openmi.agent.ChatCompactionAndExport.formatAsPlainText(conv)
+        } else {
+            com.minetallest.openmi.agent.ChatCompactionAndExport.formatAsMarkdown(conv)
+        }
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = if (isTxt) "text/plain" else "text/markdown"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, conv.title.ifBlank { "Openmi Chat" })
+            putExtra(android.content.Intent.EXTRA_TEXT, content)
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = android.content.Intent.createChooser(intent, "Share chat as ${if (isTxt) "Text" else "Markdown"}").apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { app.startActivity(chooser) }
+            .onFailure { showToast("Could not open share sheet: ${it.message}") }
+    }
+
+    private fun appendSystemMessageToActiveChat(text: String) {
+        val conv = activeConversation()
+        val msg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            role = "assistant",
+            content = text,
+        )
+        store.updateConversations(persist = true) { list ->
+            list.map { if (it.id == conv.id) it.copy(messages = it.messages + msg) else it }
+        }
+    }
+
     fun sendMessage(prompt: String, skipConsentCheck: Boolean = false): Boolean {
         val cleanRaw = prompt.trim()
         val staged = pendingChatAttachments
@@ -1676,8 +1807,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return false
         }
+
+        // Handle built-in slash commands and enabled skills (when not `/swarm`)
+        var effectivePrompt = cleanRaw
+        if (!isSlashSwarm && cleanRaw.startsWith("/")) {
+            when (val parsed = SlashCommands.parse(cleanRaw, skillsStore.skills.value)) {
+                is ParsedSlashCommand.Plan -> {
+                    val explicit = when (parsed.arg?.lowercase()) {
+                        "on", "enter", "start" -> true
+                        "off", "exit", "stop" -> false
+                        else -> null
+                    }
+                    togglePlanMode(explicit)
+                    return true
+                }
+                is ParsedSlashCommand.Undo -> {
+                    val arg = parsed.arg?.trim()
+                    if (arg.isNullOrEmpty()) {
+                        val undone = checkpointManager.undoLastChange()
+                        if (undone != null) {
+                            showToast("Undid last change: $undone")
+                        } else {
+                            showToast("Nothing to undo.")
+                        }
+                    } else if (arg.equals("turn", ignoreCase = true) || arg.equals("all", ignoreCase = true)) {
+                        val n = checkpointManager.undoTurn()
+                        showToast(if (n > 0) "Undid $n file(s) from last turn." else "Nothing to undo.")
+                    } else {
+                        val undone = checkpointManager.undoFile(arg)
+                        showToast(if (undone != null) "Restored $undone byte-for-byte." else "No snapshot found for '$arg'.")
+                    }
+                    return true
+                }
+                ParsedSlashCommand.Diff -> {
+                    showDiffDialog = true
+                    return true
+                }
+                is ParsedSlashCommand.Rewind -> {
+                    showRewindDialog = true
+                    return true
+                }
+                is ParsedSlashCommand.Compact -> {
+                    compactActiveConversation(parsed.focus)
+                    return true
+                }
+                ParsedSlashCommand.NewChat -> {
+                    createNewConversation()
+                    agentController.clearTurnSnapshots()
+                    return true
+                }
+                ParsedSlashCommand.Resume -> {
+                    showHistorySheet = true
+                    return true
+                }
+                ParsedSlashCommand.Skills -> {
+                    refreshWorkspaceExtras()
+                    overlay = OverlayScreen.SKILLS
+                    return true
+                }
+                ParsedSlashCommand.Mcp, ParsedSlashCommand.Agents -> {
+                    refreshWorkspaceExtras(reconnectMcp = mcpStatuses.value.isEmpty())
+                    overlay = OverlayScreen.MCP
+                    return true
+                }
+                ParsedSlashCommand.Model -> {
+                    showModelSheet = true
+                    return true
+                }
+                is ParsedSlashCommand.Export -> {
+                    exportActiveChat(parsed.format ?: "md")
+                    return true
+                }
+                ParsedSlashCommand.Help -> {
+                    appendSystemMessageToActiveChat(SlashCommands.helpText(skillsStore.skills.value))
+                    return true
+                }
+                is ParsedSlashCommand.RunSkill -> {
+                    effectivePrompt = parsed.skill.expandPrompt(parsed.args)
+                }
+                is ParsedSlashCommand.Unknown -> {
+                    showToast("Unknown command ${parsed.rawCommand}. Try /help.")
+                    return true
+                }
+                null -> {}
+            }
+        }
+
         val effectiveSwarm = isSlashSwarm
-        val clean = if (isSlashSwarm) cleanRaw.substring(6).trim() else cleanRaw
+        val clean = if (isSlashSwarm) cleanRaw.substring(6).trim() else effectivePrompt
         if (clean.isBlank() && staged.isEmpty()) return false
 
         val activeModel = activeModelInfo()

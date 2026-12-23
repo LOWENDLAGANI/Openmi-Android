@@ -514,6 +514,71 @@ private fun MainShell(
         }
 
         AnimatedVisibility(
+            visible = vm.overlay == OverlayScreen.SKILLS,
+            enter = slideInHorizontally(spOffset) { it / 3 } + fadeIn(fx),
+            exit = slideOutHorizontally(spOffset) { it / 3 } + fadeOut(fx),
+        ) {
+            val skillsList by vm.skills.collectAsState()
+            Surface(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { scaleX = backScale; scaleY = backScale },
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                SkillsScreen(
+                    skills = skillsList,
+                    discoveredProjectSkills = vm.discoveredProjectSkills,
+                    onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
+                    onToggleEnabled = { id, enabled -> vm.skillsStore.setEnabled(id, enabled) },
+                    onSaveSkill = { saved ->
+                        vm.skillsStore.upsertSkill(saved)
+                        vm.refreshWorkspaceExtras()
+                    },
+                    onDeleteSkill = { id ->
+                        vm.skillsStore.deleteSkill(id)
+                        vm.refreshWorkspaceExtras()
+                    },
+                    onFetchFromHttps = { url -> vm.skillsStore.fetchFromHttps(url) },
+                    onImportDiscovered = { items ->
+                        vm.skillsStore.importDiscovered(items)
+                        vm.refreshWorkspaceExtras()
+                    },
+                    onRefreshProjectSkills = { vm.refreshWorkspaceExtras() },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = vm.overlay == OverlayScreen.MCP,
+            enter = slideInHorizontally(spOffset) { it / 3 } + fadeIn(fx),
+            exit = slideOutHorizontally(spOffset) { it / 3 } + fadeOut(fx),
+        ) {
+            val mcpList by vm.mcpStatuses.collectAsState()
+            Surface(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { scaleX = backScale; scaleY = backScale },
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                McpScreen(
+                    statuses = mcpList,
+                    customAgents = vm.customHelperAgents,
+                    onBack = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.NONE },
+                    onRestartAll = { vm.refreshWorkspaceExtras(reconnectMcp = true) },
+                    onRestartOne = { name -> vm.restartMcpServer(name) },
+                    onAddServer = { name, entry ->
+                        vm.mcpManager.saveAppServer(name, entry)
+                        vm.refreshWorkspaceExtras(reconnectMcp = true)
+                    },
+                    onRemoveAppServer = { name ->
+                        vm.mcpManager.removeAppServer(name)
+                        vm.refreshWorkspaceExtras(reconnectMcp = true)
+                    },
+                )
+            }
+        }
+
+        AnimatedVisibility(
             visible = vm.overlay == OverlayScreen.LIVE_VIEW,
             enter = slideInVertically(spOffset) { it / 6 } + fadeIn(fx),
             exit = slideOutVertically(spOffset) { it / 6 } + fadeOut(fx),

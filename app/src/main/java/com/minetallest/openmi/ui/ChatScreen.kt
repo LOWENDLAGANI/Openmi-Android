@@ -113,6 +113,8 @@ fun ChatScreen(
     val convs by vm.conversations.collectAsState()
     val swarmSession by vm.agentController.swarmController.session.collectAsState()
     val liveState by vm.agentController.liveViewController.state.collectAsState()
+    val savedSkills by vm.skills.collectAsState()
+    val turnSnaps by vm.turnSnapshots.collectAsState()
     val activeConv = remember(convs, vm.activeConversationId) {
         convs.firstOrNull { it.id == vm.activeConversationId } ?: convs.firstOrNull()
     }
@@ -1160,7 +1162,210 @@ fun ChatScreen(
                                             }
                                         }
                                     }
+                                    val activeSafetyMode = com.minetallest.openmi.agent.SafetyMode.fromWire(s.safetyMode, s.autoApproveCommands)
+                                    Surface(
+                                        onClick = { vm.haptic(H.LIGHT); vm.togglePlanMode() },
+                                        shape = Pill,
+                                        color = if (s.planMode) cs.tertiaryContainer else cs.surfaceContainerHighest.copy(alpha = 0.7f),
+                                    ) {
+                                        Text(
+                                            text = if (s.planMode) "Plan (Read-only)" else activeSafetyMode.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (s.planMode) cs.onTertiaryContainer else cs.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    if (s.planMode) {
+                                        Surface(
+                                            onClick = {
+                                                vm.haptic(H.SELECTION)
+                                                vm.togglePlanMode(false)
+                                            },
+                                            shape = Pill,
+                                            color = cs.primaryContainer,
+                                        ) {
+                                            Text(
+                                                text = "Approve & Edit",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
                                 }
+                            }
+
+                            val slashSuggestions = remember(input, savedSkills) {
+                                SlashCommands.filterSuggestions(input, savedSkills)
+                            }
+                            if (slashSuggestions.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.surfaceContainerHigh,
+                                    tonalElevation = 2.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Column(Modifier.padding(vertical = 4.dp)) {
+                                        slashSuggestions.take(7).forEach { sug ->
+                                            Surface(
+                                                onClick = {
+                                                    vm.haptic(H.LIGHT)
+                                                    if (sug.isSkill) {
+                                                        input = "${sug.command} "
+                                                    } else {
+                                                        input = ""
+                                                        vm.sendMessage(sug.command)
+                                                    }
+                                                },
+                                                color = Color.Transparent,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Text(
+                                                        sug.command,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = if (sug.isSkill) cs.tertiary else cs.primary,
+                                                    )
+                                                    Text(
+                                                        sug.description,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = cs.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (vm.showDiffDialog) {
+                                val diffs = remember(vm.showDiffDialog) { vm.checkpointManager.diffForTurn() }
+                                AlertDialog(
+                                    onDismissRequest = { vm.showDiffDialog = false },
+                                    title = { Text("Changed Files (${diffs.size})") },
+                                    text = {
+                                        if (diffs.isEmpty()) {
+                                            Text("No file edits recorded in the current session yet.")
+                                        } else {
+                                            Column(
+                                                Modifier.verticalScroll(rememberScrollState()),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                diffs.forEach { d ->
+                                                    Surface(
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = cs.surfaceContainerHigh,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                            Row(
+                                                                Modifier.fillMaxWidth(),
+                                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                            ) {
+                                                                Text(
+                                                                    "${d.relativePath} (${d.changeType})",
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    fontFamily = FontFamily.Monospace,
+                                                                    modifier = Modifier.weight(1f),
+                                                                )
+                                                                TextButton(
+                                                                    onClick = {
+                                                                        vm.checkpointManager.undoFile(d.absolutePath)
+                                                                        vm.showToast("Restored ${d.relativePath} byte-for-byte.")
+                                                                        vm.showDiffDialog = false
+                                                                    },
+                                                                ) { Text("Undo") }
+                                                            }
+                                                            Text(
+                                                                d.diffPreview,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontFamily = FontFamily.Monospace,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    confirmButton = {
+                                        if (diffs.isNotEmpty()) {
+                                            Button(
+                                                onClick = {
+                                                    val n = vm.checkpointManager.undoTurn()
+                                                    vm.showToast("Undid $n file(s) from turn.")
+                                                    vm.showDiffDialog = false
+                                                },
+                                            ) { Text("Undo Whole Turn") }
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { vm.showDiffDialog = false }) { Text("Close") }
+                                    },
+                                )
+                            }
+
+                            if (vm.showRewindDialog) {
+                                AlertDialog(
+                                    onDismissRequest = { vm.showRewindDialog = false },
+                                    title = { Text("Rewind Chat & Files") },
+                                    text = {
+                                        if (turnSnaps.isEmpty()) {
+                                            Text("No turns recorded yet to rewind.")
+                                        } else {
+                                            Column(
+                                                Modifier.verticalScroll(rememberScrollState()),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                turnSnaps.asReversed().forEach { snap ->
+                                                    Surface(
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = cs.surfaceContainerHigh,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                            Text(
+                                                                "Turn #${snap.turnNumber}: ${snap.promptPreview.ifBlank { "(prompt)" }}",
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                                TextButton(onClick = {
+                                                                    vm.rewindToTurn(snap.turnNumber, restoreChat = true, restoreFiles = false)
+                                                                    vm.showRewindDialog = false
+                                                                }) { Text("Chat only") }
+                                                                TextButton(onClick = {
+                                                                    vm.rewindToTurn(snap.turnNumber, restoreChat = false, restoreFiles = true)
+                                                                    vm.showRewindDialog = false
+                                                                }) { Text("Files only") }
+                                                                Button(onClick = {
+                                                                    vm.rewindToTurn(snap.turnNumber, restoreChat = true, restoreFiles = true)
+                                                                    vm.showRewindDialog = false
+                                                                }) { Text("Both") }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = { vm.showRewindDialog = false }) { Text("Close") }
+                                    },
+                                )
                             }
 
                             Row(

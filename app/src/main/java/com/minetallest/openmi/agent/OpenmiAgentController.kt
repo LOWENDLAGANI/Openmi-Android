@@ -71,6 +71,8 @@ class OpenmiAgentController(
     private val shellEngine: OpenmiShellEngine,
     private val paths: OpenmiPaths,
     private val browserController: BrowserController? = null,
+    val checkpointManager: CheckpointManager = CheckpointManager(),
+    val mcpManager: McpManager? = null,
     private val ensureForegroundService: () -> Unit = {},
     private val notifyBackgroundComplete: (convId: String, title: String, preview: String, isError: Boolean) -> Unit = { _, _, _, _ -> },
     private val notifyApprovalNeeded: (convId: String, command: String, reason: String) -> Unit = { _, _, _ -> },
@@ -81,6 +83,18 @@ class OpenmiAgentController(
     init {
         browserController?.setOnStopAgentCallback { stopAgent() }
     }
+    private val _turnSnapshots = MutableStateFlow<List<TurnChatSnapshot>>(emptyList())
+    val turnSnapshots: StateFlow<List<TurnChatSnapshot>> = _turnSnapshots.asStateFlow()
+
+    fun clearTurnSnapshots() {
+        _turnSnapshots.value = emptyList()
+        checkpointManager.clear()
+    }
+
+    fun truncateTurnSnapshots(keepCount: Int) {
+        _turnSnapshots.value = _turnSnapshots.value.take(keepCount)
+    }
+
     private val _activeConversationId = MutableStateFlow("")
     val activeConversationId: StateFlow<String> = _activeConversationId.asStateFlow()
 
@@ -528,6 +542,17 @@ class OpenmiAgentController(
             }
         }
 
+        // Record pre-turn checkpoint and chat snapshot for /undo, /diff, and /rewind
+        val preTurnMessages = store.conversations.value.firstOrNull { it.id == convId }?.messages.orEmpty()
+        val lastUserPrompt = preTurnMessages.lastOrNull { it.role == "user" }?.content.orEmpty()
+        val turnCp = checkpointManager.beginTurn(lastUserPrompt)
+        _turnSnapshots.value = _turnSnapshots.value + TurnChatSnapshot(
+            turnNumber = turnCp.turnNumber,
+            checkpointId = turnCp.id,
+            promptPreview = lastUserPrompt.take(70),
+            messages = preTurnMessages.dropLast(if (preTurnMessages.lastOrNull()?.role == "user") 1 else 0),
+        )
+
         val assistantMsgId = UUID.randomUUID().toString()
         updateConversation(convId, persist = true) { c ->
             c.copy(
@@ -542,6 +567,7 @@ class OpenmiAgentController(
         val coordinatorExtraTools = buildList {
             if (swarmMode) addAll(SwarmSpec.coordinatorToolSchemas())
             if (browserEnabled) add(BrowserTool.toolSchema())
+            mcpManager?.discoveredToolSpecs()?.forEach { add(it.toOpenAiToolJson()) }
         }
         val parallelSet = if (swarmMode) {
             setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
@@ -758,7 +784,9 @@ class OpenmiAgentController(
 
         var finalError: String? = null
         try {
+            val isPlanMode = store.settings.value.planMode
             val mainCfg = RunConfig(
+                allowedTools = if (isPlanMode) SafetyPolicy.READ_ONLY_TOOLS.toList() else null,
                 toolResultCap = 16_000,
                 maxHistoryChars = 220_000,
             )
@@ -772,6 +800,9 @@ class OpenmiAgentController(
                         tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
                     )
                 }
+            }
+            runCatching {
+                toolExecutor.runStopHooks(workspaceDir, if (finalError == null) "completed" else "error")
             }
         } catch (e: CancellationException) {
             throw e
@@ -976,19 +1007,23 @@ class OpenmiAgentController(
         reasoningEffort: String,
         onProgress: (String) -> Unit,
     ): ToolExecutionOutput {
-        val req = SubAgents.parseSpawn(args, depth = 0)
+        val customAgents = CustomAgentLoader.loadProjectAgents(workspaceDir)
+        val customMap = customAgents.associateBy { it.name.lowercase() }
+        val req = SubAgents.parseSpawn(args, depth = 0, customAgentNames = customMap.keys)
         val ok = when (req) {
             is SubAgents.SpawnRequest.Refused -> return ToolExecutionOutput(req.message, exitCode = 1)
             is SubAgents.SpawnRequest.Ok -> req
         }
+        val customAgent = customMap[ok.type.lowercase()]
         val isResearcher = ok.type == "researcher"
         val allowResearcherBrowser = isResearcher && store.settings.value.browserEnabled
         val subAgentName = ok.type
-        val subAgentColor = SwarmSpec.colorForIndex(if (isResearcher) 5 else 2)
+        val subAgentColor = SwarmSpec.colorForIndex(if (isResearcher) 5 else if (customAgent != null) 3 else 2)
+        val effectiveModel = customAgent?.model ?: modelId
         val childExtraTools = if (allowResearcherBrowser) listOf(BrowserTool.toolSchema()) else emptyList()
         val child = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
-                api.streamChat(validAccessToken(), modelId, msgs, reasoningEffort, allowed, childExtraTools, onEvent)
+                api.streamChat(validAccessToken(), effectiveModel, msgs, reasoningEffort, allowed, childExtraTools, onEvent)
             },
             executeTool = { tc, onLive ->
                 toolExecutor.execute(
@@ -1007,7 +1042,11 @@ class OpenmiAgentController(
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
         )
-        val systemPrompt = if (isResearcher) SubAgents.RESEARCHER_SYSTEM_PROMPT else SubAgents.EXPLORE_SYSTEM_PROMPT
+        val systemPrompt = when {
+            customAgent != null -> customAgent.instructions
+            isResearcher -> SubAgents.RESEARCHER_SYSTEM_PROMPT
+            else -> SubAgents.EXPLORE_SYSTEM_PROMPT
+        }
         val messages = listOf(
             buildJsonObject {
                 put("role", "system")
@@ -1018,10 +1057,10 @@ class OpenmiAgentController(
                 put("content", SubAgents.buildChildPrompt(ok.prompt, ok.context))
             },
         )
-        val allowed = if (isResearcher) {
-            if (allowResearcherBrowser) SubAgents.RESEARCHER_TOOLS else SubAgents.RESEARCHER_TOOLS.filter { it != BrowserTool.TOOL_NAME }
-        } else {
-            SubAgents.EXPLORE_TOOLS
+        val allowed = when {
+            customAgent != null -> customAgent.allowedTools ?: SubAgents.EXPLORE_TOOLS
+            isResearcher -> if (allowResearcherBrowser) SubAgents.RESEARCHER_TOOLS else SubAgents.RESEARCHER_TOOLS.filter { it != BrowserTool.TOOL_NAME }
+            else -> SubAgents.EXPLORE_TOOLS
         }
         val cfg = RunConfig(
             allowedTools = allowed,
