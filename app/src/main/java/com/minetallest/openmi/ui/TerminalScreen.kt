@@ -319,6 +319,12 @@ private fun BootstrapInstallerCard(
                 }
             }
 
+            if (state is BootstrapState.Error) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    ErrorReportAction((state as BootstrapState.Error).message, "Linux terminal setup")
+                }
+            }
+
             when (state) {
                 is BootstrapState.Downloading -> {
                     LinearWavyProgressIndicator(

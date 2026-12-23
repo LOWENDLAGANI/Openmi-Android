@@ -160,7 +160,18 @@ fun AuthScreen(
                     color = cs.errorContainer,
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                 ) {
-                    Text(err, color = cs.onErrorContainer, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            err,
+                            color = cs.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f).padding(vertical = 12.dp),
+                        )
+                        ErrorReportAction(err, "authentication")
+                    }
                 }
             }
         }

@@ -1581,7 +1581,18 @@ private fun FileEditorSheet(
         minLines = 10,
         maxLines = 22,
         isError = saveError != null,
-        supportingText = saveError?.let { err -> { Text(err, color = MaterialTheme.colorScheme.error) } },
+        supportingText = saveError?.let { err ->
+            {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        err,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ErrorReportAction(err, "workspace save")
+                }
+            }
+        },
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth(),
     )

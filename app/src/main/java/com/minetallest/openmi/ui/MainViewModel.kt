@@ -376,7 +376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         showToast("Openmi v${st.checkedVersion} is up to date")
                     }
                     is UpdateState.Error -> {
-                        showToast("Update check failed: ${st.message}")
+                        showErrorToast("Update check failed: ${st.message}", "update check")
                     }
                     else -> if (found != null) showUpdateSheet = true
                 }
@@ -393,7 +393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     haptic(H.ERROR)
-                    showToast(err.message ?: "Download failed")
+                    showErrorToast(err.message ?: "Download failed", "update download")
                 }
         }
     }
@@ -455,7 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     haptic(H.ERROR)
-                    showToast(err.message ?: "Workspace backup failed")
+                    showErrorToast(err.message ?: "Workspace backup failed", "workspace backup")
                 }
         }
     }
@@ -470,7 +470,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     haptic(H.ERROR)
-                    showToast(err.message ?: "Restore failed")
+                    showErrorToast(err.message ?: "Restore failed", "workspace restore")
                 }
         }
     }
@@ -506,6 +506,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             snackbar.currentSnackbarData?.dismiss()
+        }
+    }
+
+    fun reportError(message: String, context: String = "chat") {
+        val safeMessage = message.take(500)
+        if (safeMessage.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val notified = api.reportError(safeMessage, context)
+                showToast(
+                    if (notified) "Error report sent. Openmi has been notified."
+                    else "Report saved, but operator email notification was not delivered.",
+                )
+            } catch (err: Exception) {
+                showToast(
+                    "Could not send error report: ${err.message ?: "Network error"}",
+                    ms = 10_000L,
+                    action = "Retry",
+                ) {
+                    reportError(safeMessage, context)
+                }
+            }
+        }
+    }
+
+    fun showErrorToast(message: String, context: String = "app") {
+        showToast(message, ms = 10_000L, action = "Report") {
+            reportError(message, context)
         }
     }
 
@@ -595,7 +623,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 haptic(H.ERROR)
-                showToast(err.message ?: "Linux setup failed")
+                showErrorToast(err.message ?: "Linux setup failed", "Linux setup")
             }
         }
     }
@@ -1166,7 +1194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess()
             }.onFailure { err ->
                 haptic(H.ERROR)
-                showToast(err.message ?: "Receipt upload failed")
+                showErrorToast(err.message ?: "Receipt upload failed", "receipt upload")
             }
             receiptUploadBusy = false
         }
@@ -1181,7 +1209,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val payLink = paymentsOverview.paymentLink.ifBlank { credits.paymentLink }
                 onReady(intent, payLink)
             }.onFailure { err ->
-                showToast(err.message ?: "Could not create payment code")
+                showErrorToast(err.message ?: "Could not create payment code", "payment code")
             }
         }
     }
@@ -1195,7 +1223,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Pass activated from Coins!")
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Coin conversion failed")
+                showErrorToast(err.message ?: "Coin conversion failed", "coin conversion")
             }
         }
     }
@@ -1210,7 +1238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Provider '${it.name}' saved")
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to save provider")
+                showErrorToast(err.message ?: "Failed to save provider", "provider settings")
             }
         }
     }
@@ -1224,7 +1252,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Provider removed")
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to remove provider")
+                showErrorToast(err.message ?: "Failed to remove provider", "provider settings")
             }
         }
     }
@@ -1257,7 +1285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Added '${it.name}' to Free API! Pick 'Free API (Auto)' in Models.")
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to add Free API provider")
+                showErrorToast(err.message ?: "Failed to add Free API provider", "provider settings")
             }
         }
     }
@@ -1273,7 +1301,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess {
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to update provider")
+                showErrorToast(err.message ?: "Failed to update provider", "provider settings")
             }
         }
     }
@@ -1295,7 +1323,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Added '${p.name}' to Free API chain")
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to add to Free API")
+                showErrorToast(err.message ?: "Failed to add to Free API", "provider settings")
             }
         }
     }
@@ -1312,7 +1340,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Removed from Free API chain")
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to update provider")
+                showErrorToast(err.message ?: "Failed to update provider", "provider settings")
             }
         }
     }
@@ -1329,7 +1357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Cooldown cleared")
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to clear cooldown")
+                showErrorToast(err.message ?: "Failed to clear cooldown", "provider settings")
             }
         }
     }
@@ -1342,7 +1370,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess {
                 refreshAccountData()
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to reorder Free API")
+                showErrorToast(err.message ?: "Failed to reorder Free API", "provider settings")
             }
         }
     }
@@ -1527,7 +1555,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else if (!lastError.isNullOrBlank()) {
                 haptic(H.ERROR)
-                showToast(lastError)
+                showErrorToast(lastError, "chat response")
             }
             if (uris.size > remaining) {
                 showToast("Attached $remaining item(s) (max ${ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE} per message).")
@@ -1555,7 +1583,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     haptic(H.ERROR)
-                    showToast(err.message ?: "Could not attach photo")
+                    showErrorToast(err.message ?: "Could not attach photo", "chat attachments")
                 }
             isPreparingAttachment = false
         }
@@ -2003,7 +2031,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     adminBackendMissing = true
                     showToast("Deploy supabase/functions/mobile-admin first")
                 } else {
-                    showToast(err.message ?: "Admin check failed")
+                    showErrorToast(err.message ?: "Admin check failed", "admin access")
                 }
             }
             adminBusy = false
@@ -2036,7 +2064,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (err is ApiException && err.statusCode == 404) {
                     adminBackendMissing = true
                 } else {
-                    showToast(err.message ?: "Failed to load admin panel")
+                    showErrorToast(err.message ?: "Failed to load admin panel", "admin panel")
                 }
             }
             adminBusy = false
@@ -2048,7 +2076,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val token = validAccessToken()
                 adminUsers = api.adminSearchUsers(token, adminPassphrase.value, query)
-            }.onFailure { showToast(it.message ?: "Search failed") }
+            }.onFailure { showErrorToast(it.message ?: "Search failed", "admin search") }
         }
     }
 
@@ -2060,7 +2088,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess {
                 showToast(if (!user.isBanned) "Banned ${user.email}" else "Unbanned ${user.email}")
                 loadAdminAll()
-            }.onFailure { showToast(it.message ?: "Ban update failed") }
+            }.onFailure { showErrorToast(it.message ?: "Ban update failed", "admin user update") }
         }
     }
 
@@ -2072,7 +2100,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess {
                 showToast(if (!user.isAdmin) "Promoted ${user.email} to Admin" else "Removed Admin from ${user.email}")
                 loadAdminAll()
-            }.onFailure { showToast(it.message ?: "Role update failed") }
+            }.onFailure { showErrorToast(it.message ?: "Role update failed", "admin role update") }
         }
     }
 
@@ -2085,7 +2113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Updated tokens (${if (unitsDelta >= 0) "+" else ""}${formatTokens(unitsDelta)})")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Token grant failed") }
+            }.onFailure { showErrorToast(it.message ?: "Token grant failed", "admin token grant") }
         }
     }
 
@@ -2098,7 +2126,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Updated coins (${if (coinDelta >= 0) "+" else ""}$coinDelta)")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Coin adjustment failed") }
+            }.onFailure { showErrorToast(it.message ?: "Coin adjustment failed", "admin coin adjustment") }
         }
     }
 
@@ -2111,7 +2139,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Reset daily usage & cleared debt")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Reset failed") }
+            }.onFailure { showErrorToast(it.message ?: "Reset failed", "admin reset") }
         }
     }
 
@@ -2134,7 +2162,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast(if (tier == "revoke") "Pass revoked" else "Granted $tier pass ($days days, ${formatTokens(bundleUnits)})")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Pass update failed") }
+            }.onFailure { showErrorToast(it.message ?: "Pass update failed", "admin pass update") }
         }
     }
 
@@ -2175,7 +2203,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 showToast(msg)
                 loadAdminAll()
-            }.onFailure { showToast(it.message ?: "Payment decision failed") }
+            }.onFailure { showErrorToast(it.message ?: "Payment decision failed", "admin payment decision") }
             adminBusy = false
         }
     }
@@ -2211,7 +2239,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loadAdminAll()
             }.onFailure { err ->
                 adminSimWebhookResult = """{"error":"${err.message ?: "Simulation failed"}"}"""
-                showToast(err.message ?: "Simulation failed")
+                showErrorToast(err.message ?: "Simulation failed", "provider simulation")
             }
             adminSimWebhookBusy = false
         }
@@ -2227,7 +2255,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast(toastMessage)
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Failed to update setting") }
+            }.onFailure { showErrorToast(it.message ?: "Failed to update setting", "admin settings") }
             adminBusy = false
         }
     }
@@ -2252,7 +2280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Remote settings saved")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Failed to save settings") }
+            }.onFailure { showErrorToast(it.message ?: "Failed to save settings", "admin settings") }
             adminBusy = false
         }
     }
@@ -2286,7 +2314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Notification sent to $scopeLabel")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Failed to send notification") }
+            }.onFailure { showErrorToast(it.message ?: "Failed to send notification", "admin notifications") }
             adminBusy = false
         }
     }
@@ -2300,7 +2328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Notification deleted")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Delete failed") }
+            }.onFailure { showErrorToast(it.message ?: "Delete failed", "admin delete") }
         }
     }
 
@@ -2313,7 +2341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Announcement saved")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Failed to save announcement") }
+            }.onFailure { showErrorToast(it.message ?: "Failed to save announcement", "admin announcements") }
         }
     }
 
@@ -2326,7 +2354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Announcement deleted")
                 loadAdminAll()
                 refreshAccountData()
-            }.onFailure { showToast(it.message ?: "Delete failed") }
+            }.onFailure { showErrorToast(it.message ?: "Delete failed", "admin delete") }
         }
     }
 

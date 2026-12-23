@@ -2409,7 +2409,18 @@ private fun ChatMessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Sym.ErrorOutline, null, tint = cs.onErrorContainer, modifier = Modifier.size(16.dp))
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer)
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { vm.reportError(err, "chat response") },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("Report")
+                        }
                     }
                 }
             }

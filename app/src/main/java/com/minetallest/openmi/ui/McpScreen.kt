@@ -152,11 +152,15 @@ fun McpScreen(
                             }
 
                             if (!status.error.isNullOrBlank()) {
-                                Text(
-                                    status.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        status.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    ErrorReportAction(status.error, "MCP server")
+                                }
                             }
                             if (!status.installHint.isNullOrBlank()) {
                                 Surface(

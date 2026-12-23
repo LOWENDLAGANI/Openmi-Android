@@ -219,7 +219,7 @@ class OpenmiActivity : ComponentActivity() {
                     captureChatPhotoLauncher.launch(photoUri)
                 }.onFailure { err ->
                     pendingCameraCaptureFile = null
-                    vm.showToast(err.message ?: "Could not open camera")
+                    vm.showErrorToast(err.message ?: "Could not open camera", "camera")
                 }
             },
             pickChatFiles = {
@@ -399,7 +399,7 @@ class OpenmiActivity : ComponentActivity() {
         runCatching {
             startActivity(vm.updater.buildInstallIntent(apkFile))
         }.onFailure { err ->
-            vm.showToast("Could not start installer: ${err.message}")
+            vm.showErrorToast("Could not start installer: ${err.message}", "installer")
         }
     }
 
@@ -407,7 +407,7 @@ class OpenmiActivity : ComponentActivity() {
         runCatching {
             startActivity(WorkspaceTransfer.buildShareFileIntent(this, file))
         }.onFailure { err ->
-            vm.showToast("Could not share file: ${err.message}")
+            vm.showErrorToast("Could not share file: ${err.message}", "file sharing")
         }
     }
 

@@ -974,7 +974,18 @@ private fun UpdateDetailsSheet(
         }
         is UpdateState.Error -> {
             Surface(shape = RoundedCornerShape(18.dp), color = cs.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                Text(cur.message, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer, modifier = Modifier.padding(14.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        cur.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onErrorContainer,
+                        modifier = Modifier.weight(1f).padding(vertical = 14.dp),
+                    )
+                    ErrorReportAction(cur.message, "update check")
+                }
             }
             Spacer(Modifier.height(14.dp))
             CtaButton("Retry Check", icon = Sym.Refresh, onClick = { vm.checkForUpdates(manual = true) })
@@ -1461,12 +1472,18 @@ private fun BindAccountSheet(
                 color = cs.errorContainer,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
             ) {
-                Text(
-                    err,
-                    color = cs.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        err,
+                        color = cs.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f).padding(vertical = 12.dp),
+                    )
+                    ErrorReportAction(err, "account binding")
+                }
             }
         }
     }
@@ -2321,11 +2338,15 @@ private fun ModelDataConsentDialog(
                     )
                 }
                 if (!error.isNullOrBlank()) {
-                    Text(
-                        text = error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.error,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ErrorReportAction(error, "model consent")
+                    }
                 }
             }
         },

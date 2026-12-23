@@ -78,6 +78,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.hypot
 
 val LocalVm = staticCompositionLocalOf<MainViewModel?> { null }
+
+@Composable
+fun ErrorReportAction(message: String, context: String) {
+    val vm = LocalVm.current ?: return
+    TextButton(onClick = { vm.reportError(message, context) }) {
+        Text("Report")
+    }
+}
 val LocalSettings = compositionLocalOf { AppSettings() }
 val LocalSheetClose = staticCompositionLocalOf<() -> Unit> { {} }
 

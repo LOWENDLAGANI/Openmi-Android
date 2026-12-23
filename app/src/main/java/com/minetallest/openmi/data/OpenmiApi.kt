@@ -49,6 +49,30 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         get() = settingsProvider().customSupabaseKey.trim()
             .ifBlank { BuildConfig.SUPABASE_KEY.trim() }
 
+    suspend fun reportError(message: String, context: String): Boolean = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("event", "error_report")
+            put("path", "")
+            put("props", buildJsonObject {
+                put("platform", "android")
+                put("message", message.take(500))
+                put("context", context.take(96))
+                put("app_version", BuildConfig.VERSION_NAME.take(40))
+            })
+        }.toString()
+        val endpoint = "${BuildConfig.SUPABASE_URL.trim().removeSuffix("/")}/functions/v1/track"
+        val req = Request.Builder()
+            .url(endpoint)
+            .header("Content-Type", "application/json")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        val response = executeJson(
+            req,
+            http.newBuilder().callTimeout(15, TimeUnit.SECONDS).build(),
+        ).jsonObject
+        response["notified"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+    }
+
     // ==================== Supabase Auth ====================
 
     suspend fun signInWithPassword(email: String, password: String): AuthSession = withContext(Dispatchers.IO) {
@@ -1303,8 +1327,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             .header("apikey", apiKey)
             .header("Authorization", "Bearer $accessToken")
 
-    private fun executeJson(req: Request): JsonElement {
-        http.newCall(req).execute().use { resp ->
+    private fun executeJson(req: Request, client: OkHttpClient = http): JsonElement {
+        client.newCall(req).execute().use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
                 val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()

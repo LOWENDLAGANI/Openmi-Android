@@ -269,12 +269,18 @@ fun LinuxSetupScreen(
                         color = cs.errorContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            st.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onErrorContainer,
-                            modifier = Modifier.padding(14.dp),
-                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                st.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onErrorContainer,
+                                modifier = Modifier.weight(1f).padding(vertical = 14.dp),
+                            )
+                            ErrorReportAction(st.message, "Linux setup")
+                        }
                     }
                 }
                 else -> Unit
