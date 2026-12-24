@@ -20,6 +20,13 @@ fun prop(key: String, default: String): String =
         ?: default
 
 val appVersionName = prop("OPENMI_VERSION_NAME", "1.7.2")
+// Permanent 10-ASCII-character applicationId matching `com.termux` (10 bytes)
+// so `/data/data/com.termux` can be patched in-place to `/data/data/app.openmi`
+// without shifting byte offsets in compiled binaries.
+val appId = "app.openmi"
+require(appId.length == 10 && appId.all { it.code in 0x21..0x7E }) {
+    "applicationId must be exactly 10 printable ASCII characters (got '$appId', len=${appId.length})."
+}
 val computedVersionCode = run {
     val overrideCode = System.getenv("OPENMI_VERSION_CODE")?.toIntOrNull()
     if (overrideCode != null && overrideCode > 0) {
@@ -39,12 +46,14 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.minetallest.openmi"
+        applicationId = appId
         minSdk = 24
-        // PRoot (libproot.so) executes from nativeLibraryDir (jniLibs), compatible with API 35
+        // Native Termux prefix (in-place patched) is primary; PRoot (libproot.so) stays in jniLibs as fallback.
         targetSdk = 35
         versionCode = computedVersionCode
         versionName = appVersionName
+
+        resValue("string", "app_package_id", appId)
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -61,6 +70,7 @@ android {
         buildConfigField("String", "BOOTSTRAP_REPO", "\"$bootstrapRepo\"")
         buildConfigField("String", "BOOTSTRAP_TAG", "\"$bootstrapTag\"")
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
+        buildConfigField("String", "TERMUX_PREFIX_APP_ID", "\"$appId\"")
     }
 
     signingConfigs {

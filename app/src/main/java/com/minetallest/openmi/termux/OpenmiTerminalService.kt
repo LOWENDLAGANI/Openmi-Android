@@ -204,13 +204,17 @@ class OpenmiTerminalService : Service() {
         val workDirFile = cwd?.let { java.io.File(it) }?.takeIf { it.isDirectory } ?: paths.projectsDir
         val workDir = workDirFile.absolutePath
         val env = paths.buildEnvironmentArray()
-        val (executable, args) = if (paths.isLinuxRootfsInstalled) {
-            val prootArgs = paths.buildProotArgs(listOf("-l"), workDirFile).toTypedArray()
-            paths.prootBin.absolutePath to prootArgs
-        } else {
-            val shell = paths.interactiveShellPath
-            val shellArgs = if (shell.endsWith("/bash")) arrayOf("-l") else emptyArray()
-            shell to shellArgs
+        val (executable, args) = when (paths.activeShellMode) {
+            ShellMode.NATIVE_TERMUX -> {
+                val shell = paths.interactiveShellPath
+                val shellArgs = if (shell.endsWith("/bash")) arrayOf("-l") else emptyArray()
+                shell to shellArgs
+            }
+            ShellMode.PROOT -> {
+                val prootArgs = paths.buildProotArgs(listOf("-l"), workDirFile).toTypedArray()
+                paths.prootBin.absolutePath to prootArgs
+            }
+            ShellMode.ANDROID_SH -> "/system/bin/sh" to emptyArray()
         }
         val session = TerminalSession(executable, workDir, args, env, 2000, sessionClient)
         session.mSessionName = "Shell ${_sessions.value.size + 1}"

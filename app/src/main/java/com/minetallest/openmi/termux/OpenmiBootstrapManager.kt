@@ -86,9 +86,116 @@ class OpenmiBootstrapManager(
 
     fun checkStatus(): BootstrapState {
         paths.ensureBaseDirs()
+        if (paths.isTermuxPrefixPresent && !TermuxPathPatcher.isPatched(paths.prefixDir, paths.termuxPrefixAppId)) {
+            runCatching {
+                TermuxPathPatcher.patchPrefix(paths.prefixDir, paths.termuxPrefixAppId)
+            }
+        }
         val next = if (paths.isBootstrapInstalled) BootstrapState.Ready else BootstrapState.NotInstalled
         _state.value = next
         return next
+    }
+
+    /**
+     * Extracts a Termux bootstrap zip archive into `files/usr` (handling `SYMLINKS.txt` and
+     * executable modes) and runs [TermuxPathPatcher.patchPrefix] in-place so the prefix runs
+     * natively under `TERMUX_PREFIX_APP_ID` with zero PRoot overhead.
+     */
+    suspend fun installTermuxBootstrapZip(bootstrapZip: File): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            paths.ensureBaseDirs()
+            if (!bootstrapZip.isFile) {
+                throw IllegalArgumentException("Termux bootstrap zip not found: ${bootstrapZip.absolutePath}")
+            }
+            val staging = paths.stagingPrefixDir
+            if (staging.exists()) staging.deleteRecursively()
+            staging.mkdirs()
+
+            _state.value = BootstrapState.Extracting(0.05f, "Extracting native Termux bootstrap…")
+            val stagingCanon = staging.canonicalPath
+            val symlinks = mutableListOf<Pair<String, String>>() // target -> linkPath
+            val buffer = ByteArray(16 * 1024)
+            var entryCount = 0
+
+            java.util.zip.ZipInputStream(BufferedInputStream(bootstrapZip.inputStream(), 32 * 1024)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val rawName = entry.name.trimStart('/').removePrefix("./")
+                    if (rawName.isNotBlank() && rawName != ".") {
+                        if (entryCount >= MAX_TAR_ENTRIES) {
+                            throw SecurityException("Blocked Termux bootstrap zip with too many entries (>$MAX_TAR_ENTRIES).")
+                        }
+                        if (rawName == "SYMLINKS.txt") {
+                            val text = zis.bufferedReader(Charsets.UTF_8).readText()
+                            text.lineSequence().forEach { line ->
+                                val parts = line.split("←")
+                                if (parts.size == 2) {
+                                    symlinks += parts[0].trim() to parts[1].trim().removePrefix("./")
+                                }
+                            }
+                        } else {
+                            val outFile = File(staging, rawName)
+                            val outCanon = outFile.canonicalPath
+                            if (outCanon != stagingCanon && !outCanon.startsWith("$stagingCanon/")) {
+                                throw SecurityException("Blocked unsafe bootstrap zip entry: ${entry.name}")
+                            }
+                            if (entry.isDirectory) {
+                                outFile.mkdirs()
+                            } else {
+                                outFile.parentFile?.mkdirs()
+                                if (outFile.exists()) outFile.delete()
+                                FileOutputStream(outFile).use { fos ->
+                                    while (true) {
+                                        val n = zis.read(buffer)
+                                        if (n <= 0) break
+                                        fos.write(buffer, 0, n)
+                                    }
+                                }
+                                val isExec = rawName.startsWith("bin/") ||
+                                    rawName.startsWith("libexec/") ||
+                                    rawName.endsWith(".so") ||
+                                    rawName.contains(".so.")
+                                applyMode(outFile, if (isExec) 0b111_101_101 else 0b110_100_100, isDir = false)
+                            }
+                        }
+                        entryCount++
+                        if (entryCount % 120 == 0) {
+                            val p = (0.1f + (entryCount.toFloat() / 4000f) * 0.65f).coerceAtMost(0.75f)
+                            _state.value = BootstrapState.Extracting(p, "Unpacking Termux ($entryCount files)…")
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+
+            _state.value = BootstrapState.Extracting(0.8f, "Creating symlinks (${symlinks.size})…")
+            for ((target, relLink) in symlinks) {
+                val linkFile = File(staging, relLink)
+                val linkCanon = linkFile.parentFile?.canonicalPath.orEmpty()
+                if (linkCanon != stagingCanon && !linkCanon.startsWith("$stagingCanon/")) continue
+                runCatching {
+                    linkFile.parentFile?.mkdirs()
+                    if (linkFile.exists() || isSymlink(linkFile)) linkFile.delete()
+                    Os.symlink(target, linkFile.absolutePath)
+                }
+            }
+
+            _state.value = BootstrapState.Configuring("Patching Termux prefix paths for ${paths.termuxPrefixAppId}…")
+            TermuxPathPatcher.patchPrefix(
+                prefixDir = staging,
+                targetAppId = paths.termuxPrefixAppId,
+                force = true,
+            )
+
+            File(staging, "tmp").mkdirs()
+            if (paths.prefixDir.exists()) paths.prefixDir.deleteRecursively()
+            if (!staging.renameTo(paths.prefixDir)) {
+                throw IllegalStateException("Failed to move staged Termux prefix into ${paths.prefixDir}")
+            }
+            _state.value = BootstrapState.Ready
+        }.onFailure { err ->
+            _state.value = BootstrapState.Error(err.message ?: "Failed to install Termux bootstrap")
+        }
     }
 
     fun dismissWarning() {

@@ -2,32 +2,48 @@ package com.minetallest.openmi.termux
 
 import android.content.Context
 import android.os.Build
+import com.minetallest.openmi.BuildConfig
 import java.io.File
 
+/** Active execution runtime resolved by [OpenmiPaths]. */
+enum class ShellMode {
+    NATIVE_TERMUX,
+    PROOT,
+    ANDROID_SH,
+}
+
 /**
- * Canonical filesystem paths, PRoot command builders, and environment variables for
- * Openmi's on-device Linux runtime (official Alpine/Ubuntu rootfs via bundled `libproot.so`,
- * with fallback support for legacy Termux prefix or Android `/system/bin/sh`).
+ * Canonical filesystem paths, shell resolution, environment builders, and PRoot fallback helpers
+ * for Openmi's on-device Linux runtime.
+ *
+ * Resolution priority:
+ * 1. **Primary — Native Termux prefix:** `files/usr/bin/{bash,sh,login}` (when extracted & patched).
+ * 2. **Fallback — PRoot (`libproot.so`) + Alpine/Ubuntu rootfs:** when native Termux isn't installed
+ *    or when a command explicitly requests PRoot/glibc mode.
+ * 3. **Last resort — Android `/system/bin/sh`.**
  */
 class OpenmiPaths(context: Context) {
+    val appPackage: String = context.packageName
+    val termuxPrefixAppId: String = BuildConfig.TERMUX_PREFIX_APP_ID
     val filesDir: File = context.filesDir
     val nativeLibDir: File = File(context.applicationInfo.nativeLibraryDir)
 
-    // Bundled PRoot binaries extracted by Android from jniLibs/<abi>/
+    // Bundled PRoot binaries extracted by Android from jniLibs/<abi>/ (optional fallback / glibc mode)
     val prootBin: File = File(nativeLibDir, "libproot.so")
     val prootLoaderBin: File = File(nativeLibDir, "libproot-loader.so")
 
-    // On-device official Linux rootfs (Alpine / Ubuntu)
+    // On-device official Linux rootfs (Alpine / Ubuntu via PRoot fallback)
     val rootfsDir: File = File(filesDir, "rootfs")
     val stagingRootfsDir: File = File(filesDir, "rootfs-staging")
     val distroMarkerFile: File = File(rootfsDir, ".openmi_distro")
 
-    // Legacy Termux prefix paths (kept for backwards compatibility)
+    // Primary Native Termux prefix paths (in-place patched to TERMUX_PREFIX_APP_ID)
     val prefixDir: File = File(filesDir, "usr")
     val stagingPrefixDir: File = File(filesDir, "usr-staging")
     val binDir: File = File(prefixDir, "bin")
     val libDir: File = File(prefixDir, "lib")
     val etcDir: File = File(prefixDir, "etc")
+    val prefixTmpDir: File = File(prefixDir, "tmp")
     val tmpDir: File = File(filesDir, "tmp")
     val homeDir: File = File(filesDir, "home")
     val projectsDir: File = File(homeDir, "projects")
@@ -41,7 +57,14 @@ class OpenmiPaths(context: Context) {
         homeDir.mkdirs()
         projectsDir.mkdirs()
         tmpDir.mkdirs()
+        if (prefixDir.exists()) {
+            prefixTmpDir.mkdirs()
+        }
     }
+
+    val isTermuxPatchCompatible: Boolean
+        get() = termuxPrefixAppId.length == TermuxPathPatcher.TERMUX_PACKAGE.length &&
+            termuxPrefixAppId.all { it.code in 0x21..0x7E && it != '/' }
 
     val hasProot: Boolean
         get() = prootBin.exists() && prootBin.canExecute()
@@ -53,22 +76,44 @@ class OpenmiPaths(context: Context) {
                 File(rootfsDir, "bin/busybox").exists()
             )
 
+    /** True when a Termux shell binary is present under `files/usr/bin`. */
+    val isTermuxPrefixPresent: Boolean
+        get() = (bashFile.exists() && bashFile.canExecute()) ||
+            (shFile.exists() && shFile.canExecute()) ||
+            (loginFile.exists() && loginFile.canExecute())
+
+    /** True when the primary native Termux prefix is extracted and in-place patched. */
+    val isNativeTermuxInstalled: Boolean
+        get() = isTermuxPrefixPresent && TermuxPathPatcher.isPatched(prefixDir, termuxPrefixAppId)
+
+    @Deprecated("Use isNativeTermuxInstalled", ReplaceWith("isNativeTermuxInstalled"))
     val isLegacyTermuxInstalled: Boolean
-        get() = (bashFile.exists() && bashFile.canExecute()) || (shFile.exists() && shFile.canExecute())
+        get() = isTermuxPrefixPresent
 
     val isBootstrapInstalled: Boolean
-        get() = isLinuxRootfsInstalled || isLegacyTermuxInstalled
+        get() = isNativeTermuxInstalled || isLinuxRootfsInstalled
+
+    /** Resolves which runtime executes a command, honoring an explicit PRoot/glibc request. */
+    fun resolveShellMode(forceProot: Boolean = false): ShellMode = when {
+        forceProot && isLinuxRootfsInstalled -> ShellMode.PROOT
+        isNativeTermuxInstalled -> ShellMode.NATIVE_TERMUX
+        isLinuxRootfsInstalled -> ShellMode.PROOT
+        else -> ShellMode.ANDROID_SH
+    }
+
+    val activeShellMode: ShellMode
+        get() = resolveShellMode(forceProot = false)
 
     val installedDistroId: String
         get() = when {
+            isNativeTermuxInstalled -> "termux"
             isLinuxRootfsInstalled -> runCatching { distroMarkerFile.readText().trim() }
                 .getOrDefault("")
                 .ifBlank { "linux" }
-            isLegacyTermuxInstalled -> "termux"
             else -> ""
         }
 
-    /** Shell path inside the Linux rootfs (prefers bash if installed, else /bin/sh). */
+    /** Shell path inside the PRoot Linux rootfs (prefers bash if installed, else /bin/sh). */
     val guestShellPath: String
         get() = when {
             File(rootfsDir, "bin/bash").exists() -> "/bin/bash"
@@ -76,22 +121,36 @@ class OpenmiPaths(context: Context) {
             else -> "/bin/sh"
         }
 
-    val interactiveShellPath: String
+    val nativeTermuxShellPath: String
         get() = when {
-            isLinuxRootfsInstalled -> prootBin.absolutePath
-            loginFile.exists() && loginFile.canExecute() -> loginFile.absolutePath
             bashFile.exists() && bashFile.canExecute() -> bashFile.absolutePath
             shFile.exists() && shFile.canExecute() -> shFile.absolutePath
+            loginFile.exists() && loginFile.canExecute() -> loginFile.absolutePath
             else -> "/system/bin/sh"
         }
 
-    val commandShellPath: String
-        get() = when {
-            isLinuxRootfsInstalled -> guestShellPath
-            bashFile.exists() && bashFile.canExecute() -> bashFile.absolutePath
-            shFile.exists() && shFile.canExecute() -> shFile.absolutePath
-            else -> "/system/bin/sh"
+    val interactiveShellPath: String
+        get() = when (activeShellMode) {
+            ShellMode.NATIVE_TERMUX -> when {
+                loginFile.exists() && loginFile.canExecute() -> loginFile.absolutePath
+                bashFile.exists() && bashFile.canExecute() -> bashFile.absolutePath
+                shFile.exists() && shFile.canExecute() -> shFile.absolutePath
+                else -> "/system/bin/sh"
+            }
+            ShellMode.PROOT -> prootBin.absolutePath
+            ShellMode.ANDROID_SH -> "/system/bin/sh"
         }
+
+    val commandShellPath: String
+        get() = when (activeShellMode) {
+            ShellMode.NATIVE_TERMUX -> nativeTermuxShellPath
+            ShellMode.PROOT -> guestShellPath
+            ShellMode.ANDROID_SH -> "/system/bin/sh"
+        }
+
+    /** Returns the native Termux `rg` (ripgrep) binary if installed and executable. */
+    val nativeRipgrepBin: File?
+        get() = File(binDir, "rg").takeIf { isNativeTermuxInstalled && it.isFile && it.canExecute() }
 
     /** Maps Android primary ABI to Termux/Alpine arch name (`aarch64`, `arm`, `x86_64`, `i686`). */
     val termuxArch: String
@@ -224,28 +283,53 @@ class OpenmiPaths(context: Context) {
         return env
     }
 
-    fun buildEnvironmentMap(): Map<String, String> {
-        if (isLinuxRootfsInstalled) return buildProotEnvMap()
+    /** Environment variables for direct execution against the native Termux prefix (zero PRoot overhead). */
+    fun buildNativeTermuxEnvMap(): Map<String, String> {
         ensureBaseDirs()
+        prefixTmpDir.mkdirs()
         val env = LinkedHashMap<String, String>()
-        val existingPath = System.getenv("PATH") ?: "/system/bin:/system/xbin"
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         env["HOME"] = homeDir.absolutePath
         env["PREFIX"] = prefixDir.absolutePath
-        env["TMPDIR"] = tmpDir.absolutePath
+        env["TMPDIR"] = prefixTmpDir.absolutePath
         env["LANG"] = "en_US.UTF-8"
-        env["SHELL"] = commandShellPath
-        env["PATH"] = "${binDir.absolutePath}:$existingPath"
+        env["SHELL"] = nativeTermuxShellPath
+        env["PATH"] = binDir.absolutePath
         env["LD_LIBRARY_PATH"] = libDir.absolutePath
         env["TERMUX_VERSION"] = "openmi-1.0.0"
-        env["TERMUX_APP_PACKAGE"] = "com.minetallest.openmi"
+        env["TERMUX_APP_PACKAGE"] = appPackage
         env["OPENMI_ANDROID"] = "1"
+        env["OPENMI_SHELL_MODE"] = "native_termux"
         env["OPENMI_WORKSPACE"] = projectsDir.absolutePath
         System.getenv("ANDROID_ROOT")?.let { env["ANDROID_ROOT"] = it }
         System.getenv("ANDROID_DATA")?.let { env["ANDROID_DATA"] = it }
         System.getenv("EXTERNAL_STORAGE")?.let { env["EXTERNAL_STORAGE"] = it }
         return env
+    }
+
+    fun buildEnvironmentMap(forceProot: Boolean = false): Map<String, String> = when (resolveShellMode(forceProot)) {
+        ShellMode.NATIVE_TERMUX -> buildNativeTermuxEnvMap()
+        ShellMode.PROOT -> buildProotEnvMap()
+        ShellMode.ANDROID_SH -> {
+            ensureBaseDirs()
+            val env = LinkedHashMap<String, String>()
+            val existingPath = System.getenv("PATH") ?: "/system/bin:/system/xbin"
+            env["TERM"] = "xterm-256color"
+            env["COLORTERM"] = "truecolor"
+            env["HOME"] = homeDir.absolutePath
+            env["TMPDIR"] = tmpDir.absolutePath
+            env["LANG"] = "en_US.UTF-8"
+            env["SHELL"] = "/system/bin/sh"
+            env["PATH"] = existingPath
+            env["OPENMI_ANDROID"] = "1"
+            env["OPENMI_SHELL_MODE"] = "android_sh"
+            env["OPENMI_WORKSPACE"] = projectsDir.absolutePath
+            System.getenv("ANDROID_ROOT")?.let { env["ANDROID_ROOT"] = it }
+            System.getenv("ANDROID_DATA")?.let { env["ANDROID_DATA"] = it }
+            System.getenv("EXTERNAL_STORAGE")?.let { env["EXTERNAL_STORAGE"] = it }
+            env
+        }
     }
 
     fun buildEnvironmentArray(): Array<String> =

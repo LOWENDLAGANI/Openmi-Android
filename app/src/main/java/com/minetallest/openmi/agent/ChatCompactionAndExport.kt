@@ -68,9 +68,18 @@ object ChatCompactionAndExport {
         if (!focus.isNullOrBlank()) {
             appendLine("Focus: ${focus.trim()}")
         }
-        older.forEach { msg ->
+        val initialUserIdx = older.indexOfFirst { it.role == "user" && it.content.isNotBlank() }
+        if (initialUserIdx >= 0) {
+            val initialTask = older[initialUserIdx].content.trim().take(2000)
+            appendLine("Initial Task:")
+            appendLine(initialTask)
+            appendLine()
+            appendLine("Earlier conversation:")
+        }
+        older.forEachIndexed { idx, msg ->
+            if (idx == initialUserIdx) return@forEachIndexed
             val roleLabel = if (msg.role == "user") "User" else "Assistant"
-            val snippet = msg.content.replace('\n', ' ').trim().take(180)
+            val snippet = msg.content.replace('\n', ' ').trim().take(240)
             if (snippet.isNotEmpty()) {
                 appendLine("- **$roleLabel:** $snippet")
             }

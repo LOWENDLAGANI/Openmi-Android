@@ -32,37 +32,48 @@ data class BackgroundTaskInfo(
 
 /**
  * Direct command execution engine for Openmi's autonomous AI agent.
- * Runs commands inside Openmi's embedded Termux shell with live streaming callbacks,
- * head+tail 16 KB output capping, timeout enforcement, and background task tracking.
+ *
+ * Executes normal commands directly against the native patched Termux prefix (`files/usr`)
+ * with zero `libproot.so` overhead, falling back to PRoot only when native Termux is not
+ * installed or when a caller explicitly requests `useProot = true`.
+ *
+ * Supports live streaming callbacks, head+tail 16 KB output capping, timeout enforcement,
+ * thread-safe cancellation of parallel foreground processes, and background task tracking.
  */
 class OpenmiShellEngine(private val paths: OpenmiPaths) {
 
     private val backgroundTasks = ConcurrentHashMap<String, BackgroundTaskInfo>()
-
-    @Volatile
-    private var activeForegroundProcess: Process? = null
+    private val activeForegroundProcesses = ConcurrentHashMap<String, Process>()
 
     fun cancelActiveCommand() {
-        val proc = activeForegroundProcess
-        activeForegroundProcess = null
-        if (proc != null) terminateProcess(proc)
+        val snapshot = activeForegroundProcesses.values.toList()
+        activeForegroundProcesses.clear()
+        for (proc in snapshot) {
+            terminateProcess(proc)
+        }
     }
+
+    val activeForegroundCount: Int
+        get() = activeForegroundProcesses.size
 
     suspend fun runCommand(
         command: String,
         cwd: File? = null,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         onOutputChunk: ((String) -> Unit)? = null,
+        useProot: Boolean = false,
     ): ShellCommandResult = withContext(Dispatchers.IO) {
         paths.ensureBaseDirs()
         val workDir = (cwd?.takeIf { it.isDirectory } ?: paths.projectsDir).apply { mkdirs() }
         val started = System.currentTimeMillis()
-        val pb = buildShellProcessBuilder(command, workDir).apply {
+        val mode = paths.resolveShellMode(forceProot = useProot)
+        val pb = buildShellProcessBuilder(command, workDir, useProot = useProot).apply {
             redirectErrorStream(true)
         }
 
+        val runId = UUID.randomUUID().toString()
         val proc = pb.start()
-        activeForegroundProcess = proc
+        activeForegroundProcesses[runId] = proc
         // Close stdin immediately so non-interactive AI commands waiting for input receive EOF instead of hanging
         runCatching { proc.outputStream.close() }
 
@@ -92,9 +103,19 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
             onOutputChunk?.invoke("\n[Command timed out after ${clampedTimeout / 1000}s]")
         }
         readerThread.join(1500)
-        if (activeForegroundProcess === proc) activeForegroundProcess = null
+        activeForegroundProcesses.remove(runId)
 
         val exitCode = if (exited) proc.exitValue() else EXIT_CODE_TIMEOUT
+        if (exited && exitCode == 0 && mode == ShellMode.NATIVE_TERMUX && isPackageInstallCommand(command)) {
+            runCatching {
+                TermuxPathPatcher.patchPrefix(
+                    prefixDir = paths.prefixDir,
+                    targetAppId = paths.termuxPrefixAppId,
+                    force = true,
+                    onlyModifiedSinceMs = (started - 2_000L).coerceAtLeast(1L),
+                )
+            }
+        }
         val raw = synchronized(outputBuilder) { outputBuilder.toString() }
         val capped = capOutput(raw, MAX_OUTPUT_BYTES)
         val timeoutNotice = "[Command timed out after ${clampedTimeout / 1000}s]"
@@ -114,11 +135,12 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
         command: String,
         cwd: File? = null,
         maxDurationMs: Long = DEFAULT_BG_TIMEOUT_MS,
+        useProot: Boolean = false,
     ): String {
         pruneFinishedBackgroundTasks()
         paths.ensureBaseDirs()
         val workDir = (cwd?.takeIf { it.isDirectory } ?: paths.projectsDir).apply { mkdirs() }
-        val pb = buildShellProcessBuilder(command, workDir).apply {
+        val pb = buildShellProcessBuilder(command, workDir, useProot = useProot).apply {
             redirectErrorStream(true)
         }
         val proc = pb.start()
@@ -204,22 +226,52 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
     }
 
     private fun terminateProcess(proc: Process) {
+        val pid = extractProcessPid(proc)
+        if (pid != null && pid > 0) {
+            // Signal both the process group (-pid) and direct pid so child processes exit cleanly.
+            runCatching { android.os.Process.sendSignal(-pid, 15) } // SIGTERM group
+            runCatching { android.os.Process.sendSignal(pid, 15) }  // SIGTERM
+            runCatching {
+                ProcessBuilder("/system/bin/sh", "-c", "pkill -TERM -P $pid 2>/dev/null; kill -TERM -$pid 2>/dev/null || true")
+                    .start()
+                    .waitFor(200, TimeUnit.MILLISECONDS)
+            }
+        }
         runCatching { proc.destroy() }
-        runCatching { proc.waitFor(150, TimeUnit.MILLISECONDS) }
+        val stopped = runCatching { proc.waitFor(150, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!stopped && pid != null && pid > 0) {
+            runCatching { android.os.Process.sendSignal(-pid, 9) } // SIGKILL group
+            runCatching { android.os.Process.sendSignal(pid, 9) }  // SIGKILL
+            runCatching {
+                ProcessBuilder("/system/bin/sh", "-c", "pkill -KILL -P $pid 2>/dev/null; kill -KILL -$pid 2>/dev/null || true")
+                    .start()
+                    .waitFor(200, TimeUnit.MILLISECONDS)
+            }
+        }
         runCatching { proc.destroyForcibly() }
         runCatching { proc.outputStream.close() }
         runCatching { proc.inputStream.close() }
         runCatching { proc.errorStream.close() }
     }
 
-    private fun buildShellProcessBuilder(command: String, workDir: File): ProcessBuilder {
-        return if (paths.isLinuxRootfsInstalled) {
-            ProcessBuilder(paths.buildProotProcessCommand(listOf("-c", command), workDir)).apply {
+    private fun extractProcessPid(proc: Process): Int? = runCatching {
+        val pidField = proc.javaClass.getDeclaredField("pid").apply { isAccessible = true }
+        (pidField.get(proc) as? Number)?.toInt()
+    }.getOrNull()
+
+    private fun buildShellProcessBuilder(command: String, workDir: File, useProot: Boolean = false): ProcessBuilder {
+        return when (paths.resolveShellMode(forceProot = useProot)) {
+            ShellMode.NATIVE_TERMUX -> ProcessBuilder(paths.nativeTermuxShellPath, "-c", command).apply {
+                directory(workDir)
+                val env = environment()
+                env.clear()
+                env.putAll(paths.buildNativeTermuxEnvMap())
+            }
+            ShellMode.PROOT -> ProcessBuilder(paths.buildProotProcessCommand(listOf("-c", command), workDir)).apply {
                 directory(workDir)
                 environment().putAll(paths.buildProotEnvMap())
             }
-        } else {
-            ProcessBuilder(paths.commandShellPath, "-c", command).apply {
+            ShellMode.ANDROID_SH -> ProcessBuilder("/system/bin/sh", "-c", command).apply {
                 directory(workDir)
                 environment().putAll(paths.buildEnvironmentMap())
             }
@@ -236,6 +288,13 @@ class OpenmiShellEngine(private val paths: OpenmiPaths) {
         const val DEFAULT_COMMAND_TIMEOUT_MS = 30_000L
         const val DEFAULT_BG_TIMEOUT_MS = 300_000L
         const val EXIT_CODE_TIMEOUT = 124
+
+        private val PKG_INSTALL_REGEX = Regex(
+            """(?i)(^|[;&|]\s*)(pkg|apt|apt-get|dpkg)\s+(install|upgrade|dist-upgrade|full-upgrade|reinstall|i|-i)\b""",
+        )
+
+        /** Returns true when a shell command installs/upgrades Termux packages that may need path patching. */
+        fun isPackageInstallCommand(command: String): Boolean = PKG_INSTALL_REGEX.containsMatchIn(command)
 
         /**
          * Resolves the effective timeout for an AI device command:

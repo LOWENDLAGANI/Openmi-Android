@@ -391,31 +391,44 @@ class McpManager(
     private fun spawnStdioInLinux(entry: McpServerConfigEntry, workspaceDir: File?): StdioMcpConnection {
         if (entry.command.isBlank()) error("MCP stdio server is missing `command`")
         val workDir = workspaceDir?.takeIf { it.isDirectory } ?: paths.homeDir
-        val pb = if (paths.isLinuxRootfsInstalled && paths.prootBin.exists()) {
-            val guestCwd = paths.mapHostDirToGuest(workDir)
-            val cmdLine = (listOf(entry.command) + entry.args).joinToString(" ") { shellQuote(it) }
-            ProcessBuilder(
-                paths.prootBin.absolutePath,
-                "-0",
-                "-r", paths.rootfsDir.absolutePath,
-                "-b", "/dev",
-                "-b", "/proc",
-                "-b", "${paths.homeDir.absolutePath}:/root/openmi-home",
-                "-w", guestCwd,
-                paths.guestShellPath,
-                "-lc",
-                cmdLine,
-            )
-        } else {
-            ProcessBuilder(listOf(entry.command) + entry.args).directory(workDir)
+        val mode = paths.activeShellMode
+        val pb = when (mode) {
+            com.minetallest.openmi.termux.ShellMode.NATIVE_TERMUX -> {
+                val cmdLine = (listOf(entry.command) + entry.args).joinToString(" ") { shellQuote(it) }
+                ProcessBuilder(paths.nativeTermuxShellPath, "-lc", cmdLine).directory(workDir)
+            }
+            com.minetallest.openmi.termux.ShellMode.PROOT -> {
+                val guestCwd = paths.mapHostDirToGuest(workDir)
+                val cmdLine = (listOf(entry.command) + entry.args).joinToString(" ") { shellQuote(it) }
+                ProcessBuilder(
+                    paths.prootBin.absolutePath,
+                    "-0",
+                    "-r", paths.rootfsDir.absolutePath,
+                    "-b", "/dev",
+                    "-b", "/proc",
+                    "-b", "${paths.homeDir.absolutePath}:/root/openmi-home",
+                    "-w", guestCwd,
+                    paths.guestShellPath,
+                    "-lc",
+                    cmdLine,
+                )
+            }
+            com.minetallest.openmi.termux.ShellMode.ANDROID_SH -> {
+                ProcessBuilder(listOf(entry.command) + entry.args).directory(workDir)
+            }
         }
         val env = pb.environment()
-        env["HOME"] = paths.homeDir.absolutePath
-        env["TMPDIR"] = paths.tmpDir.absolutePath
-        if (paths.prootLoaderBin.exists()) {
-            env["PROOT_LOADER"] = paths.prootLoaderBin.absolutePath
+        if (mode == com.minetallest.openmi.termux.ShellMode.NATIVE_TERMUX) {
+            env.clear()
+            env.putAll(paths.buildNativeTermuxEnvMap())
+        } else {
+            env["HOME"] = paths.homeDir.absolutePath
+            env["TMPDIR"] = paths.tmpDir.absolutePath
+            if (paths.prootLoaderBin.exists()) {
+                env["PROOT_LOADER"] = paths.prootLoaderBin.absolutePath
+            }
+            env["PROOT_TMP_DIR"] = paths.tmpDir.absolutePath
         }
-        env["PROOT_TMP_DIR"] = paths.tmpDir.absolutePath
         entry.env.forEach { (k, v) -> env[k] = v }
 
         val proc = pb.start()

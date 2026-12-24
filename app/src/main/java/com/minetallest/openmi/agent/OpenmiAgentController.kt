@@ -501,13 +501,27 @@ class OpenmiAgentController(
             put("role", "system")
             put("content", sysPrompt)
         }
-        val recentMsgs = currentConv.messages.takeLast(30)
+        val allMsgs = currentConv.messages
+        val initialUserIdx = allMsgs.indexOfFirst { it.role == "user" }
+        val tailCount = 30
+        val selectedMsgs = if (allMsgs.size <= tailCount) {
+            allMsgs
+        } else {
+            val tailStart = allMsgs.size - tailCount
+            val tail = allMsgs.subList(tailStart, allMsgs.size)
+            if (initialUserIdx in 0 until tailStart) {
+                listOf(allMsgs[initialUserIdx]) + tail
+            } else {
+                tail
+            }
+        }
+        val omittedCount = (allMsgs.size - selectedMsgs.size).coerceAtLeast(0)
 
         // Prioritize keeping full base64 images on the newest user messages within the plan image cap
         val imageEnabledMsgIds = mutableSetOf<String>()
         if (supportsVision) {
             var remainingImages = maxImagesInHistory
-            for (msg in recentMsgs.asReversed()) {
+            for (msg in selectedMsgs.asReversed()) {
                 if (msg.role != "user") continue
                 val imgCount = msg.attachments.count { it.isImage }
                 if (imgCount > 0 && imgCount <= remainingImages) {
@@ -517,7 +531,25 @@ class OpenmiAgentController(
             }
         }
 
-        for (msg in recentMsgs) {
+        // Give recent prior-turn assistant tool outputs a much higher budget than older turns
+        val assistantIndicesWithTools = selectedMsgs.mapIndexedNotNull { idx, m ->
+            if (m.role == "assistant" && m.tools.isNotEmpty()) idx else null
+        }
+        val recentToolMsgIndices = assistantIndicesWithTools.takeLast(4).toSet()
+
+        val preservedInitial = initialUserIdx in 0 until (allMsgs.size - tailCount)
+        selectedMsgs.forEachIndexed { idx, msg ->
+            if (idx == 1 && omittedCount > 0) {
+                val note = if (preservedInitial) {
+                    "[Note: $omittedCount intermediate earlier messages omitted; the original user task prompt above and latest $tailCount messages below are preserved.]"
+                } else {
+                    "[Note: $omittedCount earlier messages omitted; the latest $tailCount messages below are preserved.]"
+                }
+                wireMessages += buildJsonObject {
+                    put("role", "system")
+                    put("content", note)
+                }
+            }
             if (msg.role == "user") {
                 val wireMsg = ChatAttachmentStore.buildWireUserMessage(
                     msg = msg,
@@ -525,11 +557,18 @@ class OpenmiAgentController(
                 )
                 if (wireMsg != null) wireMessages += wireMsg
             } else if (msg.role == "assistant") {
+                val perToolBudget = if (idx in recentToolMsgIndices) RECENT_PRIOR_TOOL_BUDGET else OLDER_PRIOR_TOOL_BUDGET
                 val combined = buildString {
                     if (msg.content.isNotBlank()) append(msg.content)
                     if (msg.tools.isNotEmpty()) {
                         msg.tools.forEach { t ->
-                            append("\n[Tool ${t.toolName}: ${t.inputPreview}]\n${t.output.take(1500)}")
+                            val rawOut = t.output
+                            val rendered = if (rawOut.length <= perToolBudget) {
+                                rawOut
+                            } else {
+                                rawOut.take(perToolBudget) + "\n…(${rawOut.length - perToolBudget} chars elided)"
+                            }
+                            append("\n[Tool ${t.toolName}: ${t.inputPreview}]\n$rendered")
                         }
                     }
                 }.trim()
@@ -570,9 +609,9 @@ class OpenmiAgentController(
             mcpManager?.discoveredToolSpecs()?.forEach { add(it.toOpenAiToolJson()) }
         }
         val parallelSet = if (swarmMode) {
-            setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
+            READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
         } else {
-            setOf("spawn_agent")
+            READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent")
         }
 
         val runner = OpenmiAgentRunner(
@@ -667,6 +706,7 @@ class OpenmiAgentController(
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
             parallelTools = parallelSet,
             maxParallel = if (swarmMode) SwarmSpec.MAX_PARALLEL_WORKERS else SubAgents.MAX_PARALLEL,
+            activeTodosProvider = { formatActiveTodosForPrompt() },
         )
         val liveBufs = mutableMapOf<String, StringBuilder>()
         val hooks = object : AgentHooks {
@@ -898,6 +938,7 @@ class OpenmiAgentController(
                 }
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+            parallelTools = READ_ONLY_PARALLEL_TOOLS,
         )
 
         val swarmTitle = swarmController.session.value.title
@@ -1041,6 +1082,7 @@ class OpenmiAgentController(
                 )
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+            parallelTools = READ_ONLY_PARALLEL_TOOLS,
         )
         val systemPrompt = when {
             customAgent != null -> customAgent.instructions
@@ -1114,8 +1156,36 @@ class OpenmiAgentController(
         }
     }
 
+    private fun formatActiveTodosForPrompt(): String? {
+        val todos = _activeTodos.value
+        if (todos.isEmpty()) return null
+        return buildString {
+            appendLine("## Active Todo Checklist (keep updated with `todo_write`)")
+            todos.forEach { item ->
+                val marker = when (item.status.lowercase()) {
+                    "completed", "done" -> "[x]"
+                    "in_progress", "active" -> "[~]"
+                    else -> "[ ]"
+                }
+                appendLine("- $marker ${item.content}")
+            }
+        }.trim()
+    }
+
     private fun defaultWorkspacePath(): String {
         val configured = store.settings.value.activeWorkspacePath.trim()
         return configured.ifBlank { paths.projectsDir.absolutePath }
+    }
+
+    companion object {
+        val READ_ONLY_PARALLEL_TOOLS: Set<String> = setOf(
+            "read_file",
+            "grep",
+            "glob",
+            "list_dir",
+            "web_fetch",
+        )
+        const val RECENT_PRIOR_TOOL_BUDGET = 8_000
+        const val OLDER_PRIOR_TOOL_BUDGET = 1_500
     }
 }
