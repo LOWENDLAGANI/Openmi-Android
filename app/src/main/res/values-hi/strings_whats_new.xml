@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="whats_new_title">नया क्या है</string>
+    <string name="whats_new_version">संस्करण %1$s</string>
+    <string name="whats_new_open_backup">बैकअप और रीस्टोर खोलें</string>
+    <string name="whats_new_got_it">समझ गया</string>
+    <string-array name="whats_new_items">
+        <item>फ़ाइलें टैब से सीधे अपने फ़ोन पर REA के साथ फ़ाइलों का विश्लेषण करें। सेटअप के दौरान टूल एक बार डाउनलोड होते हैं।</item>
+        <item>Antigravity CLI को 1.5.20 पर इंस्टॉल या अपडेट करता है और आपके Google खाते के उपलब्ध मॉडल फिर से लोड करता है।</item>
+        <item>Claude Code अब कस्टम HTTP हेडर और वेब खोज का समर्थन करता है। लॉग फ़ाइलें पढ़ने पर अब API कुंजी की गलत त्रुटि नहीं आती।</item>
+        <item>इस अपडेट में DeepSeek सत्र की बहाली, रनटाइम डाउनलोड और APK साइनिंग भी बेहतर हुई है।</item>
+    </string-array>
+</resources>

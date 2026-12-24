@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="whats_new_title">Τι νέο υπάρχει</string>
+    <string name="whats_new_version">Έκδοση %1$s</string>
+    <string name="whats_new_open_backup">Άνοιγμα Αντιγράφου ασφαλείας και επαναφοράς</string>
+    <string name="whats_new_got_it">Εντάξει</string>
+    <string-array name="whats_new_items">
+        <item>Αναλύστε αρχεία με το REA απευθείας στο τηλέφωνό σας από την καρτέλα Αρχεία. Τα εργαλεία κατεβαίνουν μία φορά κατά τη ρύθμιση.</item>
+        <item>Το Antigravity εγκαθιστά ή αναβαθμίζει το CLI στην έκδοση 1.5.20 και ανανεώνει τα διαθέσιμα μοντέλα του λογαριασμού Google.</item>
+        <item>Το Claude Code υποστηρίζει προσαρμοσμένες κεφαλίδες HTTP και αναζήτηση στον ιστό. Η ανάγνωση αρχείων καταγραφής δεν εμφανίζει πλέον ψευδή σφάλματα κλειδιού API.</item>
+        <item>Η ενημέρωση βελτιώνει επίσης την ανάκτηση συνεδριών DeepSeek, τις λήψεις του περιβάλλοντος εκτέλεσης και την υπογραφή APK.</item>
+    </string-array>
+</resources>

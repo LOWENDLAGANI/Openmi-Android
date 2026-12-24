@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="whats_new_title">新功能</string>
+    <string name="whats_new_version">版本 %1$s</string>
+    <string name="whats_new_open_backup">打开备份与恢复</string>
+    <string name="whats_new_got_it">知道了</string>
+    <string-array name="whats_new_items">
+        <item>在“文件”选项卡中直接使用手机上的 REA 分析文件。首次设置时下载工具。</item>
+        <item>Antigravity 会安装或更新到 CLI 1.5.20，并刷新您的 Google 账号可用的模型。</item>
+        <item>Claude Code 支持自定义 HTTP 请求头和网页搜索。读取日志不再触发错误的 API 密钥提示。</item>
+        <item>本次更新也改善了 DeepSeek 会话恢复、运行环境下载和 APK 签名。</item>
+    </string-array>
+</resources>

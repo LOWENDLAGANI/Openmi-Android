@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="whats_new_title">الجديد</string>
+    <string name="whats_new_version">الإصدار %1$s</string>
+    <string name="whats_new_open_backup">فتح النسخ الاحتياطي والاستعادة</string>
+    <string name="whats_new_got_it">حسنًا</string>
+    <string-array name="whats_new_items">
+        <item>حلّل الملفات باستخدام REA مباشرةً على هاتفك من علامة تبويب الملفات. تُنزّل الأدوات مرة واحدة عند الإعداد.</item>
+        <item>يثبّت Antigravity الإصدار 1.5.20 أو يحدّثه، ويجدّد قائمة النماذج المتاحة لحساب Google.</item>
+        <item>يدعم Claude Code رؤوس HTTP المخصّصة والبحث على الويب. قراءة ملفات السجل لم تعد تسبّب أخطاء خاطئة في مفتاح API.</item>
+        <item>يتضمّن التحديث أيضاً تحسينات لاستئناف جلسات DeepSeek وتنزيل ملفات التشغيل وتوقيع APK.</item>
+    </string-array>
+</resources>

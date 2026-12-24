@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rt_agy_selecting_license">Selecting your Google AI license…</string>
+    <string name="rt_agy_account_ineligible">Google says this account can\'t use Antigravity CLI yet: %1$s</string>
+    <string name="rt_dsh_auto_continue">The run stopped unexpectedly. Continuing the task automatically (%1$d of %2$d)…</string>
+    <string name="git_commit_push_title">Commit &amp; push</string>
+    <string name="git_commit_push_description">Stages every change, commits it and pushes the current branch to origin. Uses the GitHub account connected in Settings.</string>
+    <string name="git_commit_message">Commit message</string>
+    <string name="git_default_commit_message">Update from Mobile Harness</string>
+    <string name="git_commit_push_action">Commit &amp; push</string>
+    <string name="git_push_started">Committing and pushing… see the terminal for progress</string>
+    <string name="git_push_done">Changes pushed</string>
+    <string name="git_push_failed">Push failed. Check the terminal output.</string>
+    <string name="mcp_title">MCP servers</string>
+    <string name="mcp_none">None. Add your own tools for Claude Code.</string>
+    <string name="mcp_count">%1$d configured: %2$s</string>
+    <string name="mcp_help">Paste a Claude Code MCP config (the same JSON as .mcp.json). Servers run inside the private Linux environment, so their commands (for example npx or uvx) must be installed there. Applies to new Claude Code tasks.</string>
+    <string name="mcp_invalid_json">That isn\'t a valid MCP config. Each server needs a \"command\" or a \"url\".</string>
+    <string name="mcp_saved">MCP servers saved</string>
+    <string name="mcp_clear">Remove all</string>
+    <string name="rt_dsh_review_before_continue">This run started tools before stopping. Review the changes before sending another message to continue.</string>
+</resources>

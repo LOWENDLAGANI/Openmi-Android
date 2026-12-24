@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="whats_new_title">Novedades</string>
+    <string name="whats_new_version">Versión %1$s</string>
+    <string name="whats_new_open_backup">Abrir Copia de seguridad y restauración</string>
+    <string name="whats_new_got_it">Entendido</string>
+    <string-array name="whats_new_items">
+        <item>Analiza archivos con REA en el teléfono desde la pestaña Archivos. Las herramientas se descargan una sola vez durante la configuración.</item>
+        <item>Antigravity instala o actualiza la CLI a la versión 1.5.20 y actualiza los modelos disponibles para tu cuenta de Google.</item>
+        <item>Claude Code admite cabeceras HTTP personalizadas y búsqueda web. Leer registros ya no provoca falsos errores de clave de API.</item>
+        <item>La actualización también mejora la recuperación de sesiones de DeepSeek, las descargas del entorno y la firma de APK.</item>
+    </string-array>
+</resources>

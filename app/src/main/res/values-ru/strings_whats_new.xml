@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="whats_new_title">Что нового</string>
+    <string name="whats_new_version">Версия %1$s</string>
+    <string name="whats_new_open_backup">Открыть «Резервная копия и восстановление»</string>
+    <string name="whats_new_got_it">Понятно</string>
+    <string-array name="whats_new_items">
+        <item>Анализируйте файлы с помощью REA прямо на телефоне во вкладке «Файлы». Инструменты скачиваются один раз при настройке.</item>
+        <item>Antigravity устанавливает или обновляет CLI до версии 1.5.20 и обновляет список моделей для вашего аккаунта Google.</item>
+        <item>Claude Code поддерживает пользовательские заголовки HTTP и поиск в интернете. Чтение журналов больше не вызывает ложных ошибок ключа API.</item>
+        <item>Также улучшены восстановление сеансов DeepSeek, загрузка среды выполнения и подпись APK.</item>
+    </string-array>
+</resources>
