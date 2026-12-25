@@ -296,6 +296,32 @@ class OpenmiCoreTest {
                 "app-release.apk",
             ),
         )
+        assertEquals(
+            sampleHex,
+            com.minetallest.openmi.update.OpenmiUpdater.extractSha256ForFile(
+                "$sampleHex  openmi-android.apk\n",
+                "openmi-android.apk",
+            ),
+        )
+        assertEquals(
+            null,
+            com.minetallest.openmi.update.OpenmiUpdater.extractSha256ForFile(
+                "$sampleHex  openmi-android.apk\n",
+                "app-release.apk",
+            ),
+        )
+        assertEquals(
+            "v2.0.1",
+            com.minetallest.openmi.update.OpenmiUpdater.parseTagFromReleaseUrl(
+                "https://github.com/LOWENDLAGANI/Openmi-Android/releases/tag/v2.0.1",
+            ),
+        )
+        assertEquals(
+            null,
+            com.minetallest.openmi.update.OpenmiUpdater.parseTagFromReleaseUrl(
+                "https://github.com/LOWENDLAGANI/Openmi-Android/releases",
+            ),
+        )
     }
 
     @Test

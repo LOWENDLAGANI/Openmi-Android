@@ -108,52 +108,29 @@ class OpenmiUpdater(private val context: Context) {
         if (!silent) _state.value = UpdateState.Checking
 
         runCatching {
-            val url = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
-            val req = Request.Builder()
-                .url(url)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "Openmi-Android/${BuildConfig.VERSION_NAME}")
-                .build()
-
-            val dto = http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("GitHub API ${resp.code}")
+            val info = try {
+                fetchLatestReleaseViaApi()
+            } catch (apiErr: Throwable) {
+                // Unauthenticated GitHub API is rate-limited (HTTP 403/429). Fall back to the
+                // public releases web endpoint, which is not subject to API rate limits.
+                try {
+                    fetchLatestReleaseViaWeb()
+                } catch (webErr: Throwable) {
+                    throw IllegalStateException(
+                        "${apiErr.message ?: "GitHub API failed"}; fallback: ${webErr.message ?: "web release check failed"}",
+                    )
                 }
-                val body = resp.body.string()
-                json.decodeFromString(GitHubReleaseDto.serializer(), body)
             }
 
-            if (dto.draft || dto.tagName.isBlank()) {
+            if (info == null) {
                 if (!silent) _state.value = UpdateState.UpToDate(BuildConfig.VERSION_NAME)
                 return@runCatching null
             }
 
-            if (!isNewerVersion(dto.tagName, BuildConfig.VERSION_NAME)) {
+            if (!isNewerVersion(info.versionTag, BuildConfig.VERSION_NAME)) {
                 if (!silent) _state.value = UpdateState.UpToDate(BuildConfig.VERSION_NAME)
                 return@runCatching null
             }
-
-            val asset = pickReleaseApk(dto.assets)
-                ?: throw IllegalStateException("Release ${dto.tagName} has no APK asset")
-
-            if (!asset.browserDownloadUrl.startsWith("https://", ignoreCase = true)) {
-                throw IllegalStateException("Refusing non-HTTPS APK download URL")
-            }
-
-            val expectedSha = resolveExpectedSha256(asset, dto)
-                ?: throw IllegalStateException("Release ${dto.tagName} is missing a SHA-256 digest; refusing unverified update")
-
-            val info = AppReleaseInfo(
-                versionTag = dto.tagName,
-                title = dto.name.ifBlank { "Openmi ${dto.tagName}" },
-                notes = dto.body.trim(),
-                htmlUrl = dto.htmlUrl.ifBlank { "https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/${dto.tagName}" },
-                apkName = asset.name,
-                apkUrl = asset.browserDownloadUrl,
-                apkSizeBytes = asset.size,
-                sha256 = expectedSha,
-                publishedAt = dto.publishedAt,
-            )
 
             // If already downloaded & verified on disk, jump straight to ReadyToInstall
             val cachedApk = apkFileFor(info)
@@ -174,6 +151,135 @@ class OpenmiUpdater(private val context: Context) {
             null
         }
     }
+
+    private fun fetchLatestReleaseViaApi(): AppReleaseInfo? {
+        val url = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", userAgent())
+            .build()
+
+        val dto = http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("GitHub API ${resp.code}")
+            }
+            val body = resp.body.string()
+            json.decodeFromString(GitHubReleaseDto.serializer(), body)
+        }
+
+        if (dto.draft || dto.tagName.isBlank()) return null
+
+        val asset = pickReleaseApk(dto.assets)
+            ?: throw IllegalStateException("Release ${dto.tagName} has no APK asset")
+
+        if (!asset.browserDownloadUrl.startsWith("https://", ignoreCase = true)) {
+            throw IllegalStateException("Refusing non-HTTPS APK download URL")
+        }
+
+        val expectedSha = resolveExpectedSha256(asset, dto)
+            ?: throw IllegalStateException("Release ${dto.tagName} is missing a SHA-256 digest; refusing unverified update")
+
+        return AppReleaseInfo(
+            versionTag = dto.tagName,
+            title = dto.name.ifBlank { "Openmi ${dto.tagName}" },
+            notes = dto.body.trim(),
+            htmlUrl = dto.htmlUrl.ifBlank { "https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/${dto.tagName}" },
+            apkName = asset.name,
+            apkUrl = asset.browserDownloadUrl,
+            apkSizeBytes = asset.size,
+            sha256 = expectedSha,
+            publishedAt = dto.publishedAt,
+        )
+    }
+
+    private fun fetchLatestReleaseViaWeb(): AppReleaseInfo? {
+        val repo = BuildConfig.GITHUB_REPO
+        val latestUrl = "https://github.com/$repo/releases/latest"
+        val req = Request.Builder()
+            .url(latestUrl)
+            .header("Accept", "text/html")
+            .header("User-Agent", userAgent())
+            .build()
+
+        // `/releases/latest` redirects to `/releases/tag/<tag>` without using the rate-limited API.
+        val finalUrl = http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("GitHub releases ${resp.code}")
+            }
+            resp.request.url.toString()
+        }
+
+        val tag = parseTagFromReleaseUrl(finalUrl)
+            ?: throw IllegalStateException("Could not determine latest release tag")
+
+        val encodedTag = Uri.encode(tag)
+        val base = "https://github.com/$repo/releases/download/$encodedTag"
+        val candidates = listOf("openmi-android.apk", "app-release.apk")
+
+        val sums = fetchTextOrNull("$base/SHA256SUMS.txt")
+        var apkName: String? = null
+        var sha: String? = null
+
+        for (candidate in candidates) {
+            val fromSums = extractSha256ForFile(sums, candidate)
+            if (fromSums != null) {
+                apkName = candidate
+                sha = fromSums
+                break
+            }
+            val fromSidecar = extractSha256FromText(
+                fetchTextOrNull("$base/$candidate.sha256"),
+                candidate,
+            )
+            if (fromSidecar != null) {
+                apkName = candidate
+                sha = fromSidecar
+                break
+            }
+        }
+
+        if (apkName == null || sha == null) {
+            // Last resort: read the release page body for an explicit `sha256:<hex>` digest.
+            val html = fetchTextOrNull("https://github.com/$repo/releases/tag/$encodedTag")
+            val fromBody = extractSha256FromReleaseBody(html)
+            if (fromBody != null) {
+                apkName = candidates.first()
+                sha = fromBody
+            }
+        }
+
+        val resolvedApkName = apkName
+            ?: throw IllegalStateException("Release $tag is missing a SHA-256 digest; refusing unverified update")
+        val resolvedSha = sha
+            ?: throw IllegalStateException("Release $tag is missing a SHA-256 digest; refusing unverified update")
+
+        return AppReleaseInfo(
+            versionTag = tag,
+            title = "Openmi $tag",
+            notes = "",
+            htmlUrl = "https://github.com/$repo/releases/tag/$encodedTag",
+            apkName = resolvedApkName,
+            apkUrl = "$base/$resolvedApkName",
+            apkSizeBytes = 0L,
+            sha256 = resolvedSha,
+            publishedAt = "",
+        )
+    }
+
+    private fun fetchTextOrNull(url: String): String? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent())
+            .build()
+        return runCatching {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun userAgent() = "Openmi-Android/${BuildConfig.VERSION_NAME}"
 
     suspend fun downloadRelease(release: AppReleaseInfo): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -351,6 +457,31 @@ class OpenmiUpdater(private val context: Context) {
             if (body.isNullOrBlank()) return null
             val match = BODY_SHA256_REGEX.find(body) ?: return null
             return normalizeSha256Hex(match.groupValues[1])
+        }
+
+        internal fun extractSha256ForFile(text: String?, apkName: String): String? {
+            if (text.isNullOrBlank()) return null
+            for (rawLine in text.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val m = SUMFILE_LINE_REGEX.matchEntire(line) ?: continue
+                val fileRef = m.groupValues[2].trim().substringAfterLast('/')
+                if (fileRef.equals(apkName, ignoreCase = true)) return m.groupValues[1].lowercase()
+            }
+            return null
+        }
+
+        internal fun parseTagFromReleaseUrl(url: String): String? {
+            val marker = "/releases/tag/"
+            val idx = url.indexOf(marker, ignoreCase = true)
+            if (idx < 0) return null
+            val raw = url.substring(idx + marker.length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .trimEnd('/')
+            if (raw.isBlank()) return null
+            return runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
         }
 
         internal fun extractSha256FromText(text: String?, apkName: String): String? {
