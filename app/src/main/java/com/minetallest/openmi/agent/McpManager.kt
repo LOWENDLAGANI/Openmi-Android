@@ -138,19 +138,12 @@ object McpConfigHelper {
             errLower.contains("127")
         if (!missing) return null
 
-        val isUbuntu = distroId.equals("ubuntu", ignoreCase = true)
         return when (cmdBase) {
-            "node", "npm", "npx" -> if (isUbuntu) {
-                "Node.js is not installed in Linux. Open Terminal and run: apt-get update && apt-get install -y nodejs npm"
-            } else {
-                "Node.js is not installed in Linux. Open Terminal and run: apk add nodejs npm"
-            }
-            "python", "python3", "pip", "uv", "uvx" -> if (isUbuntu) {
-                "Python is not installed in Linux. Open Terminal and run: apt-get update && apt-get install -y python3 python3-pip"
-            } else {
-                "Python is not installed in Linux. Open Terminal and run: apk add python3 py3-pip"
-            }
-            else -> "Command `$cmdBase` was not found in the on-device Linux environment. Install it in Terminal and tap Restart."
+            "node", "npm", "npx" ->
+                "Node.js is not installed in Termux. Open Terminal and run: pkg install -y nodejs"
+            "python", "python3", "pip", "uv", "uvx" ->
+                "Python is not installed in Termux. Open Terminal and run: pkg install -y python"
+            else -> "Command `$cmdBase` was not found in the on-device Termux environment. Install it in Terminal and tap Restart."
         }
     }
 }
@@ -391,31 +384,24 @@ class McpManager(
     private fun spawnStdioInLinux(entry: McpServerConfigEntry, workspaceDir: File?): StdioMcpConnection {
         if (entry.command.isBlank()) error("MCP stdio server is missing `command`")
         val workDir = workspaceDir?.takeIf { it.isDirectory } ?: paths.homeDir
-        val pb = if (paths.isLinuxRootfsInstalled && paths.prootBin.exists()) {
-            val guestCwd = paths.mapHostDirToGuest(workDir)
-            val cmdLine = (listOf(entry.command) + entry.args).joinToString(" ") { shellQuote(it) }
-            ProcessBuilder(
-                paths.prootBin.absolutePath,
-                "-0",
-                "-r", paths.rootfsDir.absolutePath,
-                "-b", "/dev",
-                "-b", "/proc",
-                "-b", "${paths.homeDir.absolutePath}:/root/openmi-home",
-                "-w", guestCwd,
-                paths.guestShellPath,
-                "-lc",
-                cmdLine,
-            )
-        } else {
-            ProcessBuilder(listOf(entry.command) + entry.args).directory(workDir)
+        val mode = paths.activeShellMode
+        val pb = when (mode) {
+            com.minetallest.openmi.termux.ShellMode.NATIVE_TERMUX -> {
+                val cmdLine = (listOf(entry.command) + entry.args).joinToString(" ") { shellQuote(it) }
+                ProcessBuilder(paths.nativeTermuxShellPath, "-lc", cmdLine).directory(workDir)
+            }
+            com.minetallest.openmi.termux.ShellMode.ANDROID_SH -> {
+                ProcessBuilder(listOf(entry.command) + entry.args).directory(workDir)
+            }
         }
         val env = pb.environment()
-        env["HOME"] = paths.homeDir.absolutePath
-        env["TMPDIR"] = paths.tmpDir.absolutePath
-        if (paths.prootLoaderBin.exists()) {
-            env["PROOT_LOADER"] = paths.prootLoaderBin.absolutePath
+        if (mode == com.minetallest.openmi.termux.ShellMode.NATIVE_TERMUX) {
+            env.clear()
+            env.putAll(paths.buildNativeTermuxEnvMap())
+        } else {
+            env["HOME"] = paths.homeDir.absolutePath
+            env["TMPDIR"] = paths.tmpDir.absolutePath
         }
-        env["PROOT_TMP_DIR"] = paths.tmpDir.absolutePath
         entry.env.forEach { (k, v) -> env[k] = v }
 
         val proc = pb.start()

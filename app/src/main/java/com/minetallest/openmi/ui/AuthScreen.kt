@@ -53,7 +53,7 @@ fun AuthScreen(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "Fast native AI coding assistant with an on-device Linux shell (Alpine/Ubuntu)",
+            "Fast native AI coding assistant with an on-device Termux Linux shell",
             style = MaterialTheme.typography.bodyLarge,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center,

@@ -19,7 +19,14 @@ fun prop(key: String, default: String): String =
         ?: localProps?.getProperty(key)?.takeIf { it.isNotBlank() }
         ?: default
 
-val appVersionName = prop("OPENMI_VERSION_NAME", "1.7.2")
+val appVersionName = prop("OPENMI_VERSION_NAME", "2.0.0")
+// Permanent 10-ASCII-character applicationId matching `com.termux` (10 bytes)
+// so `/data/data/com.termux` can be patched in-place to `/data/data/app.openmi`
+// without shifting byte offsets in compiled binaries.
+val appId = "app.openmi"
+require(appId.length == 10 && appId.all { it.code in 0x21..0x7E }) {
+    "applicationId must be exactly 10 printable ASCII characters (got '$appId', len=${appId.length})."
+}
 val computedVersionCode = run {
     val overrideCode = System.getenv("OPENMI_VERSION_CODE")?.toIntOrNull()
     if (overrideCode != null && overrideCode > 0) {
@@ -39,12 +46,14 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.minetallest.openmi"
+        applicationId = appId
         minSdk = 24
-        // PRoot (libproot.so) executes from nativeLibraryDir (jniLibs), compatible with API 35
-        targetSdk = 35
+        // Pinned to 28 so Android 10+ W^X SELinux allows direct execve() of native Termux binaries in files/usr/bin.
+        targetSdk = 28
         versionCode = computedVersionCode
         versionName = appVersionName
+
+        resValue("string", "app_package_id", appId)
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -52,8 +61,8 @@ android {
 
         val supabaseUrl = prop("OPENMI_SUPABASE_URL", "https://umjlmqeghfrfpduhkits.supabase.co")
         val supabaseKey = prop("OPENMI_SUPABASE_KEY", "sb_publishable_5VfWWlMRio4X-dCfq8IZnw_oYPbh6db")
-        val bootstrapRepo = prop("OPENMI_BOOTSTRAP_REPO", "LOWENDLAGANI/Openmi-Android")
-        val bootstrapTag = prop("OPENMI_BOOTSTRAP_TAG", "bootstrap-latest")
+        val bootstrapRepo = prop("OPENMI_BOOTSTRAP_REPO", "termux/termux-packages")
+        val bootstrapTag = prop("OPENMI_BOOTSTRAP_TAG", "latest")
         val githubRepo = prop("OPENMI_GITHUB_REPO", "LOWENDLAGANI/Openmi-Android")
 
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
@@ -61,6 +70,7 @@ android {
         buildConfigField("String", "BOOTSTRAP_REPO", "\"$bootstrapRepo\"")
         buildConfigField("String", "BOOTSTRAP_TAG", "\"$bootstrapTag\"")
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
+        buildConfigField("String", "TERMUX_PREFIX_APP_ID", "\"$appId\"")
     }
 
     signingConfigs {
@@ -104,6 +114,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
     }
 
     packaging {
@@ -112,6 +123,11 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+
+    lint {
+        // targetSdk is intentionally pinned to 28 for Android 10+ W^X native Termux execution (sideload/GitHub distribution).
+        disable += "ExpiredTargetSdkVersion"
     }
 }
 
@@ -154,7 +170,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.0")
-    implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("io.coil-kt.coil3:coil-compose:3.6.3")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
 

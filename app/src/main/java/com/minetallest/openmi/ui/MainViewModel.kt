@@ -21,7 +21,7 @@ import com.minetallest.openmi.agent.PendingCommandApproval
 import com.minetallest.openmi.agent.PendingUserQuestion
 import com.minetallest.openmi.data.*
 import com.minetallest.openmi.termux.BootstrapState
-import com.minetallest.openmi.termux.LinuxDistro
+import com.minetallest.openmi.termux.DevPackState
 import com.minetallest.openmi.termux.OpenmiTerminalService
 import com.minetallest.openmi.update.AppReleaseInfo
 import com.minetallest.openmi.update.UpdateState
@@ -91,6 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val session: StateFlow<AuthSession> = store.session
     val conversations: StateFlow<List<ChatConversation>> = store.conversations
     val bootstrapState: StateFlow<BootstrapState> = bootstrap.state
+    val devPackState: StateFlow<DevPackState> = bootstrap.devPackState
     val adminPassphrase: StateFlow<String> = store.adminPassphrase
     val updateState: StateFlow<UpdateState> = updater.state
 
@@ -247,6 +248,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var activeTodos by mutableStateOf(agentController.activeTodos.value)
         private set
+    // Small non-blocking UI sign shown after automatic context compaction (never asks the user).
+    var autoCompactNotice by mutableStateOf<String?>(null)
+        private set
+    private var autoCompactNoticeJob: Job? = null
     var pendingChatAttachments by mutableStateOf<List<ChatAttachment>>(emptyList())
         private set
     var isPreparingAttachment by mutableStateOf(false)
@@ -284,6 +289,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         bootstrap.checkStatus()
+        bootstrap.resumeBackgroundDevPackIfNeeded()
         if (settings.value.activeWorkspacePath.isBlank()) {
             store.updateSettings { it.copy(activeWorkspacePath = paths.projectsDir.absolutePath) }
         }
@@ -336,6 +342,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshCreditsOnly()
                 } else {
                     refreshAccountData()
+                }
+                if (ev.conversationId.isNotBlank()) {
+                    autoCompactConversationIfNeeded(
+                        convId = ev.conversationId,
+                        announce = ev.conversationId == activeConversationId,
+                    )
                 }
             }
         }
@@ -585,18 +597,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== On-Device Linux Setup ====================
 
-    fun installBootstrap(customUrl: String? = null) {
-        installLinux(LinuxDistro.ALPINE, customUrl = customUrl, installDevPack = true)
-    }
-
-    fun installLinux(
-        distro: LinuxDistro,
+    fun installBootstrap(
         customUrl: String? = null,
         installDevPack: Boolean = true,
     ) {
         viewModelScope.launch {
-            val res = bootstrap.installLinux(
-                distro = distro,
+            val res = bootstrap.installBootstrap(
                 customUrl = customUrl,
                 installDevPack = installDevPack,
                 shellEngine = shellEngine,
@@ -604,55 +610,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess {
                 store.updateSettings {
                     it.copy(
-                        linuxSetupCompleted = true,
-                        installedLinuxDistro = distro.id,
+                        linuxSetupCompleted = paths.isNativeTermuxInstalled,
+                        installedLinuxDistro = "termux",
                     )
                 }
-                showLinuxSetup = false
-                val warningState = bootstrap.state.value as? BootstrapState.ReadyWithWarning
-                if (warningState != null) {
-                    haptic(H.WARNING)
-                    showToast(warningState.message)
+                showLinuxSetup = !paths.isNativeTermuxInstalled
+                haptic(H.SUCCESS)
+                val toastMsg = if (bootstrap.devPackState.value is DevPackState.Complete) {
+                    "Native Termux Linux & AI Dev Pack are ready"
                 } else {
-                    haptic(H.SUCCESS)
-                    showToast("${distro.displayName} is ready")
+                    "Termux core ready! Installing AI Dev Pack in background…"
                 }
+                showToast(toastMsg)
                 _terminalService.value?.let { svc ->
                     svc.closeAllSessions()
                     svc.createSession(cwd = activeWorkspaceDir(ensureExists = true).absolutePath)
                 }
             }.onFailure { err ->
                 haptic(H.ERROR)
-                showErrorToast(err.message ?: "Linux setup failed", "Linux setup")
+                showErrorToast(err.message ?: "Termux setup failed", "Termux setup")
             }
         }
+    }
+
+    fun retryAiDevPack(includeIgnored: Boolean = true) {
+        if (!paths.isNativeTermuxInstalled) {
+            openLinuxSetup()
+            return
+        }
+        bootstrap.startBackgroundDevPackInstall(forceRetryIgnored = includeIgnored)
+        showToast("Installing AI Dev Pack in background…")
     }
 
     fun dismissBootstrapWarning() {
         bootstrap.dismissWarning()
     }
 
-    fun skipLinuxSetup() {
-        store.updateSettings { it.copy(linuxSetupCompleted = true) }
-        showLinuxSetup = false
-        bootstrap.useFallbackShell()
-        _terminalService.value?.ensureDefaultSession()
-    }
-
     fun openLinuxSetup() {
         showLinuxSetup = true
-    }
-
-    fun useFallbackShell() {
-        bootstrap.useFallbackShell()
-        _terminalService.value?.ensureDefaultSession()
     }
 
     fun resetBootstrap() {
         viewModelScope.launch {
             bootstrap.resetBootstrap()
-            store.updateSettings { it.copy(installedLinuxDistro = "") }
-            showToast("Linux environment removed. Reinstall anytime.")
+            store.updateSettings {
+                it.copy(
+                    linuxSetupCompleted = false,
+                    installedLinuxDistro = "",
+                )
+            }
+            showLinuxSetup = true
+            showToast("Linux environment removed. Reinstall required to continue.")
         }
     }
 
@@ -1473,6 +1481,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         agentController.onAppForegrounded()
+        bootstrap.resumeBackgroundDevPackIfNeeded()
         val id = agentController.activeConversationId.value
         if (id.isNotBlank()) activeConversationId = id
         if (agentController.consumePendingAccountRefresh() && session.value.isSignedIn) {
@@ -1737,22 +1746,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast(if (next) "Plan Mode ON (read-only)" else "Plan Mode OFF (editing enabled)")
     }
 
+    private fun maybeAutoCompact(conv: ChatConversation): com.minetallest.openmi.agent.CompactConversationResult? {
+        val limit = activeModelInfo()?.contextWindow
+        if (!com.minetallest.openmi.agent.ChatCompactionAndExport.shouldAutoCompact(conv, limit)) return null
+        val result = com.minetallest.openmi.agent.ChatCompactionAndExport.compactForContext(
+            messages = conv.messages,
+            contextLimit = limit,
+            lastPromptTokens = conv.lastPromptTokens,
+            lastPromptChars = conv.lastPromptChars,
+            autoCompacted = true,
+        )
+        return result.takeIf { it.changed }
+    }
+
+    private fun announceAutoCompact(result: com.minetallest.openmi.agent.CompactConversationResult) {
+        val summarized = result.summarizedMessages.takeIf { it > 0 }
+            ?: result.newMessages.firstOrNull()?.compactedMessageCount?.takeIf { it > 0 }
+            ?: 0
+        val saved = result.estimatedTokensSaved
+        val msg = buildString {
+            if (summarized > 0) {
+                append("Context auto-compacted · $summarized messages summarized")
+            } else if (result.prunedToolOutputs > 0) {
+                append("Context auto-compacted · ${result.prunedToolOutputs} old tool output(s) pruned")
+            } else {
+                append("Context auto-compacted")
+            }
+            if (saved > 0) append(" · ~${formatTokens(saved.toLong())} tokens saved")
+        }
+        autoCompactNotice = msg
+        autoCompactNoticeJob?.cancel()
+        autoCompactNoticeJob = viewModelScope.launch {
+            delay(6500L)
+            if (autoCompactNotice == msg) autoCompactNotice = null
+        }
+    }
+
+    private fun autoCompactConversationIfNeeded(
+        convId: String,
+        announce: Boolean = true,
+    ): com.minetallest.openmi.agent.CompactConversationResult? {
+        var result: com.minetallest.openmi.agent.CompactConversationResult? = null
+        store.updateConversations(persist = true) { list ->
+            list.map { conv ->
+                if (conv.id != convId) conv else {
+                    val compacted = maybeAutoCompact(conv)
+                    if (compacted != null) {
+                        result = compacted
+                        conv.copy(
+                            messages = compacted.newMessages,
+                            lastPromptTokens = null,
+                            lastCompletionTokens = null,
+                            lastPromptChars = null,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    } else conv
+                }
+            }
+        }
+        val compacted = result
+        if (compacted != null && announce) announceAutoCompact(compacted)
+        return compacted
+    }
+
     fun compactActiveConversation(focus: String? = null) {
         val conv = activeConversation()
-        val result = com.minetallest.openmi.agent.ChatCompactionAndExport.compact(
+        val result = com.minetallest.openmi.agent.ChatCompactionAndExport.compactForContext(
             messages = conv.messages,
-            keepRecent = 4,
+            contextLimit = activeModelInfo()?.contextWindow,
+            lastPromptTokens = conv.lastPromptTokens,
+            lastPromptChars = conv.lastPromptChars,
             focus = focus,
+            autoCompacted = false,
+            force = true,
+            forceStage2 = true,
         )
-        if (result.messagesBefore == result.messagesAfter) {
+        if (!result.changed) {
             showToast("Chat is already short; nothing to compact.")
             return
         }
         store.updateConversations(persist = true) { list ->
-            list.map { if (it.id == conv.id) it.copy(messages = result.newMessages) else it }
+            list.map {
+                if (it.id == conv.id) {
+                    it.copy(
+                        messages = result.newMessages,
+                        lastPromptTokens = null,
+                        lastCompletionTokens = null,
+                        lastPromptChars = null,
+                    )
+                } else it
+            }
         }
         showToast(
-            "Compacted ${result.messagesBefore} → ${result.messagesAfter} messages (~${result.estimatedTokensSaved} tokens saved).",
+            "Compacted ${result.messagesBefore} → ${result.messagesAfter} active messages (~${result.estimatedTokensSaved} tokens saved).",
         )
     }
 
@@ -1961,14 +2047,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             conv.title
         }
 
+        var autoCompactedMessages: com.minetallest.openmi.agent.CompactConversationResult? = null
         updateConversation(convId, persist = true) { c ->
-            c.copy(title = newTitle, messages = c.messages + userMsg)
+            val withUser = c.copy(title = newTitle, messages = c.messages + userMsg)
+            val compacted = maybeAutoCompact(withUser)
+            if (compacted != null) {
+                autoCompactedMessages = compacted
+                withUser.copy(
+                    messages = compacted.newMessages,
+                    lastPromptTokens = null,
+                    lastCompletionTokens = null,
+                    lastPromptChars = null,
+                )
+            } else {
+                withUser
+            }
         }
+        autoCompactedMessages?.let { announceAutoCompact(it) }
 
         val workspaceDir = activeWorkspaceDir(ensureExists = true)
         val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
         val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
         val supportsVision = isActiveModelVisionCapable()
+        val modelContextLimit = activeModelInfo()?.contextWindow
         val maxImagesInHistory = if (credits.isPaid || credits.isUltra || activeModelInfo()?.isByok == true) 10 else 5
 
         isAgentRunning = true
@@ -1980,11 +2081,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             supportsVision = supportsVision,
             maxImagesInHistory = maxImagesInHistory,
             swarmMode = effectiveSwarm,
+            modelContextLimit = modelContextLimit,
         )
         return true
     }
 
     private fun applyTurnUsage(done: ChatStreamEvent.Done) {
+        if (done.promptTokens != null && done.requestPromptChars != null) {
+            val convId = activeConversationId.ifBlank { activeConversation().id }
+            if (convId.isNotBlank()) {
+                store.updateConversations(persist = true) { list ->
+                    list.map { conv ->
+                        if (conv.id != convId) conv else conv.copy(
+                            lastPromptTokens = done.promptTokens,
+                            lastCompletionTokens = done.completionTokens ?: conv.lastCompletionTokens,
+                            lastPromptChars = done.requestPromptChars,
+                        )
+                    }
+                }
+            }
+        }
         val hasServerBalance = done.passQuotaRemaining != null || done.quotaWallet != null || done.debtUnits != null
         if (hasServerBalance) {
             credits = credits.copy(

@@ -360,6 +360,14 @@ data class ChatAttachment(
 }
 
 @Serializable
+data class ChatSegment(
+    val id: String = "",
+    val kind: String, // "thinking" | "text" | "tool"
+    val text: String = "",
+    val toolCallId: String = "",
+)
+
+@Serializable
 data class ChatMessage(
     val id: String,
     val role: String, // user | assistant | system
@@ -367,12 +375,80 @@ data class ChatMessage(
     val thinking: String = "",
     val failoverNote: String = "",
     val queueNote: String = "",
+    val contextNote: String = "",
+    val compactedMessageCount: Int = 0,
+    val compactedTokensSaved: Int = 0,
+    val autoCompacted: Boolean = false,
     val tools: List<ToolExecutionItem> = emptyList(),
+    val segments: List<ChatSegment> = emptyList(),
     val attachments: List<ChatAttachment> = emptyList(),
     val isStreaming: Boolean = false,
     val error: String? = null,
     val timestampMs: Long = System.currentTimeMillis(),
-)
+    val compacted: Boolean = false,
+) {
+    /** Appends a streamed thinking delta to the chronological timeline and aggregate thinking text. */
+    fun withThinkingDelta(delta: String): ChatMessage {
+        if (delta.isEmpty()) return this
+        val nextThinking = thinking + delta
+        val last = segments.lastOrNull()
+        val nextSegments = if (last != null && last.kind == SEGMENT_THINKING) {
+            segments.dropLast(1) + last.copy(text = last.text + delta)
+        } else {
+            segments + ChatSegment(
+                id = "t_${segments.size}",
+                kind = SEGMENT_THINKING,
+                text = delta,
+            )
+        }
+        return copy(thinking = nextThinking, segments = nextSegments, queueNote = "")
+    }
+
+    /** Appends a streamed text delta to the chronological timeline and aggregate content text. */
+    fun withTextDelta(delta: String): ChatMessage {
+        if (delta.isEmpty()) return this
+        val nextContent = content + delta
+        val last = segments.lastOrNull()
+        val nextSegments = if (last != null && last.kind == SEGMENT_TEXT) {
+            segments.dropLast(1) + last.copy(text = last.text + delta)
+        } else {
+            segments + ChatSegment(
+                id = "x_${segments.size}",
+                kind = SEGMENT_TEXT,
+                text = delta,
+            )
+        }
+        return copy(content = nextContent, segments = nextSegments, queueNote = "")
+    }
+
+    /** Records a newly started tool call in both `tools` and the chronological `segments` timeline. */
+    fun withToolStarted(item: ToolExecutionItem): ChatMessage {
+        val nextTools = tools + item
+        val alreadyInSegments = segments.any { it.kind == SEGMENT_TOOL && it.toolCallId == item.callId }
+        val nextSegments = if (alreadyInSegments) {
+            segments
+        } else {
+            segments + ChatSegment(
+                id = "tool_${item.callId}",
+                kind = SEGMENT_TOOL,
+                toolCallId = item.callId,
+            )
+        }
+        return copy(tools = nextTools, segments = nextSegments)
+    }
+
+    /** Adds paragraph spacing to aggregate `content` between consecutive turns while keeping segments clean. */
+    fun withTurnBoundary(): ChatMessage {
+        val nextContent = if (content.isNotBlank() && !content.endsWith("\n\n")) content + "\n\n" else content
+        return if (nextContent != content) copy(content = nextContent) else this
+    }
+
+    companion object {
+        const val SEGMENT_THINKING = "thinking"
+        const val SEGMENT_TEXT = "text"
+        const val SEGMENT_TOOL = "tool"
+    }
+}
 
 @Serializable
 data class ChatConversation(
@@ -382,6 +458,9 @@ data class ChatConversation(
     val workspacePath: String = "",
     val messages: List<ChatMessage> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val lastPromptTokens: Int? = null,
+    val lastCompletionTokens: Int? = null,
+    val lastPromptChars: Int? = null,
 )
 
 @Serializable
@@ -423,6 +502,10 @@ sealed interface ChatStreamEvent {
         val passQuotaRemaining: Long? = null,
         val quotaWallet: Long? = null,
         val debtUnits: Long? = null,
+        val promptTokens: Int? = null,
+        val completionTokens: Int? = null,
+        /** Active conversation chars present when the request that produced this usage was sent. */
+        val requestPromptChars: Int? = null,
     ) : ChatStreamEvent
     data class Error(val code: String, val message: String) : ChatStreamEvent
 }

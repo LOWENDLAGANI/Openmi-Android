@@ -213,9 +213,9 @@ class OpenmiParityFeaturesTest {
         assertEquals("project/.openmi/mcp.json", merged["docs"]?.second)
         assertEquals("mcp__docs__search", McpConfigHelper.formatToolName("docs", "search"))
 
-        val hint = McpConfigHelper.detectMissingRuntimeHint("npx", "sh: npx: not found", "alpine")
+        val hint = McpConfigHelper.detectMissingRuntimeHint("npx", "sh: npx: not found", "termux")
         assertNotNull(hint)
-        assertTrue(hint!!.contains("apk add nodejs"))
+        assertTrue(hint!!.contains("pkg install -y nodejs"))
     }
 
     @Test

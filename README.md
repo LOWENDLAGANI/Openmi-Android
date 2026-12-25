@@ -4,7 +4,7 @@
 
 **Openmi — your AI coding agent, on your phone.**
 
-Openmi Android gives Android developers and students a native Kotlin AI coding agent with an on-device Linux shell (Alpine ~3.5 MB or Ubuntu ~28 MB). Clone repositories, run `git`, `python`, `node`, and tests, and ship fixes right from your phone — using your own API keys (BYOK) or **2M free starter tokens (no card required)**.
+Openmi Android gives Android developers and students a native Kotlin AI coding agent with an on-device native Termux Linux shell. Clone repositories, run `git`, `python`, `node`, and tests, and ship fixes right from your phone — using your own API keys (BYOK) or **2M free starter tokens (no card required)**.
 
 > **Open Source Notice:** The client apps (`Openmi-Android`, `Openmi-Desktop`, `Openmi-cli`) are open source under the **MIT License**. The hosted Openmi Cloud backend is not open source.
 
@@ -21,7 +21,7 @@ Openmi Android gives Android developers and students a native Kotlin AI coding a
 1. Download `openmi-android.apk` above.
 2. Open the downloaded file from your browser or Files app.
 3. If Android prompts you, tap **Settings** → enable **Allow from this source** → go back.
-4. Tap **Install**, open Openmi, and choose Alpine (~3.5 MB) or Ubuntu (~28 MB) when setting up the Linux terminal.
+4. Tap **Install**, open Openmi, and download the native Termux Linux bootstrap when setting up the terminal.
 
 ---
 

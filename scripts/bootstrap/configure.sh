@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Patches a checked-out termux-packages directory for com.minetallest.openmi
+# Patches a checked-out termux-packages directory for app.openmi
 # and applies known upstream mirror fixes for GitHub Actions runners.
 
 TERMUX_DIR="${1:-termux-packages}"
-APP_PACKAGE="${2:-com.minetallest.openmi}"
+APP_PACKAGE="${2:-app.openmi}"
 
 if [ ! -f "$TERMUX_DIR/scripts/properties.sh" ]; then
   echo "ERROR: $TERMUX_DIR/scripts/properties.sh not found" >&2

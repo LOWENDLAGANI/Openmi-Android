@@ -754,8 +754,11 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                     if (!resp.isSuccessful) {
                         val errText = resp.body.string()
                         val errObj = runCatching { json.parseToJsonElement(errText).jsonObject }.getOrNull()
-                        val code = errObj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
-                        val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull
+                        val detail = errObj?.get("error") as? JsonObject
+                        val code = (detail?.get("code") as? JsonPrimitive)?.contentOrNull
+                            ?: (errObj?.get("error") as? JsonPrimitive)?.contentOrNull ?: "http_${resp.code}"
+                        val msg = (detail?.get("message") as? JsonPrimitive)?.contentOrNull
+                            ?: (errObj?.get("message") as? JsonPrimitive)?.contentOrNull
                             ?: errText.take(300).ifBlank { "Request failed (${resp.code})" }
                         val isTransient429 = resp.code == 429 && code in setOf(
                             "rate_limited_burst",
@@ -979,13 +982,23 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 }
                 ChatStreamEvent.ToolCall(callId, toolName, argsObj)
             }
-            "done" -> ChatStreamEvent.Done(
-                finishReason = obj["finish_reason"]?.jsonPrimitive?.contentOrNull,
-                chargedUnits = obj["charged_units"]?.jsonPrimitive?.longOrNull,
-                passQuotaRemaining = obj["pass_quota_remaining"]?.jsonPrimitive?.longOrNull,
-                quotaWallet = obj["quota_wallet"]?.jsonPrimitive?.longOrNull,
-                debtUnits = obj["debt_units"]?.jsonPrimitive?.longOrNull,
-            )
+            "done" -> {
+                val usageObj = (obj["usage"] as? JsonObject)
+                    ?: ((obj["metadata"] as? JsonObject)?.get("usage") as? JsonObject)
+                    ?: ((obj["response"] as? JsonObject)?.get("usage") as? JsonObject)
+                fun usageInt(key: String): Int? =
+                    (usageObj?.get(key) as? JsonPrimitive)?.intOrNull
+                        ?: (obj[key] as? JsonPrimitive)?.intOrNull
+                ChatStreamEvent.Done(
+                    finishReason = obj["finish_reason"]?.jsonPrimitive?.contentOrNull,
+                    chargedUnits = obj["charged_units"]?.jsonPrimitive?.longOrNull,
+                    passQuotaRemaining = obj["pass_quota_remaining"]?.jsonPrimitive?.longOrNull,
+                    quotaWallet = obj["quota_wallet"]?.jsonPrimitive?.longOrNull,
+                    debtUnits = obj["debt_units"]?.jsonPrimitive?.longOrNull,
+                    promptTokens = usageInt("prompt_tokens"),
+                    completionTokens = usageInt("completion_tokens"),
+                )
+            }
             "error" -> ChatStreamEvent.Error(
                 code = obj["code"]?.jsonPrimitive?.contentOrNull ?: "error",
                 message = obj["message"]?.jsonPrimitive?.contentOrNull ?: "Unknown stream error",

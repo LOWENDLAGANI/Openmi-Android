@@ -385,6 +385,7 @@ class OpenmiAgentController(
         supportsVision: Boolean,
         maxImagesInHistory: Int,
         swarmMode: Boolean = false,
+        modelContextLimit: Int? = null,
     ) {
         if (_isRunning.value) return
         ensureForegroundService()
@@ -407,6 +408,7 @@ class OpenmiAgentController(
                     supportsVision = supportsVision,
                     maxImagesInHistory = maxImagesInHistory,
                     swarmMode = swarmMode,
+                    modelContextLimit = modelContextLimit,
                 )
             } catch (e: CancellationException) {
                 wasCancelled = true
@@ -469,6 +471,7 @@ class OpenmiAgentController(
         supportsVision: Boolean,
         maxImagesInHistory: Int,
         swarmMode: Boolean = false,
+        modelContextLimit: Int? = null,
     ): String? {
         val currentConv = store.conversations.value.firstOrNull { it.id == convId } ?: return null
         val browserEnabled = store.settings.value.browserEnabled
@@ -484,30 +487,26 @@ class OpenmiAgentController(
         }
 
         val wireMessages = mutableListOf<JsonObject>()
-        val sysPrompt = buildString {
-            append(toolExecutor.buildRuntimeSystemContext(workspaceDir))
-            append("\n\n")
-            append(SubAgents.MAIN_AGENT_HINT)
-            if (browserEnabled) {
-                append("\n\n")
-                append(BrowserTool.SYSTEM_PROMPT_HINT)
-            }
-            if (swarmMode) {
-                append("\n\n")
-                append(SwarmSpec.coordinatorSystemPrompt())
-            }
-        }
+        val settings = store.settings.value
+        val sysPrompt = SystemPrompt.joinSections(
+            SystemPrompt.buildCore(workspaceDir, paths, settings),
+            SystemPrompt.buildProjectContext(workspaceDir, paths),
+            BrowserTool.SYSTEM_PROMPT_HINT.takeIf { browserEnabled },
+            SwarmSpec.coordinatorSystemPrompt().takeIf { swarmMode },
+            SafetyPolicy.PLAN_MODE_SYSTEM_PROMPT.takeIf { settings.planMode },
+        )
         wireMessages += buildJsonObject {
             put("role", "system")
             put("content", sysPrompt)
         }
-        val recentMsgs = currentConv.messages.takeLast(30)
+        // Archived/pre-compaction messages stay in the UI scrollback but are never sent to the model.
+        val selectedMsgs = currentConv.messages.filterNot { it.compacted }
 
         // Prioritize keeping full base64 images on the newest user messages within the plan image cap
         val imageEnabledMsgIds = mutableSetOf<String>()
         if (supportsVision) {
             var remainingImages = maxImagesInHistory
-            for (msg in recentMsgs.asReversed()) {
+            for (msg in selectedMsgs.asReversed()) {
                 if (msg.role != "user") continue
                 val imgCount = msg.attachments.count { it.isImage }
                 if (imgCount > 0 && imgCount <= remainingImages) {
@@ -517,7 +516,13 @@ class OpenmiAgentController(
             }
         }
 
-        for (msg in recentMsgs) {
+        // Give recent prior-turn assistant tool outputs a much higher budget than older turns
+        val assistantIndicesWithTools = selectedMsgs.mapIndexedNotNull { idx, m ->
+            if (m.role == "assistant" && m.tools.isNotEmpty()) idx else null
+        }
+        val recentToolMsgIndices = assistantIndicesWithTools.takeLast(4).toSet()
+
+        selectedMsgs.forEachIndexed { idx, msg ->
             if (msg.role == "user") {
                 val wireMsg = ChatAttachmentStore.buildWireUserMessage(
                     msg = msg,
@@ -525,11 +530,18 @@ class OpenmiAgentController(
                 )
                 if (wireMsg != null) wireMessages += wireMsg
             } else if (msg.role == "assistant") {
+                val perToolBudget = if (idx in recentToolMsgIndices) RECENT_PRIOR_TOOL_BUDGET else OLDER_PRIOR_TOOL_BUDGET
                 val combined = buildString {
                     if (msg.content.isNotBlank()) append(msg.content)
                     if (msg.tools.isNotEmpty()) {
                         msg.tools.forEach { t ->
-                            append("\n[Tool ${t.toolName}: ${t.inputPreview}]\n${t.output.take(1500)}")
+                            val rawOut = t.output
+                            val rendered = if (rawOut.length <= perToolBudget) {
+                                rawOut
+                            } else {
+                                rawOut.take(perToolBudget) + "\n…(${rawOut.length - perToolBudget} chars elided)"
+                            }
+                            append("\n[Tool ${t.toolName}: ${t.inputPreview}]\n$rendered")
                         }
                     }
                 }.trim()
@@ -570,13 +582,50 @@ class OpenmiAgentController(
             mcpManager?.discoveredToolSpecs()?.forEach { add(it.toOpenAiToolJson()) }
         }
         val parallelSet = if (swarmMode) {
-            setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
+            READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
         } else {
-            setOf("spawn_agent")
+            READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent")
         }
 
+        var lastRequestPromptChars: Int? = null
+        val llmSummarizer: suspend (List<JsonObject>) -> String? = { older ->
+            val transcript = ChatCompactionAndExport.formatWireForSummary(older)
+            val summaryMessages = listOf(
+                buildJsonObject {
+                    put("role", "system")
+                    put("content", "You are a precise coding-agent handoff summarizer. Output only the requested Markdown checkpoint.")
+                },
+                buildJsonObject {
+                    put("role", "user")
+                    put("content", ChatCompactionAndExport.buildSummaryPrompt(transcript))
+                },
+            )
+            val out = StringBuilder()
+            var summaryError: String? = null
+            runCatching {
+                api.streamChat(
+                    accessToken = validAccessToken(),
+                    model = modelId,
+                    messages = summaryMessages,
+                    reasoningEffort = "auto",
+                    allowedTools = emptyList(),
+                    extraTools = emptyList(),
+                    onEvent = { ev ->
+                        when (ev) {
+                            is ChatStreamEvent.TextDelta -> out.append(ev.text)
+                            is ChatStreamEvent.Error -> summaryError = ev.message
+                            else -> Unit
+                        }
+                    },
+                )
+            }.onFailure { if (it is CancellationException) throw it else summaryError = it.message }
+            if (summaryError != null) null else out.toString().trim().takeIf { it.isNotEmpty() }
+        }
         val runner = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
+                lastRequestPromptChars = ChatCompactionAndExport.activeChars(
+                    store.conversations.value.firstOrNull { it.id == convId }?.messages.orEmpty(),
+                )
                 api.streamChat(
                     accessToken = validAccessToken(),
                     model = modelId,
@@ -588,7 +637,7 @@ class OpenmiAgentController(
                 )
             },
             executeTool = { tc, onLive ->
-                when (tc.toolName) {
+                when (SwarmSpec.canonicalToolName(tc.toolName)) {
                     "spawn_agent" -> {
                         runExploreSubAgent(convId, tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
@@ -667,6 +716,8 @@ class OpenmiAgentController(
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
             parallelTools = parallelSet,
             maxParallel = if (swarmMode) SwarmSpec.MAX_PARALLEL_WORKERS else SubAgents.MAX_PARALLEL,
+            activeTodosProvider = { formatActiveTodosForPrompt() },
+            summarizeHistory = llmSummarizer,
         )
         val liveBufs = mutableMapOf<String, StringBuilder>()
         val hooks = object : AgentHooks {
@@ -674,12 +725,12 @@ class OpenmiAgentController(
                 if (_statusText.value != "Thinking…") _statusText.value = if (swarmMode) "Swarm coordinating…" else "Thinking…"
                 liveViewController.onThinking(leadName, SwarmRole.COORDINATOR, leadColor, text)
                 if (swarmMode) swarmController.updateMember("coordinator", currentAction = "Coordinating…")
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(thinking = m.thinking + text, queueNote = "") }
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.withThinkingDelta(text) }
             }
 
             override fun onText(text: String) {
                 if (_statusText.value != "Responding…") _statusText.value = "Responding…"
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(content = m.content + text, queueNote = "") }
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.withTextDelta(text) }
             }
 
             override fun onFailover(message: String) {
@@ -735,7 +786,7 @@ class OpenmiAgentController(
                     isRunning = true,
                     timeoutSec = cmdTimeoutSec,
                 )
-                updateAssistantMessage(convId, assistantMsgId, persist = true) { m -> m.copy(tools = m.tools + item) }
+                updateAssistantMessage(convId, assistantMsgId, persist = true) { m -> m.withToolStarted(item) }
             }
 
             override fun onToolLive(callId: String, chunk: String) {
@@ -772,13 +823,46 @@ class OpenmiAgentController(
 
             override fun onTurnEnd() {
                 // Add spacing if assistant starts writing again on the next turn
-                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                    if (m.content.isNotBlank() && !m.content.endsWith("\n\n")) m.copy(content = m.content + "\n\n") else m
-                }
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.withTurnBoundary() }
             }
 
             override fun onTurnUsage(done: ChatStreamEvent.Done) {
-                _turnUsageEvents.tryEmit(done)
+                _turnUsageEvents.tryEmit(done.copy(requestPromptChars = lastRequestPromptChars))
+            }
+
+            override fun onContextTrimmed() {
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                    if (m.contextNote.isNotBlank()) m
+                    else m.copy(contextNote = "Context auto-compacted · older tool outputs trimmed")
+                }
+            }
+
+            override fun onContextCompacted(summary: String, summarizedMessages: Int, prunedToolOutputs: Int) {
+                store.updateConversations(persist = true) { list ->
+                    list.map { conv ->
+                        if (conv.id != convId) conv else {
+                            val res = ChatCompactionAndExport.compactForContext(
+                                messages = conv.messages,
+                                contextLimit = modelContextLimit,
+                                summaryOverride = summary,
+                                autoCompacted = true,
+                                force = true,
+                                forceStage2 = true,
+                            )
+                            conv.copy(
+                                messages = if (res.changed) res.newMessages else conv.messages,
+                                lastPromptTokens = null,
+                                lastCompletionTokens = null,
+                                lastPromptChars = null,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                }
+                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                    if (m.contextNote.isNotBlank()) m
+                    else m.copy(contextNote = "Context auto-compacted · checkpoint saved")
+                }
             }
         }
 
@@ -789,6 +873,9 @@ class OpenmiAgentController(
                 allowedTools = if (isPlanMode) SafetyPolicy.READ_ONLY_TOOLS.toList() else null,
                 toolResultCap = 16_000,
                 maxHistoryChars = 220_000,
+                modelContextLimit = modelContextLimit,
+                initialPromptTokens = currentConv.lastPromptTokens,
+                initialPromptChars = currentConv.lastPromptChars,
             )
             val result = runner.run(wireMessages, mainCfg, hooks)
             result.error?.let { err ->
@@ -862,7 +949,7 @@ class OpenmiAgentController(
                 )
             },
             executeTool = { tc, onLive ->
-                when (tc.toolName) {
+                when (SwarmSpec.canonicalToolName(tc.toolName)) {
                     SwarmSpec.TOOL_POST_BOARD -> {
                         val msg = tc.arguments["message"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                         val kind = when (tc.arguments["kind"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
@@ -898,18 +985,22 @@ class OpenmiAgentController(
                 }
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+            parallelTools = READ_ONLY_PARALLEL_TOOLS,
         )
 
         val swarmTitle = swarmController.session.value.title
         val boardContext = swarmController.formatBoardForAgent(12)
+        val workerSettings = store.settings.value
+        val workerPrompt = SystemPrompt.joinSections(
+            SystemPrompt.buildCore(workspaceDir, paths, workerSettings),
+            SystemPrompt.buildProjectContext(workspaceDir, paths),
+            SwarmSpec.workerSystemPrompt(member.name, role, ownedFiles, swarmTitle),
+            SafetyPolicy.PLAN_MODE_SYSTEM_PROMPT.takeIf { workerSettings.planMode },
+        )
         val messages = listOf(
             buildJsonObject {
                 put("role", "system")
-                put(
-                    "content",
-                    SwarmSpec.workerSystemPrompt(member.name, role, ownedFiles, swarmTitle) +
-                        "\n\n" + toolExecutor.buildRuntimeSystemContext(workspaceDir),
-                )
+                put("content", workerPrompt)
             },
             buildJsonObject {
                 put("role", "user")
@@ -1041,16 +1132,25 @@ class OpenmiAgentController(
                 )
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
+            parallelTools = READ_ONLY_PARALLEL_TOOLS,
         )
-        val systemPrompt = when {
+        val agentPrompt = when {
             customAgent != null -> customAgent.instructions
             isResearcher -> SubAgents.RESEARCHER_SYSTEM_PROMPT
             else -> SubAgents.EXPLORE_SYSTEM_PROMPT
         }
+        val subSettings = store.settings.value
+        val subSystemPrompt = SystemPrompt.joinSections(
+            SystemPrompt.buildCore(workspaceDir, paths, subSettings),
+            SystemPrompt.buildProjectContext(workspaceDir, paths),
+            BrowserTool.SYSTEM_PROMPT_HINT.takeIf { allowResearcherBrowser },
+            agentPrompt,
+            SafetyPolicy.PLAN_MODE_SYSTEM_PROMPT.takeIf { subSettings.planMode },
+        )
         val messages = listOf(
             buildJsonObject {
                 put("role", "system")
-                put("content", systemPrompt + "\n\n" + toolExecutor.buildRuntimeSystemContext(workspaceDir))
+                put("content", subSystemPrompt)
             },
             buildJsonObject {
                 put("role", "user")
@@ -1114,8 +1214,36 @@ class OpenmiAgentController(
         }
     }
 
+    private fun formatActiveTodosForPrompt(): String? {
+        val todos = _activeTodos.value
+        if (todos.isEmpty()) return null
+        return buildString {
+            appendLine("## Active Todo Checklist (keep updated with `todo_write`)")
+            todos.forEach { item ->
+                val marker = when (item.status.lowercase()) {
+                    "completed", "done" -> "[x]"
+                    "in_progress", "active" -> "[~]"
+                    else -> "[ ]"
+                }
+                appendLine("- $marker ${item.content}")
+            }
+        }.trim()
+    }
+
     private fun defaultWorkspacePath(): String {
         val configured = store.settings.value.activeWorkspacePath.trim()
         return configured.ifBlank { paths.projectsDir.absolutePath }
+    }
+
+    companion object {
+        val READ_ONLY_PARALLEL_TOOLS: Set<String> = setOf(
+            "read_file",
+            "grep",
+            "glob",
+            "list_dir",
+            "web_fetch",
+        )
+        const val RECENT_PRIOR_TOOL_BUDGET = 8_000
+        const val OLDER_PRIOR_TOOL_BUDGET = 1_500
     }
 }

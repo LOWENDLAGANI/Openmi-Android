@@ -31,17 +31,6 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           yes | "$SDKMANAGER" "ndk;28.2.13676358" "build-tools;37.0.0" "platforms;android-37.0"
 
-      - name: Cache bundled PRoot native binaries
-        id: proot-cache
-        uses: actions/cache@v4
-        with:
-          path: app/src/main/jniLibs
-          key: openmi-proot-v1-${{ hashFiles('scripts/build-proot.sh') }}
-
-      - name: Build PRoot native runtime (arm64-v8a & armeabi-v7a)
-        if: steps.proot-cache.outputs.cache-hit != 'true'
-        run: bash scripts/build-proot.sh app/src/main/jniLibs
-
       - name: Decode persistent release keystore (if configured)
         id: signing
         env:

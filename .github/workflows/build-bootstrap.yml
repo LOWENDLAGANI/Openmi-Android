@@ -1,4 +1,4 @@
-name: Build Custom Termux Bootstrap (com.minetallest.openmi)
+name: Build Custom Termux Bootstrap (app.openmi)
 
 on:
   workflow_dispatch:
@@ -152,9 +152,9 @@ jobs:
           path: termux-packages
           fetch-depth: 1
 
-      - name: Configure termux-packages for com.minetallest.openmi
+      - name: Configure termux-packages for app.openmi
         if: steps.base-cache.outputs.cache-hit != 'true'
-        run: bash scripts/bootstrap/configure.sh termux-packages com.minetallest.openmi
+        run: bash scripts/bootstrap/configure.sh termux-packages app.openmi
 
       - name: Compile base packages
         if: steps.base-cache.outputs.cache-hit != 'true'
@@ -273,9 +273,9 @@ jobs:
           tar --zstd -xf "base-in/base-debs-${{ matrix.arch }}.tar.zst" -C termux-packages/output
           echo "Restored $(find termux-packages/output -name '*.deb' | wc -l) base .deb files"
 
-      - name: Configure termux-packages for com.minetallest.openmi
+      - name: Configure termux-packages for app.openmi
         if: needs.preflight.outputs.has_extras == 'true' && steps.extras-cache.outputs.cache-hit != 'true'
-        run: bash scripts/bootstrap/configure.sh termux-packages com.minetallest.openmi
+        run: bash scripts/bootstrap/configure.sh termux-packages app.openmi
 
       - name: Compile extra packages
         if: needs.preflight.outputs.has_extras == 'true' && steps.extras-cache.outputs.cache-hit != 'true'
@@ -335,8 +335,8 @@ jobs:
           path: termux-packages
           fetch-depth: 1
 
-      - name: Configure termux-packages for com.minetallest.openmi
-        run: bash scripts/bootstrap/configure.sh termux-packages com.minetallest.openmi
+      - name: Configure termux-packages for app.openmi
+        run: bash scripts/bootstrap/configure.sh termux-packages app.openmi
 
       - name: Download final .debs artifacts
         uses: actions/download-artifact@v4
@@ -393,9 +393,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: bootstrap-latest
-          name: "Openmi Custom Termux Bootstrap (com.minetallest.openmi)"
+          name: "Openmi Custom Termux Bootstrap (app.openmi)"
           body: |
-            Custom Termux Linux bootstrap compiled specifically for `com.minetallest.openmi`.
+            Custom Termux Linux bootstrap compiled specifically for `app.openmi`.
             - **termux-packages commit:** `${{ needs.preflight.outputs.termux_sha }}`
             - **Extra packages:** `${{ needs.preflight.outputs.resolved_extras || 'none (base only)' }}`
 

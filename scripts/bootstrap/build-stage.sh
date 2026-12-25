@@ -35,7 +35,7 @@ LOG_DIR="$(realpath "$LOG_DIR")"
 TERMUX_DIR="$(realpath "$TERMUX_DIR")"
 
 # Mount host DATA_DIR as /data inside the Termux builder container so
-# /data/data/com.minetallest.openmi and /data/data/.built-packages persist.
+# /data/data/app.openmi and /data/data/.built-packages persist.
 export TERMUX_DOCKER_RUN_EXTRA_ARGS="--volume ${DATA_DIR}:/data"
 
 IFS=',' read -ra PKG_LIST <<< "$PACKAGES_CSV"

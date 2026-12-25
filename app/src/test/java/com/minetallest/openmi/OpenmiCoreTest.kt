@@ -161,56 +161,10 @@ class OpenmiCoreTest {
     }
 
     @Test
-    fun `OpenmiPaths mapGuestPathToHost maps PRoot guest paths and preserves Android host paths`() {
-        val base = java.io.File("/tmp/openmi-test-files")
-        val projects = java.io.File(base, "projects")
-        val home = java.io.File(base, "home")
-        val tmp = java.io.File(base, "tmp")
-        val rootfs = java.io.File(base, "linux/rootfs")
-
-        assertEquals(
-            java.io.File(projects, "app/Main.kt"),
-            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
-                "/workspace/app/Main.kt", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
-            ),
-        )
-        assertEquals(
-            java.io.File(home, "notes.md"),
-            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
-                "/home/openmi/notes.md", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
-            ),
-        )
-        assertEquals(
-            java.io.File(tmp, "out.log"),
-            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
-                "/tmp/out.log", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
-            ),
-        )
-        assertEquals(
-            java.io.File(rootfs, "root/.bashrc"),
-            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
-                "/root/.bashrc", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
-            ),
-        )
-        assertEquals(
-            null,
-            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
-                "/data/user/0/com.minetallest.openmi/files/projects/a.kt", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
-            ),
-        )
-        assertEquals(
-            null,
-            com.minetallest.openmi.termux.OpenmiPaths.mapGuestPathToHost(
-                "/sdcard/Download/test.txt", base, projects, home, tmp, rootfs, isLinuxRootfsInstalled = true,
-            ),
-        )
-    }
-
-    @Test
     fun `OpenmiToolExecutor compileGrepMatcher supports regex, ignoreCase, and invalid-regex literal fallback`() {
         val fnRegex = OpenmiToolExecutor.compileGrepMatcher("""fun\s+build\w+\(""")
-        assertTrue(fnRegex("private fun buildProotArgs(x: Int)"))
-        assertFalse(fnRegex("val buildProotArgs = 1"))
+        assertTrue(fnRegex("private fun buildTermuxEnv(x: Int)"))
+        assertFalse(fnRegex("val buildTermuxEnv = 1"))
 
         val ciRegex = OpenmiToolExecutor.compileGrepMatcher("todo|fixme", ignoreCase = true)
         assertTrue(ciRegex("// FIXME: refactor"))
@@ -508,25 +462,34 @@ class OpenmiCoreTest {
     @Test
     fun `OpenmiBootstrapManager parses and verifies SHA256 checksums, custom URLs, and symlink targets`() {
         val sha = "a".repeat(64)
-        val ubuntuSums = """
-            $sha *ubuntu-base-24.04.2-base-arm64.tar.gz
-            ${"b".repeat(64)} *ubuntu-base-24.04.2-base-amd64.tar.gz
+        val sums = """
+            $sha  bootstrap-aarch64.zip
+            ${"b".repeat(64)}  bootstrap-arm.zip
         """.trimIndent()
-        val ubuntuParsed = com.minetallest.openmi.termux.OpenmiBootstrapManager.parseUbuntuSha256Sums(ubuntuSums, "arm64")
-        assertEquals("ubuntu-base-24.04.2-base-arm64.tar.gz" to sha, ubuntuParsed)
+        val parsed = com.minetallest.openmi.termux.OpenmiBootstrapManager.parseBootstrapSha256Sums(sums, "aarch64")
+        assertEquals("bootstrap-aarch64.zip" to sha, parsed)
 
-        val alpineYaml = """
-            - arch: aarch64
-              file: alpine-minirootfs-3.21.3-aarch64.tar.gz
-              sha256: $sha
+        val ghJson = """
+            {
+              "assets": [
+                {
+                  "name": "bootstrap-aarch64.zip",
+                  "browser_download_url": "https://github.com/termux/termux-packages/releases/download/bootstrap-2026.12.20-r1%2Bapt.android-7/bootstrap-aarch64.zip",
+                  "digest": "sha256:$sha"
+                }
+              ]
+            }
         """.trimIndent()
-        val alpineParsed = com.minetallest.openmi.termux.OpenmiBootstrapManager.parseAlpineLatestReleases(alpineYaml, "aarch64")
-        assertEquals("alpine-minirootfs-3.21.3-aarch64.tar.gz" to sha, alpineParsed)
+        val ghAsset = com.minetallest.openmi.termux.OpenmiBootstrapManager.parseGitHubReleaseAsset(ghJson, "aarch64")
+        assertEquals(
+            "https://github.com/termux/termux-packages/releases/download/bootstrap-2026.12.20-r1%2Bapt.android-7/bootstrap-aarch64.zip" to sha,
+            ghAsset,
+        )
 
         // Real file SHA-256 verification
         val tmpFile = java.io.File.createTempFile("openmi-sha-", ".bin")
         try {
-            tmpFile.writeText("openmi-rootfs")
+            tmpFile.writeText("openmi-termux-bootstrap")
             val actual = com.minetallest.openmi.termux.OpenmiBootstrapManager.computeSha256(tmpFile)
             com.minetallest.openmi.termux.OpenmiBootstrapManager.verifySha256(tmpFile, actual)
 
@@ -542,16 +505,16 @@ class OpenmiCoreTest {
             tmpFile.delete()
         }
 
-        // Custom rootfs URL validation
-        val okUrl = com.minetallest.openmi.termux.OpenmiBootstrapManager.validateCustomRootfsUrl(
-            "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs.tar.gz",
+        // Custom bootstrap URL validation
+        val okUrl = com.minetallest.openmi.termux.OpenmiBootstrapManager.validateBootstrapUrl(
+            "https://github.com/LOWENDLAGANI/Openmi-Android/releases/download/bootstrap-latest/bootstrap-aarch64.zip",
         )
         assertTrue(okUrl.startsWith("https://"))
 
         var httpRejected = false
         try {
-            com.minetallest.openmi.termux.OpenmiBootstrapManager.validateCustomRootfsUrl(
-                "http://dl-cdn.alpinelinux.org/rootfs.tar.gz",
+            com.minetallest.openmi.termux.OpenmiBootstrapManager.validateBootstrapUrl(
+                "http://github.com/LOWENDLAGANI/Openmi-Android/releases/download/bootstrap-latest/bootstrap-aarch64.zip",
             )
         } catch (_: SecurityException) {
             httpRejected = true
@@ -560,8 +523,8 @@ class OpenmiCoreTest {
 
         var evilHostRejected = false
         try {
-            com.minetallest.openmi.termux.OpenmiBootstrapManager.validateCustomRootfsUrl(
-                "https://evil.example.com/rootfs.tar.gz",
+            com.minetallest.openmi.termux.OpenmiBootstrapManager.validateBootstrapUrl(
+                "https://evil.example.com/bootstrap-aarch64.zip",
             )
         } catch (_: SecurityException) {
             evilHostRejected = true
@@ -580,7 +543,7 @@ class OpenmiCoreTest {
                 com.minetallest.openmi.termux.OpenmiBootstrapManager.validateSymlinkTarget(
                     staging,
                     binSh,
-                    "../../../../data/data/com.minetallest.openmi/shared_prefs/auth.xml",
+                    "../../../../data/data/app.openmi/shared_prefs/auth.xml",
                 )
             } catch (_: SecurityException) {
                 relEscapeBlocked = true
@@ -592,7 +555,7 @@ class OpenmiCoreTest {
                 com.minetallest.openmi.termux.OpenmiBootstrapManager.validateSymlinkTarget(
                     staging,
                     binSh,
-                    "/data/user/0/com.minetallest.openmi/files/secret",
+                    "/data/user/0/app.openmi/files/secret",
                 )
             } catch (_: SecurityException) {
                 hostAbsBlocked = true
