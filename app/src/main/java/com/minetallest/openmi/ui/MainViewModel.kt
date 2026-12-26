@@ -287,9 +287,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var adminSimWebhookResult by mutableStateOf<String?>(null)
         private set
 
+    private val analyticsSessionId = UUID.randomUUID().toString().replace("-", "").take(16)
+    private val analyticsDeviceType: String =
+        if (getApplication<Application>().resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "mobile"
+
+    fun trackAnalytics(
+        event: String,
+        modelId: String? = null,
+        modelTier: String? = null,
+        feature: String? = null,
+        props: Map<String, String> = emptyMap(),
+    ) {
+        if (!settings.value.telemetryEnabled) return
+        val visitorId = store.getOrCreateVisitorId()
+        val token = session.value.accessToken.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            api.trackEvent(
+                event = event,
+                sessionId = analyticsSessionId,
+                visitorId = visitorId,
+                accessToken = token,
+                deviceType = analyticsDeviceType,
+                modelId = modelId,
+                modelTier = modelTier,
+                feature = feature,
+                props = props,
+            )
+        }
+    }
+
     init {
         bootstrap.checkStatus()
         bootstrap.resumeBackgroundDevPackIfNeeded()
+        trackAnalytics("app_open")
         if (settings.value.activeWorkspacePath.isBlank()) {
             store.updateSettings { it.copy(activeWorkspacePath = paths.projectsDir.absolutePath) }
         }
@@ -2069,8 +2099,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
         val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
         val supportsVision = isActiveModelVisionCapable()
-        val modelContextLimit = activeModelInfo()?.contextWindow
-        val maxImagesInHistory = if (credits.isPaid || credits.isUltra || activeModelInfo()?.isByok == true) 10 else 5
+        val activeInfo = activeModelInfo()
+        val modelContextLimit = activeInfo?.contextWindow
+        val maxImagesInHistory = if (credits.isPaid || credits.isUltra || activeInfo?.isByok == true) 10 else 5
+
+        val modelTier = when {
+            activeInfo?.isByok == true -> "byok"
+            activeInfo?.ultraOnly == true || activeInfo?.paidOnly == true -> "paid"
+            else -> "free_pool"
+        }
+        val isFirstMessage = conversations.value.sumOf { c -> c.messages.count { it.role == ChatRole.USER } } <= 1
+        if (isFirstMessage) {
+            trackAnalytics("first_message_sent", modelId = modelId, modelTier = modelTier)
+        }
+        trackAnalytics("model_used", modelId = modelId, modelTier = modelTier)
+        when {
+            effectiveSwarm -> trackAnalytics("feature_used", feature = "swarm")
+            staged.isNotEmpty() -> trackAnalytics("feature_used", feature = "attachments")
+            settings.value.planMode -> trackAnalytics("feature_used", feature = "plan_mode")
+        }
 
         isAgentRunning = true
         agentController.startRun(

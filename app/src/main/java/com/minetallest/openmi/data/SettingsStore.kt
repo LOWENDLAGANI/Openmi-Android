@@ -216,6 +216,14 @@ class SettingsStore(context: Context) {
         }.getOrNull()
     }
 
+    fun getOrCreateVisitorId(): String {
+        val existing = prefs.getString(KEY_VISITOR_ID, null)?.trim().orEmpty()
+        if (existing.isNotEmpty()) return existing
+        val generated = java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+        prefs.edit().putString(KEY_VISITOR_ID, generated).apply()
+        return generated
+    }
+
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "openmi_prefs_aes256_gcm_v1"
@@ -229,5 +237,6 @@ class SettingsStore(context: Context) {
         private const val KEY_CONVERSATIONS = "conversations_json"
         private const val KEY_ADMIN_PASS = "admin_passphrase"
         private const val KEY_PENDING_OAUTH = "pending_oauth_pkce_json"
+        private const val KEY_VISITOR_ID = "analytics_visitor_id"
     }
 }

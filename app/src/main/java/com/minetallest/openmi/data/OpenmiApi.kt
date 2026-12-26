@@ -73,6 +73,61 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         response["notified"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
     }
 
+    suspend fun trackEvent(
+        event: String,
+        sessionId: String,
+        visitorId: String,
+        accessToken: String? = null,
+        deviceType: String = "mobile",
+        modelId: String? = null,
+        modelTier: String? = null,
+        feature: String? = null,
+        props: Map<String, String> = emptyMap(),
+    ) = withContext(Dispatchers.IO) {
+        val settings = settingsProvider()
+        if (!settings.telemetryEnabled) return@withContext
+        runCatching {
+            val countryCode = settings.selectedCountryCode.trim().uppercase()
+                .takeIf { it.length == 2 && it.all(Char::isLetter) }
+                ?: java.util.Locale.getDefault().country.trim().uppercase()
+                    .takeIf { it.length == 2 && it.all(Char::isLetter) }
+            val arch = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.trim()?.lowercase().orEmpty()
+            val region = java.util.TimeZone.getDefault().id.orEmpty().take(64)
+            val body = buildJsonObject {
+                put("event", event.trim().lowercase())
+                put("path", "/android")
+                put("session_id", sessionId.take(64))
+                put("visitor_id", visitorId.take(64))
+                put("platform", "android")
+                put("os", "android")
+                put("device_type", deviceType)
+                put("browser", "app")
+                put("app_version", BuildConfig.VERSION_NAME.take(40))
+                if (arch.isNotBlank()) put("arch", arch.take(24))
+                if (countryCode != null) put("country", countryCode)
+                if (region.isNotBlank()) put("region", region)
+                if (!modelId.isNullOrBlank()) put("model_id", modelId.take(128))
+                if (!modelTier.isNullOrBlank()) put("model_tier", modelTier.take(32))
+                if (!feature.isNullOrBlank()) put("feature", feature.take(64))
+                put("props", buildJsonObject {
+                    put("android_sdk", android.os.Build.VERSION.SDK_INT)
+                    props.forEach { (k, v) -> put(k.take(64), v.take(256)) }
+                })
+            }.toString()
+            val endpoint = "${BuildConfig.SUPABASE_URL.trim().removeSuffix("/")}/functions/v1/track"
+            val reqBuilder = Request.Builder()
+                .url(endpoint)
+                .header("Content-Type", "application/json")
+                .post(body.toRequestBody(jsonMedia))
+            val token = accessToken?.trim().orEmpty()
+            if (token.isNotEmpty() && token.count { it == '.' } == 2) {
+                reqBuilder.header("Authorization", "Bearer $token")
+            }
+            val client = http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
+            client.newCall(reqBuilder.build()).execute().use { /* best effort */ }
+        }
+    }
+
     // ==================== Supabase Auth ====================
 
     suspend fun signInWithPassword(email: String, password: String): AuthSession = withContext(Dispatchers.IO) {

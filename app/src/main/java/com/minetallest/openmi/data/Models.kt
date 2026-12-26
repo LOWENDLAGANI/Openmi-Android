@@ -52,6 +52,7 @@ data class AppSettings(
     val browserMaxActionsPerRun: Int = 40,
     val browserAlwaysAllowedDomains: List<String> = emptyList(),
     val selectedCountryCode: String = "", // "" = auto-detect from device; ISO2 = manual override
+    val telemetryEnabled: Boolean = true,
 )
 
 @Serializable

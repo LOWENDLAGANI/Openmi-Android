@@ -112,7 +112,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
                 SettingRow(
-                    i = 0, n = 3,
+                    i = 0, n = 4,
                     icon = Sym.SystemUpdate, iconColor = Safe,
                     title = "Check for Updates",
                     subtitle = when (val st = updateState) {
@@ -133,7 +133,7 @@ fun SettingsScreen(
                     },
                 )
                 SettingRow(
-                    i = 1, n = 3,
+                    i = 1, n = 4,
                     icon = Sym.Autorenew, iconColor = cs.primary,
                     title = "Auto-check",
                     subtitle = "Check on launch",
@@ -145,7 +145,7 @@ fun SettingsScreen(
                     },
                 )
                 SettingRow(
-                    i = 2, n = 3,
+                    i = 2, n = 4,
                     icon = Sym.Wifi, iconColor = cs.secondary,
                     title = "Wi-Fi Auto-download",
                     subtitle = "Download in background",
@@ -153,6 +153,18 @@ fun SettingsScreen(
                         PixelSwitch(
                             checked = s.autoDownloadOnWifi,
                             onCheckedChange = { on -> vm.updateSettings { it.copy(autoDownloadOnWifi = on) } },
+                        )
+                    },
+                )
+                SettingRow(
+                    i = 3, n = 4,
+                    icon = Sym.Shield, iconColor = cs.tertiary,
+                    title = "Usage Analytics",
+                    subtitle = "Share platform, country & model stats",
+                    trailing = {
+                        PixelSwitch(
+                            checked = s.telemetryEnabled,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(telemetryEnabled = on) } },
                         )
                     },
                 )
