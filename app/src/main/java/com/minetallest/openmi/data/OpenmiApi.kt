@@ -63,7 +63,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         val endpoint = "${BuildConfig.SUPABASE_URL.trim().removeSuffix("/")}/functions/v1/track"
         val req = Request.Builder()
             .url(endpoint)
-            .header("Content-Type", "application/json")
+            .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
             .post(body.toRequestBody(jsonMedia))
             .build()
         val response = executeJson(
@@ -117,11 +117,11 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             val endpoint = "${BuildConfig.SUPABASE_URL.trim().removeSuffix("/")}/functions/v1/track"
             val reqBuilder = Request.Builder()
                 .url(endpoint)
-                .header("Content-Type", "application/json")
+                .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
                 .post(body.toRequestBody(jsonMedia))
             val token = accessToken?.trim().orEmpty()
             if (token.isNotEmpty() && token.count { it == '.' } == 2) {
-                reqBuilder.header("Authorization", "Bearer $token")
+                reqBuilder.safeHeader(SafeHttpHeaders.AUTHORIZATION, "Bearer $token")
             }
             val client = http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
             client.newCall(reqBuilder.build()).execute().use { /* best effort */ }
@@ -137,8 +137,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }.toString()
         val req = Request.Builder()
             .url("$baseUrl/auth/v1/token?grant_type=password")
-            .header("apikey", apiKey)
-            .header("Content-Type", "application/json")
+            .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+            .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
             .post(body.toRequestBody(jsonMedia))
             .build()
         val obj = executeJson(req).jsonObject
@@ -156,8 +156,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             }.toString()
             val req = Request.Builder()
                 .url("$baseUrl/auth/v1/signup")
-                .header("apikey", apiKey)
-                .header("Content-Type", "application/json")
+                .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+                .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
                 .post(body.toRequestBody(jsonMedia))
                 .build()
             val obj = executeJson(req).jsonObject
@@ -173,8 +173,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }.toString()
         val req = Request.Builder()
             .url("$baseUrl/auth/v1/token?grant_type=refresh_token")
-            .header("apikey", apiKey)
-            .header("Content-Type", "application/json")
+            .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+            .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
             .post(body.toRequestBody(jsonMedia))
             .build()
         val obj = executeJson(req).jsonObject
@@ -184,8 +184,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
     suspend fun fetchCurrentUser(accessToken: String): AuthSession = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url("$baseUrl/auth/v1/user")
-            .header("apikey", apiKey)
-            .header("Authorization", "Bearer $accessToken")
+            .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+            .safeHeader(SafeHttpHeaders.AUTHORIZATION, "Bearer $accessToken")
             .get()
             .build()
         val userObj = executeJson(req).jsonObject
@@ -197,8 +197,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             if (accessToken.isBlank()) return@runCatching
             val req = Request.Builder()
                 .url("$baseUrl/auth/v1/logout?scope=local")
-                .header("apikey", apiKey)
-                .header("Authorization", "Bearer $accessToken")
+                .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+                .safeHeader(SafeHttpHeaders.AUTHORIZATION, "Bearer $accessToken")
                 .post("{}".toRequestBody(jsonMedia))
                 .build()
             http.newCall(req).execute().use { /* best-effort server-side token revocation */ }
@@ -282,7 +282,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             if (!password.isNullOrBlank()) put("password", password)
         }.toString()
         val req = authedRequest("$baseUrl/auth/v1/user", accessToken)
-            .header("Content-Type", "application/json")
+            .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
             .put(body.toRequestBody(jsonMedia))
             .build()
         val userObj = executeJson(req).jsonObject
@@ -296,8 +296,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }.toString()
         val req = Request.Builder()
             .url("$baseUrl/auth/v1/token?grant_type=pkce")
-            .header("apikey", apiKey)
-            .header("Content-Type", "application/json")
+            .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+            .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
             .post(body.toRequestBody(jsonMedia))
             .build()
         val obj = executeJson(req).jsonObject
@@ -322,7 +322,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 })
             }.toString()
             val req = authedRequest("$baseUrl/auth/v1/user", accessToken)
-                .header("Content-Type", "application/json")
+                .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
                 .put(body.toRequestBody(jsonMedia))
                 .build()
             http.newCall(req).execute().use { /* best-effort signup platform tracking */ }
@@ -494,7 +494,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         runCatching {
             val req = Request.Builder()
                 .url("$baseUrl/functions/v1/cli-auth/config")
-                .header("apikey", apiKey)
+                .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
                 .get()
                 .build()
             val obj = executeJson(req).jsonObject
@@ -664,7 +664,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("notification_id", notificationId)
         }.toString()
         val req = authedRequest("$baseUrl/rest/v1/user_notification_reads", accessToken)
-            .header("Prefer", "resolution=ignore-duplicates,return=minimal")
+            .safeHeader(SafeHttpHeaders.PREFER, "resolution=ignore-duplicates,return=minimal")
             .post(body.toRequestBody(jsonMedia))
             .build()
         runCatching { executeJson(req) }
@@ -787,9 +787,9 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
 
         while (currentCoroutineContext().isActive) {
             val reqBuilder = authedRequest("$baseUrl/functions/v1/chat", accessToken)
-                .header("Accept", "text/event-stream")
+                .safeHeader(SafeHttpHeaders.ACCEPT, "text/event-stream")
             queueTicket?.takeIf { it.isNotBlank() }?.let { ticket ->
-                reqBuilder.header("X-Openmi-Queue-Ticket", ticket)
+                reqBuilder.safeHeader(SafeHttpHeaders.X_OPENMI_QUEUE_TICKET, ticket)
             }
             val req = reqBuilder
                 .post(payload.toRequestBody(jsonMedia))
@@ -826,7 +826,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                         )
                         if (isTransient429 && rateLimitAttempt < maxRateLimitRetries) {
                             rateLimitAttempt++
-                            val retryHdr = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                            val retryHdr = resp.header(SafeHttpHeaders.RETRY_AFTER)?.trim()?.toLongOrNull()
                             val retryBody = errObj?.get("retry_after")?.jsonPrimitive?.longOrNull
                             val maxWait = if (code == "rate_limited_tpm") 65L else 20L
                             val waitSecs = (retryHdr ?: retryBody ?: (3L * rateLimitAttempt)).coerceIn(1L, maxWait)
@@ -1067,7 +1067,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
     private fun adminRequest(accessToken: String, passphrase: String, payload: JsonObject): Request {
         val builder = authedRequest("$baseUrl/functions/v1/mobile-admin", accessToken)
         if (passphrase.isNotBlank()) {
-            builder.header("X-Openmi-Admin-Passphrase", passphrase.trim())
+            builder.safeHeader(SafeHttpHeaders.X_OPENMI_ADMIN_PASSPHRASE, passphrase.trim())
         }
         return builder.post(payload.toString().toRequestBody(jsonMedia)).build()
     }
@@ -1392,8 +1392,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
     private fun authedRequest(url: String, accessToken: String): Request.Builder =
         Request.Builder()
             .url(url)
-            .header("apikey", apiKey)
-            .header("Authorization", "Bearer $accessToken")
+            .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+            .safeHeader(SafeHttpHeaders.AUTHORIZATION, "Bearer $accessToken")
 
     private fun executeJson(req: Request, client: OkHttpClient = http): JsonElement {
         client.newCall(req).execute().use { resp ->

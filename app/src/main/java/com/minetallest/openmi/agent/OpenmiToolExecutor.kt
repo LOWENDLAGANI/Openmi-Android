@@ -4,6 +4,8 @@ import com.minetallest.openmi.browser.BrowserController
 import com.minetallest.openmi.browser.BrowserTool
 import com.minetallest.openmi.data.AppSettings
 import com.minetallest.openmi.data.OpenmiApi
+import com.minetallest.openmi.data.SafeHttpHeaders
+import com.minetallest.openmi.data.safeHeader
 import com.minetallest.openmi.data.TodoItem
 import com.minetallest.openmi.termux.OpenmiPaths
 import com.minetallest.openmi.termux.OpenmiShellEngine
@@ -836,7 +838,7 @@ class OpenmiToolExecutor(
             return ToolExecutionOutput("Error: $urlError", exitCode = 1)
         }
         val maxChars = (args["max_chars"]?.jsonPrimitive?.intOrNull ?: 16384).coerceIn(500, 16384)
-        val req = Request.Builder().url(url).header("User-Agent", "Openmi-Android/1.0").get().build()
+        val req = Request.Builder().url(url).safeHeader(SafeHttpHeaders.USER_AGENT, "Openmi-Android/1.0").get().build()
         webFetchHttp.newCall(req).execute().use { resp ->
             if (resp.isRedirect || resp.code in 300..399) {
                 return ToolExecutionOutput(

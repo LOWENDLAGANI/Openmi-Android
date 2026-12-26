@@ -9,6 +9,8 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.minetallest.openmi.BuildConfig
+import com.minetallest.openmi.data.SafeHttpHeaders
+import com.minetallest.openmi.data.safeHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -156,8 +158,8 @@ class OpenmiUpdater(private val context: Context) {
         val url = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
         val req = Request.Builder()
             .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", userAgent())
+            .safeHeader(SafeHttpHeaders.ACCEPT, "application/vnd.github+json")
+            .safeHeader(SafeHttpHeaders.USER_AGENT, userAgent())
             .build()
 
         val dto = http.newCall(req).execute().use { resp ->
@@ -198,8 +200,8 @@ class OpenmiUpdater(private val context: Context) {
         val latestUrl = "https://github.com/$repo/releases/latest"
         val req = Request.Builder()
             .url(latestUrl)
-            .header("Accept", "text/html")
-            .header("User-Agent", userAgent())
+            .safeHeader(SafeHttpHeaders.ACCEPT, "text/html")
+            .safeHeader(SafeHttpHeaders.USER_AGENT, userAgent())
             .build()
 
         // `/releases/latest` redirects to `/releases/tag/<tag>` without using the rate-limited API.
@@ -270,7 +272,7 @@ class OpenmiUpdater(private val context: Context) {
     private fun fetchTextOrNull(url: String): String? {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", userAgent())
+            .safeHeader(SafeHttpHeaders.USER_AGENT, userAgent())
             .build()
         return runCatching {
             http.newCall(req).execute().use { resp ->
@@ -305,7 +307,7 @@ class OpenmiUpdater(private val context: Context) {
 
             val req = Request.Builder()
                 .url(release.apkUrl)
-                .header("User-Agent", "Openmi-Android/${BuildConfig.VERSION_NAME}")
+                .safeHeader(SafeHttpHeaders.USER_AGENT, "Openmi-Android/${BuildConfig.VERSION_NAME}")
                 .build()
 
             http.newCall(req).execute().use { resp ->
@@ -415,7 +417,7 @@ class OpenmiUpdater(private val context: Context) {
             val fetched = runCatching {
                 val req = Request.Builder()
                     .url(shaAsset.browserDownloadUrl)
-                    .header("User-Agent", "Openmi-Android/${BuildConfig.VERSION_NAME}")
+                    .safeHeader(SafeHttpHeaders.USER_AGENT, "Openmi-Android/${BuildConfig.VERSION_NAME}")
                     .build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) null else resp.body.string()

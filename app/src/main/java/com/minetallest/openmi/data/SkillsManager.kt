@@ -384,12 +384,12 @@ class SkillsStore(private val storageFile: File) {
             while (true) {
                 val req = Request.Builder()
                     .url(currentUrl)
-                    .header("User-Agent", "Openmi-Android/1.7.0")
+                    .safeHeader(SafeHttpHeaders.USER_AGENT, "Openmi-Android/1.7.0")
                     .get()
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (resp.isRedirect) {
-                        val loc = resp.header("Location")
+                        val loc = resp.header(SafeHttpHeaders.LOCATION)
                             ?: error("Redirect missing Location header")
                         if (!loc.startsWith("https://", ignoreCase = true)) {
                             error("Blocked redirect to non-HTTPS URL: $loc")

@@ -1594,7 +1594,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else if (!lastError.isNullOrBlank()) {
                 haptic(H.ERROR)
-                showErrorToast(lastError, "chat response")
+                showErrorToast(lastError, "chat attachments")
             }
             if (uris.size > remaining) {
                 showToast("Attached $remaining item(s) (max ${ChatAttachmentStore.MAX_ATTACHMENTS_PER_MESSAGE} per message).")
@@ -2108,7 +2108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeInfo?.ultraOnly == true || activeInfo?.paidOnly == true -> "paid"
             else -> "free_pool"
         }
-        val isFirstMessage = conversations.value.sumOf { c -> c.messages.count { it.role == ChatRole.USER } } <= 1
+        val isFirstMessage = conversations.value.sumOf { c -> c.messages.count { it.role == "user" } } <= 1
         if (isFirstMessage) {
             trackAnalytics("first_message_sent", modelId = modelId, modelTier = modelTier)
         }

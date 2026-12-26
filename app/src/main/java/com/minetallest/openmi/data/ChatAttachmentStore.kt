@@ -30,8 +30,26 @@ object ChatAttachmentStore {
     const val MAX_ATTACHMENTS_PER_MESSAGE = 6
     const val MAX_IMAGE_DIMENSION_PX = 1600
     const val MAX_IMAGE_BYTES = 1_500_000 // ~2.0 MB base64, safely under free-tier 2.8M char cap
-    const val MAX_FILE_BYTES = 5L * 1024L * 1024L // 5 MB
+    const val MAX_FILE_BYTES = 100L * 1024L * 1024L // 100 MB
     const val MAX_INLINE_TEXT_CHARS = 48_000
+
+    internal fun formatAttachmentLimit(maxBytes: Long): String {
+        val effective = if (maxBytes > 0L) maxBytes else MAX_FILE_BYTES
+        return formatFileSize(effective)
+    }
+
+    internal fun buildFileTooLargeError(
+        displayName: String,
+        declaredSize: Long = -1L,
+        maxBytes: Long = MAX_FILE_BYTES,
+    ): String {
+        val limitLabel = formatAttachmentLimit(maxBytes)
+        return if (declaredSize > 0L) {
+            "$displayName (${formatFileSize(declaredSize)}) exceeds the $limitLabel limit."
+        } else {
+            "$displayName exceeds the $limitLabel limit."
+        }
+    }
 
     private val IMAGE_EXTENSIONS = setOf(
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif",
@@ -75,12 +93,11 @@ object ChatAttachmentStore {
             if (isImage) {
                 prepareImageFromUri(context, uri, displayName)
             } else {
-                if (declaredSize > MAX_FILE_BYTES) {
-                    error("$displayName exceeds the ${formatFileSize(MAX_FILE_BYTES)} limit.")
+                val effectiveLimit = MAX_FILE_BYTES.coerceAtLeast(1L)
+                if (declaredSize > effectiveLimit) {
+                    error(buildFileTooLargeError(displayName, declaredSize, effectiveLimit))
                 }
-                val bytes = readBytesWithLimit(context, uri, MAX_FILE_BYTES)
-                    ?: error("Could not read $displayName")
-                saveFileAttachment(context, displayName, mime, bytes)
+                saveFileAttachmentFromUri(context, uri, displayName, mime, effectiveLimit)
             }
         }
     }
@@ -239,33 +256,66 @@ object ChatAttachmentStore {
         return last
     }
 
-    private fun saveFileAttachment(
+    private fun saveFileAttachmentFromUri(
         context: Context,
+        uri: Uri,
         displayName: String,
         mimeType: String,
-        bytes: ByteArray,
+        maxBytes: Long,
     ): ChatAttachment {
         val id = UUID.randomUUID().toString()
         val ext = displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(12)
         val storedName = if (ext.isNotBlank()) "$id.$ext" else id
         val destFile = File(attachmentsDir(context), storedName)
-        destFile.writeBytes(bytes)
 
-        val isText = isLikelyTextFile(displayName, mimeType, bytes)
-        val fullText = if (isText) bytes.toString(Charsets.UTF_8) else ""
-        val truncated = fullText.length > MAX_INLINE_TEXT_CHARS
-        val preview = if (truncated) fullText.take(MAX_INLINE_TEXT_CHARS) else fullText
+        val (writtenBytes, sampleBytes) = try {
+            copyUriToFileWithLimit(context, uri, destFile, displayName, maxBytes)
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
+        }
+
+        val isText = isLikelyTextFile(displayName, mimeType, sampleBytes)
+        val (preview, truncated) = if (isText) {
+            readTextPreviewBounded(destFile, MAX_INLINE_TEXT_CHARS)
+        } else {
+            "" to false
+        }
 
         return ChatAttachment(
             id = id,
             kind = "file",
             displayName = displayName,
             mimeType = mimeType,
-            sizeBytes = bytes.size.toLong(),
+            sizeBytes = writtenBytes,
             localPath = destFile.absolutePath,
             textPreview = preview,
             truncated = truncated,
         )
+    }
+
+    internal fun readTextPreviewBounded(file: File, maxChars: Int): Pair<String, Boolean> {
+        val cap = maxChars.coerceAtLeast(0)
+        if (cap == 0) return "" to (file.length() > 0L)
+        file.bufferedReader(Charsets.UTF_8).use { reader ->
+            val buf = CharArray(minOf(cap + 1, 8192))
+            val sb = StringBuilder(minOf(cap, 8192))
+            var truncated = false
+            while (true) {
+                val remaining = (cap + 1) - sb.length
+                if (remaining <= 0) break
+                val read = reader.read(buf, 0, minOf(buf.size, remaining))
+                if (read <= 0) break
+                if (sb.length + read > cap) {
+                    val keep = cap - sb.length
+                    if (keep > 0) sb.append(buf, 0, keep)
+                    truncated = true
+                    break
+                }
+                sb.append(buf, 0, read)
+            }
+            return sb.toString() to truncated
+        }
     }
 
     fun isLikelyTextFile(displayName: String, mimeType: String, sampleBytes: ByteArray): Boolean {
@@ -410,22 +460,37 @@ object ChatAttachmentStore {
         return name to size
     }
 
-    private fun readBytesWithLimit(context: Context, uri: Uri, maxBytes: Long): ByteArray? {
-        return context.contentResolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0L
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                total += read
-                if (total > maxBytes) {
-                    error("File exceeds the ${formatFileSize(maxBytes)} limit.")
+    private fun copyUriToFileWithLimit(
+        context: Context,
+        uri: Uri,
+        destFile: File,
+        displayName: String,
+        maxBytes: Long,
+    ): Pair<Long, ByteArray> {
+        val effectiveLimit = if (maxBytes > 0L) maxBytes else MAX_FILE_BYTES
+        val input = context.contentResolver.openInputStream(uri)
+            ?: error("Could not read $displayName")
+        val sampleOut = ByteArrayOutputStream(4096)
+        var total = 0L
+        input.use { stream ->
+            destFile.outputStream().use { out ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > effectiveLimit) {
+                        error(buildFileTooLargeError(displayName, maxBytes = effectiveLimit))
+                    }
+                    out.write(buf, 0, read)
+                    val sampleRemaining = 4096 - sampleOut.size()
+                    if (sampleRemaining > 0) {
+                        sampleOut.write(buf, 0, minOf(read, sampleRemaining))
+                    }
                 }
-                out.write(buf, 0, read)
             }
-            out.toByteArray()
         }
+        return total to sampleOut.toByteArray()
     }
 
     internal fun escapeXmlAttr(value: String): String = buildString(value.length) {

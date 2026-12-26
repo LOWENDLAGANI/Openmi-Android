@@ -1,5 +1,8 @@
 package com.minetallest.openmi.agent
 
+import com.minetallest.openmi.data.SafeHttpHeaders
+import com.minetallest.openmi.data.safeHeader
+import com.minetallest.openmi.data.safeHeaders
 import com.minetallest.openmi.termux.OpenmiPaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -430,25 +433,25 @@ class McpManager(
 
         val builder = Request.Builder()
             .url(url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream")
+            .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
+            .safeHeader(SafeHttpHeaders.ACCEPT, "application/json, text/event-stream")
             .post(bodyStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
 
-        entry.headers.forEach { (k, v) -> builder.header(k, v) }
+        builder.safeHeaders(entry.headers)
         val token = entry.authToken?.trim().orEmpty()
-        if (token.isNotEmpty() && entry.headers.keys.none { it.equals("authorization", ignoreCase = true) }) {
-            builder.header("Authorization", "Bearer $token")
+        if (token.isNotEmpty() && entry.headers.keys.none { it.equals(SafeHttpHeaders.AUTHORIZATION, ignoreCase = true) }) {
+            builder.safeHeader(SafeHttpHeaders.AUTHORIZATION, "Bearer $token")
         }
-        httpSessions[serverName]?.let { builder.header("Mcp-Session-Id", it) }
+        httpSessions[serverName]?.let { builder.safeHeader(SafeHttpHeaders.MCP_SESSION_ID, it) }
 
         httpClient.newCall(builder.build()).execute().use { resp ->
             if (resp.code == 401 || resp.code == 403) {
                 error("Authentication required (HTTP ${resp.code}). Add a bearer token in MCP settings.")
             }
             if (!resp.isSuccessful) error("HTTP ${resp.code} from $url")
-            resp.header("Mcp-Session-Id")?.let { httpSessions[serverName] = it }
+            resp.header(SafeHttpHeaders.MCP_SESSION_ID)?.let { httpSessions[serverName] = it }
             val text = resp.body?.string().orEmpty()
-            val contentType = resp.header("Content-Type").orEmpty().lowercase()
+            val contentType = resp.header(SafeHttpHeaders.CONTENT_TYPE).orEmpty().lowercase()
             val msgObj = if (contentType.contains("text/event-stream") || text.trimStart().startsWith("data:")) {
                 var last: JsonObject? = null
                 text.lines().forEach { line ->

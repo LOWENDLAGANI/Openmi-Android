@@ -3,6 +3,8 @@ package com.minetallest.openmi.termux
 import android.content.Context
 import android.system.Os
 import com.minetallest.openmi.BuildConfig
+import com.minetallest.openmi.data.SafeHttpHeaders
+import com.minetallest.openmi.data.safeHeader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -427,8 +429,8 @@ class OpenmiBootstrapManager(
             val fromApi = runCatching {
                 val req = Request.Builder()
                     .url(apiUrl)
-                    .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "Openmi-Android")
+                    .safeHeader(SafeHttpHeaders.ACCEPT, "application/vnd.github+json")
+                    .safeHeader(SafeHttpHeaders.USER_AGENT, "Openmi-Android")
                     .get()
                     .build()
                 http.newCall(req).execute().use { resp ->
