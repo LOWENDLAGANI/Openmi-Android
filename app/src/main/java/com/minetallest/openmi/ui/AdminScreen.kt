@@ -1636,6 +1636,9 @@ private fun AdminSystemTab(vm: MainViewModel) {
     var maintenanceMessage by remember(base) { mutableStateOf(base.maintenanceMessage) }
     var minAppVersion by remember(base) { mutableStateOf(base.minAppVersion) }
     var forceUpdate by remember(base) { mutableStateOf(base.forceUpdate) }
+    var minCliVersion by remember(base) { mutableStateOf(base.minCliVersion) }
+    var cliForceUpdate by remember(base) { mutableStateOf(base.cliForceUpdate) }
+    var versionBlockMessage by remember(base) { mutableStateOf(base.versionBlockMessage) }
     var signupsEnabled by remember(base) { mutableStateOf(base.signupsEnabled) }
     var byokEnabled by remember(base) { mutableStateOf(base.byokEnabled) }
     var linuxTerminalEnabled by remember(base) { mutableStateOf(base.linuxTerminalEnabled) }
@@ -1645,7 +1648,7 @@ private fun AdminSystemTab(vm: MainViewModel) {
     SectionTitle("Maintenance & Version Control", subtitle = "Gate outdated clients or pause the app during upgrades")
 
     SettingRow(
-        i = 0, n = 2,
+        i = 0, n = 3,
         icon = Sym.Build,
         iconColor = if (maintenanceMode) Caution else cs.onSurfaceVariant,
         title = "Maintenance Mode",
@@ -1653,12 +1656,20 @@ private fun AdminSystemTab(vm: MainViewModel) {
         trailing = { Switch(checked = maintenanceMode, onCheckedChange = { maintenanceMode = it }) },
     )
     SettingRow(
-        i = 1, n = 2,
+        i = 1, n = 3,
         icon = Sym.Warning,
         iconColor = if (forceUpdate) cs.error else cs.onSurfaceVariant,
-        title = "Force App Update",
-        subtitle = "Require users below minimum version to update",
+        title = "Force Android Update",
+        subtitle = "Block Android builds below minimum version (and legacy builds)",
         trailing = { Switch(checked = forceUpdate, onCheckedChange = { forceUpdate = it }) },
+    )
+    SettingRow(
+        i = 2, n = 3,
+        icon = Sym.Terminal,
+        iconColor = if (cliForceUpdate) cs.error else cs.onSurfaceVariant,
+        title = "Force CLI Update",
+        subtitle = "Block CLI builds below minimum version (and legacy builds)",
+        trailing = { Switch(checked = cliForceUpdate, onCheckedChange = { cliForceUpdate = it }) },
     )
 
     OutlinedTextField(
@@ -1673,8 +1684,25 @@ private fun AdminSystemTab(vm: MainViewModel) {
     OutlinedTextField(
         value = minAppVersion,
         onValueChange = { minAppVersion = it },
-        label = { Text("Minimum App Version (e.g. 1.3.4)") },
+        label = { Text("Minimum Android Version (e.g. 2.0.4)") },
         singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = minCliVersion,
+        onValueChange = { minCliVersion = it },
+        label = { Text("Minimum CLI Version (e.g. 2.7.2)") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = versionBlockMessage,
+        onValueChange = { versionBlockMessage = it },
+        label = { Text("Custom Version Block Message (optional)") },
+        minLines = 2,
+        maxLines = 3,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth(),
     )
@@ -1754,6 +1782,9 @@ private fun AdminSystemTab(vm: MainViewModel) {
                     put("maintenance_message", maintenanceMessage.trim())
                     put("min_app_version", minAppVersion.trim())
                     put("force_update", forceUpdate)
+                    put("min_cli_version", minCliVersion.trim())
+                    put("cli_force_update", cliForceUpdate)
+                    put("version_block_message", versionBlockMessage.trim())
                     put("signups_enabled", signupsEnabled)
                     put("byok_enabled", byokEnabled)
                     put("linux_terminal_enabled", linuxTerminalEnabled)

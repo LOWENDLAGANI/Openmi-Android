@@ -124,6 +124,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showRemoteControlsSheet by mutableStateOf(false)
     var pendingPairDeepLink by mutableStateOf<String?>(null)
     var liveViewFocusAgent by mutableStateOf<String?>(null)
+    var versionBlock by mutableStateOf<ClientVersionStatus?>(null)
+    var versionCheckBusy by mutableStateOf(false)
 
     fun openBrowserSheet() {
         haptic(H.LIGHT)
@@ -385,6 +387,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        api.onVersionBlocked = { blocked ->
+            viewModelScope.launch {
+                versionBlock = blocked
+                checkForUpdates(manual = false)
+            }
+        }
+        checkClientVersionRequirement()
         refreshFxRates()
         if (session.value.isSignedIn) {
             agentController.consumePendingAccountRefresh()
@@ -399,6 +408,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (session.value.isSignedIn) {
                     runCatching { syncUserNotifications(validAccessToken()) }
                 }
+            }
+        }
+    }
+
+    fun checkClientVersionRequirement(manual: Boolean = false) {
+        if (versionCheckBusy) return
+        viewModelScope.launch {
+            versionCheckBusy = true
+            try {
+                val status = api.checkClientVersion()
+                if (status != null && !status.allowed) {
+                    versionBlock = status
+                    checkForUpdates(manual = false)
+                } else if (status != null && status.allowed) {
+                    versionBlock = null
+                    if (manual) showToast("Version verified — you're good to go")
+                } else if (manual) {
+                    showToast("Unable to verify version right now")
+                }
+            } finally {
+                versionCheckBusy = false
             }
         }
     }

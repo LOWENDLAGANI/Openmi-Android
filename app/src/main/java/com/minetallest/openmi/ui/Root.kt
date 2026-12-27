@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -49,6 +50,7 @@ import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.agent.PendingCommandApproval
 import com.minetallest.openmi.agent.PendingUserQuestion
 import com.minetallest.openmi.data.AI_PROVIDER_PRESETS
+import com.minetallest.openmi.data.ClientVersionStatus
 import com.minetallest.openmi.data.DEFAULT_FREE_API_PRESETS
 import com.minetallest.openmi.data.FreeApiPreset
 import com.minetallest.openmi.data.LinkedIdentity
@@ -304,6 +306,14 @@ fun OpenmiRoot(
                                 )
                             }
 
+                            vm.versionBlock?.let { blocked ->
+                                VersionBlockedScreen(
+                                    status = blocked,
+                                    vm = vm,
+                                    android = android,
+                                )
+                            }
+
                             SnackbarHost(
                                 hostState = vm.snackbar,
                                 modifier = Modifier
@@ -315,6 +325,168 @@ fun OpenmiRoot(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VersionBlockedScreen(
+    status: ClientVersionStatus,
+    vm: MainViewModel,
+    android: AndroidBridge,
+) {
+    val cs = MaterialTheme.colorScheme
+    val updateState by vm.updateState.collectAsState()
+    val installed = BuildConfig.VERSION_NAME
+    val minVer = status.minVersion.trim().removePrefix("v").removePrefix("V")
+    val downloadUrl = status.downloadUrl.ifBlank { "https://www.openmi.space/download" }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = cs.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 32.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = cs.errorContainer,
+                modifier = Modifier.size(72.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Sym.Warning,
+                        contentDescription = "Update required",
+                        tint = cs.onErrorContainer,
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            Text(
+                text = "Update Required",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = cs.onSurface,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                text = status.message.ifBlank {
+                    "This version of Openmi Android is no longer supported. Please update to continue."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(Modifier.height(20.dp))
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = cs.surfaceContainerHigh,
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Installed version", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        Text("v$installed", style = MaterialTheme.typography.labelLarge, color = cs.error)
+                    }
+                    if (minVer.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Minimum required", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text("v$minVer", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+
+            when (val st = updateState) {
+                is UpdateState.ReadyToInstall -> {
+                    Button(
+                        onClick = { android.installApk(st.apkFile) },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Install Openmi ${st.release.versionTag}")
+                    }
+                }
+                is UpdateState.Downloading -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { st.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "Downloading ${st.release.versionTag}… ${(st.progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+                is UpdateState.Available -> {
+                    Button(
+                        onClick = { vm.downloadUpdate(st.release) },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Download Update (${st.release.versionTag})")
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = { android.openUrl(downloadUrl) },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Download Latest Version")
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = { vm.checkClientVersionRequirement(manual = true) },
+                enabled = !vm.versionCheckBusy,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(if (vm.versionCheckBusy) "Checking…" else "Check Again")
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            TextButton(onClick = { android.openUrl(downloadUrl) }) {
+                Text("Open Download Page")
             }
         }
     }

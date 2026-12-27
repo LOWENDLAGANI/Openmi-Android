@@ -630,12 +630,27 @@ data class AdminModelEntry(
 }
 
 @Serializable
+data class ClientVersionStatus(
+    val allowed: Boolean = true,
+    val platform: String = "android",
+    @SerialName("current_version") val currentVersion: String = "",
+    @SerialName("min_version") val minVersion: String = "",
+    @SerialName("force_update") val forceUpdate: Boolean = false,
+    val reason: String = "ok",
+    @SerialName("download_url") val downloadUrl: String = "https://www.openmi.space/download",
+    val message: String = "",
+)
+
+@Serializable
 data class AdminAppSettings(
     @SerialName("ai_enabled") val aiEnabled: Boolean = true,
     @SerialName("maintenance_mode") val maintenanceMode: Boolean = false,
     @SerialName("maintenance_message") val maintenanceMessage: String = "",
     @SerialName("min_app_version") val minAppVersion: String = "",
     @SerialName("force_update") val forceUpdate: Boolean = false,
+    @SerialName("min_cli_version") val minCliVersion: String = "",
+    @SerialName("cli_force_update") val cliForceUpdate: Boolean = false,
+    @SerialName("version_block_message") val versionBlockMessage: String = "",
     @SerialName("signups_enabled") val signupsEnabled: Boolean = true,
     @SerialName("byok_enabled") val byokEnabled: Boolean = true,
     @SerialName("linux_terminal_enabled") val linuxTerminalEnabled: Boolean = true,

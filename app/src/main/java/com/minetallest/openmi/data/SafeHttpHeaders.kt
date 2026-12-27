@@ -55,6 +55,16 @@ object SafeHttpHeaders {
         88, 45, 79, 112, 101, 110, 109, 105, 45, 65, 100, 109, 105, 110, 45, 80, 97, 115, 115, 112, 104, 114, 97, 115, 101,
     )
 
+    // "X-Openmi-Client"
+    val X_OPENMI_CLIENT: String = ascii(
+        88, 45, 79, 112, 101, 110, 109, 105, 45, 67, 108, 105, 101, 110, 116,
+    )
+
+    // "X-Openmi-Version"
+    val X_OPENMI_VERSION: String = ascii(
+        88, 45, 79, 112, 101, 110, 109, 105, 45, 86, 101, 114, 115, 105, 111, 110,
+    )
+
     /**
      * Returns true iff [name] is non-empty and every character is printable non-whitespace ASCII
      * (`0x21..0x7E`), matching OkHttp's `Headers.checkName` constraint.

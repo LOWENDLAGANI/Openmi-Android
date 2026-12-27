@@ -33,10 +33,29 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         coerceInputValues = true
     }
 
+    @Volatile
+    var onVersionBlocked: ((ClientVersionStatus) -> Unit)? = null
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val original = chain.request()
+            val reqUrl = original.url.toString()
+            val configuredBase = baseUrl
+            val isOpenmiCloud = reqUrl.startsWith(configuredBase, ignoreCase = true) ||
+                reqUrl.startsWith(BuildConfig.SUPABASE_URL.trim().removeSuffix("/"), ignoreCase = true)
+            if (!isOpenmiCloud) {
+                chain.proceed(original)
+            } else {
+                val updated = original.newBuilder()
+                    .safeHeader(SafeHttpHeaders.X_OPENMI_CLIENT, "android")
+                    .safeHeader(SafeHttpHeaders.X_OPENMI_VERSION, BuildConfig.VERSION_NAME)
+                    .build()
+                chain.proceed(updated)
+            }
+        }
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -502,6 +521,45 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }.getOrDefault(false)
     }
 
+    suspend fun checkClientVersion(): ClientVersionStatus? = withContext(Dispatchers.IO) {
+        val ver = BuildConfig.VERSION_NAME.trim()
+        // 1. Primary: public client-version Edge Function
+        val edgeResult = runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/functions/v1/client-version?platform=android&version=${Uri.encode(ver)}")
+                .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body.string()
+                if (raw.isBlank()) return@use null
+                json.decodeFromString(ClientVersionStatus.serializer(), raw)
+            }
+        }.getOrNull()
+        if (edgeResult != null) return@withContext edgeResult
+
+        // 2. Fallback: public SQL RPC check_client_version (works even if Edge Function isn't deployed yet)
+        runCatching {
+            val payload = buildJsonObject {
+                put("p_platform", "android")
+                put("p_version", ver)
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/rest/v1/rpc/check_client_version")
+                .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+                .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body.string()
+                if (raw.isBlank()) return@use null
+                json.decodeFromString(ClientVersionStatus.serializer(), raw)
+            }
+        }.getOrNull()
+    }
+
     suspend fun fetchLiveFxRatesMyr(): Map<String, Double>? = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
@@ -815,6 +873,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                         val msg = (detail?.get("message") as? JsonPrimitive)?.contentOrNull
                             ?: (errObj?.get("message") as? JsonPrimitive)?.contentOrNull
                             ?: errText.take(300).ifBlank { "Request failed (${resp.code})" }
+                        notifyIfVersionBlocked(resp.code, code, errObj, msg)
                         val isTransient429 = resp.code == 429 && code in setOf(
                             "rate_limited_burst",
                             "rate_limited_rpm",
@@ -1255,6 +1314,9 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("maintenance_message", settings.maintenanceMessage)
             put("min_app_version", settings.minAppVersion)
             put("force_update", settings.forceUpdate)
+            put("min_cli_version", settings.minCliVersion)
+            put("cli_force_update", settings.cliForceUpdate)
+            put("version_block_message", settings.versionBlockMessage)
             put("signups_enabled", settings.signupsEnabled)
             put("byok_enabled", settings.byokEnabled)
             put("linux_terminal_enabled", settings.linuxTerminalEnabled)
@@ -1395,6 +1457,28 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
             .safeHeader(SafeHttpHeaders.AUTHORIZATION, "Bearer $accessToken")
 
+    private fun notifyIfVersionBlocked(
+        statusCode: Int,
+        errorCode: String,
+        obj: JsonObject?,
+        fallbackMessage: String,
+    ) {
+        if (statusCode != 426 && errorCode != "version_outdated") return
+        val status = ClientVersionStatus(
+            allowed = false,
+            platform = obj?.get("platform")?.jsonPrimitive?.contentOrNull ?: "android",
+            currentVersion = obj?.get("current_version")?.jsonPrimitive?.contentOrNull
+                ?.ifBlank { BuildConfig.VERSION_NAME } ?: BuildConfig.VERSION_NAME,
+            minVersion = obj?.get("min_version")?.jsonPrimitive?.contentOrNull ?: "",
+            forceUpdate = true,
+            reason = obj?.get("code")?.jsonPrimitive?.contentOrNull ?: "version_outdated",
+            downloadUrl = obj?.get("download_url")?.jsonPrimitive?.contentOrNull
+                ?.ifBlank { "https://www.openmi.space/download" } ?: "https://www.openmi.space/download",
+            message = fallbackMessage,
+        )
+        onVersionBlocked?.invoke(status)
+    }
+
     private fun executeJson(req: Request, client: OkHttpClient = http): JsonElement {
         client.newCall(req).execute().use { resp ->
             val raw = resp.body.string()
@@ -1407,6 +1491,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                     ?: obj?.get("msg")?.jsonPrimitive?.contentOrNull
                     ?: obj?.get("error_description")?.jsonPrimitive?.contentOrNull
                     ?: raw.take(300).ifBlank { "HTTP ${resp.code}" }
+                notifyIfVersionBlocked(resp.code, code, obj, msg)
                 throw ApiException(resp.code, code, msg)
             }
             if (raw.isBlank()) return JsonObject(emptyMap())
