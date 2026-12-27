@@ -55,6 +55,8 @@ data class AppSettings(
     val telemetryEnabled: Boolean = true,
     /** ID of the currently active paired remote PC, or blank when controlling this phone locally. */
     val activeRemoteComputerId: String = "",
+    /** Normalized app version name for which the user last dismissed the What's New popup. */
+    val lastSeenWhatsNewVersion: String = "",
 )
 
 @Serializable

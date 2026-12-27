@@ -58,6 +58,7 @@ import com.minetallest.openmi.data.ModelInfo
 import com.minetallest.openmi.data.OpenmiNotifications
 import com.minetallest.openmi.data.REASONING_EFFORT_OPTIONS
 import com.minetallest.openmi.data.ReceiptFileDraft
+import com.minetallest.openmi.data.WhatsNewCatalog
 import com.minetallest.openmi.data.formatTokenBalance
 import com.minetallest.openmi.data.formatTokens
 import com.minetallest.openmi.data.normalizeReasoningEffort
@@ -145,6 +146,16 @@ fun OpenmiRoot(
                                 needsLinuxSetup -> 1
                                 else -> 2
                             }
+                            LaunchedEffect(rootStage, vm.versionBlock, s.lastSeenWhatsNewVersion) {
+                                if (
+                                    rootStage == 2 &&
+                                    vm.versionBlock == null &&
+                                    !vm.showWhatsNewSheet &&
+                                    WhatsNewCatalog.shouldShowWhatsNew(BuildConfig.VERSION_NAME, s.lastSeenWhatsNewVersion)
+                                ) {
+                                    vm.showWhatsNewSheet = true
+                                }
+                            }
                             AnimatedContent(
                                 targetState = rootStage,
                                 transitionSpec = { (fadeIn(fx) + scaleIn(fx, 0.96f)) togetherWith fadeOut(fast) },
@@ -166,6 +177,12 @@ fun OpenmiRoot(
                             }
                             if (vm.showUpdateSheet) {
                                 UpdateDetailsSheet(vm = vm, android = android, onDismiss = { vm.showUpdateSheet = false })
+                            }
+                            if (vm.showWhatsNewSheet) {
+                                WhatsNewSheet(
+                                    onOpenUrl = android.openUrl,
+                                    onDismiss = { vm.dismissWhatsNew() },
+                                )
                             }
                             if (vm.showAccountSheet) {
                                 AccountQuickSheet(vm = vm, android = android, onDismiss = { vm.showAccountSheet = false })

@@ -176,7 +176,14 @@ fun AboutScreen(
         Column(Modifier.fillMaxWidth().reveal(3)) {
             SectionTitle("Account")
             SettingRow(
-                i = 0, n = 3,
+                i = 0, n = 4,
+                icon = Sym.NewReleases, iconColor = cs.tertiary,
+                title = "What's New",
+                subtitle = "Release highlights for v${BuildConfig.VERSION_NAME}",
+                onClick = { vm.openWhatsNew() },
+            )
+            SettingRow(
+                i = 1, n = 4,
                 icon = Sym.Settings, iconColor = cs.primary,
                 title = "Settings",
                 subtitle = "Theme, dock, fonts & Linux",
@@ -186,14 +193,14 @@ fun AboutScreen(
                 },
             )
             SettingRow(
-                i = 1, n = 3,
+                i = 2, n = 4,
                 icon = Sym.AccountBalanceWallet, iconColor = Safe,
                 title = "Tokens & Plans",
                 subtitle = "${formatTokenBalance(vm.credits.totalAvailableUnits)} · ${vm.credits.plan.uppercase()}",
                 onClick = { vm.overlay = OverlayScreen.PLANS },
             )
             SettingRow(
-                i = 2, n = 3,
+                i = 3, n = 4,
                 icon = Sym.Person, iconColor = cs.secondary,
                 title = session.email.ifBlank { "Account" },
                 subtitle = "Tap to sync",

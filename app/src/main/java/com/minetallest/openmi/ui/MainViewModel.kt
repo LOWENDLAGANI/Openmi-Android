@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.OpenmiApp
 import com.minetallest.openmi.agent.PendingCommandApproval
 import com.minetallest.openmi.agent.PendingUserQuestion
@@ -109,6 +110,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showBindAccountSheet by mutableStateOf(false)
     var showLinuxSetup by mutableStateOf(false)
     var showUpdateSheet by mutableStateOf(false)
+    var showWhatsNewSheet by mutableStateOf(false)
     var showAccountSheet by mutableStateOf(false)
     var showSearchSheet by mutableStateOf(false)
     var showDiffDialog by mutableStateOf(false)
@@ -126,6 +128,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var liveViewFocusAgent by mutableStateOf<String?>(null)
     var versionBlock by mutableStateOf<ClientVersionStatus?>(null)
     var versionCheckBusy by mutableStateOf(false)
+
+    fun openWhatsNew() {
+        haptic(H.LIGHT)
+        showWhatsNewSheet = true
+    }
+
+    fun dismissWhatsNew() {
+        showWhatsNewSheet = false
+        val normalized = WhatsNewCatalog.normalizeVersion(BuildConfig.VERSION_NAME)
+        if (normalized.isNotBlank() && settings.value.lastSeenWhatsNewVersion != normalized) {
+            store.updateSettings { it.copy(lastSeenWhatsNewVersion = normalized) }
+        }
+    }
 
     fun openBrowserSheet() {
         haptic(H.LIGHT)
@@ -631,6 +646,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (showSearchSheet) { showSearchSheet = false; return true }
         if (showAccountSheet) { showAccountSheet = false; return true }
         if (showUpdateSheet) { showUpdateSheet = false; return true }
+        if (showWhatsNewSheet) { dismissWhatsNew(); return true }
         if (showPaletteMaker) { showPaletteMaker = false; return true }
         if (showHistorySheet) { showHistorySheet = false; return true }
         if (showEffortSheet) { showEffortSheet = false; return true }
