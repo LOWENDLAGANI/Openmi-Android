@@ -103,6 +103,8 @@ data class CreditStatus(
     @SerialName("daily_token_limit") val dailyTokenLimit: Long = 0,
     @SerialName("free_starter_quota") val freeStarterQuota: Long = 2_000_000,
     @SerialName("starter_quota_granted") val starterQuotaGranted: Boolean = false,
+    @SerialName("starter_quota_status") val starterQuotaStatus: String = "unclaimed",
+    @SerialName("starter_quota_denied_reason") val starterQuotaDeniedReason: String? = null,
     @SerialName("pass_quota_remaining") val passQuotaRemaining: Long = 0,
     @SerialName("pass_quota_total") val passQuotaTotal: Long = 0,
     @SerialName("quota_wallet") val quotaWallet: Long = 0,
