@@ -423,6 +423,28 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         json.decodeFromJsonElement(CreditStatus.serializer(), executeJson(req))
     }
 
+    suspend fun claimStarterQuota(accessToken: String, deviceId: String): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("platform", "android")
+            put("device_id", deviceId)
+        }.toString()
+        val req = authedRequest("$baseUrl/functions/v1/claim-starter", accessToken)
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val parsed = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            if (resp.isSuccessful || resp.code == 403) {
+                parsed ?: buildJsonObject { put("status", if (resp.isSuccessful) "granted" else "denied") }
+            } else {
+                val msg = parsed?.get("message")?.jsonPrimitive?.contentOrNull
+                    ?: parsed?.get("error")?.jsonPrimitive?.contentOrNull
+                    ?: "HTTP ${resp.code}"
+                throw ApiException(resp.code, msg)
+            }
+        }
+    }
+
     suspend fun convertCoinsToPass(accessToken: String, planId: String): JsonObject = withContext(Dispatchers.IO) {
         val body = buildJsonObject { put("plan_id", planId) }.toString()
         val req = authedRequest("$baseUrl/functions/v1/credits", accessToken)

@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
+import java.security.MessageDigest
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -1028,6 +1030,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun validAccessToken(): String = agentController.validAccessToken()
 
+    private val starterClaimAttemptedUsers = mutableSetOf<String>()
+
+    private fun computeAndroidDeviceId(): String {
+        val ctx = getApplication<Application>()
+        val rawAndroidId = runCatching {
+            Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull().orEmpty().trim()
+        val seed = if (rawAndroidId.length >= 8) {
+            "openmi-android-v1:$rawAndroidId"
+        } else {
+            val prefs = ctx.getSharedPreferences("openmi_device_id", Context.MODE_PRIVATE)
+            val saved = prefs.getString("fallback_id", null).orEmpty().trim()
+            val id = if (saved.length >= 16) saved else UUID.randomUUID().toString().also {
+                prefs.edit().putString("fallback_id", it).apply()
+            }
+            "openmi-android-v1:$id"
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return "android:$hex"
+    }
+
+    private suspend fun autoClaimStarterIfEligible(token: String, fetched: CreditStatus): CreditStatus {
+        if (fetched.starterQuotaGranted || fetched.starterQuotaStatus != "unclaimed") return fetched
+        val userKey = session.value.userId.ifBlank { session.value.email }
+        if (userKey.isBlank() || !starterClaimAttemptedUsers.add(userKey)) return fetched
+
+        val result = runCatching { api.claimStarterQuota(token, computeAndroidDeviceId()) }.getOrNull()
+            ?: return fetched
+        val status = runCatching { result["status"]?.jsonPrimitive?.content }.getOrNull().orEmpty()
+        return when (status) {
+            "granted", "already_granted" -> {
+                val grantedUnits = runCatching { result["granted_units"]?.jsonPrimitive?.content?.toLongOrNull() }.getOrNull() ?: 0L
+                val newWallet = runCatching { result["quota_wallet"]?.jsonPrimitive?.content?.toLongOrNull() }.getOrNull()
+                    ?: (fetched.quotaWallet + grantedUnits)
+                if (grantedUnits > 0L) {
+                    showToast("Welcome! ${"%,d".format(grantedUnits)} free starter tokens added to your account.")
+                }
+                fetched.copy(
+                    quotaWallet = newWallet,
+                    starterQuotaGranted = true,
+                    starterQuotaStatus = "granted",
+                    starterQuotaDeniedReason = null,
+                )
+            }
+            "denied" -> {
+                val reason = runCatching { result["reason"]?.jsonPrimitive?.content }.getOrNull()
+                fetched.copy(
+                    starterQuotaStatus = "denied",
+                    starterQuotaDeniedReason = reason,
+                )
+            }
+            else -> fetched
+        }
+    }
+
     fun refreshAccountData() {
         if (!session.value.isSignedIn) return
         viewModelScope.launch {
@@ -1035,7 +1093,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val token = validAccessToken()
                 launch {
-                    runCatching { api.fetchCredits(token) }.onSuccess { credits = it }
+                    runCatching { api.fetchCredits(token) }.onSuccess { fetched ->
+                        credits = fetched
+                        val updated = autoClaimStarterIfEligible(token, fetched)
+                        if (updated != fetched) credits = updated
+                    }
                 }
                 launch {
                     runCatching { api.fetchModels(token) }.onSuccess { list ->
