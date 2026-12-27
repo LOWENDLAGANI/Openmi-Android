@@ -530,11 +530,10 @@ fun ChatScreen(
                         TwoLineMenuIcon(tint = cs.onSurface)
                     }
 
-                    // Inline Brand + Model selector (or Active Chat Title + Model subtitle)
+                    // Brand (or active chat title); model selector lives in the composer pills
                     Row(
                         Modifier
                             .weight(1f)
-                            .springClick(Pill) { vm.showModelSheet = true }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -548,50 +547,14 @@ fun ChatScreen(
                                 color = cs.onSurface,
                                 maxLines = 1,
                             )
-                            Spacer(Modifier.width(6.dp))
+                        } else {
                             Text(
-                                text = activeModelLabel,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 18.sp,
-                                ),
-                                color = cs.onSurfaceVariant,
+                                text = activeConv?.title?.takeIf { it.isNotBlank() } ?: "Openmi",
+                                style = MaterialTheme.typography.titleMediumEmphasized,
+                                color = cs.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
                             )
-                            Spacer(Modifier.width(2.dp))
-                            Icon(
-                                Sym.ExpandMore,
-                                contentDescription = "Model",
-                                tint = cs.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            Column(Modifier.weight(1f, fill = false)) {
-                                Text(
-                                    text = activeConv?.title?.takeIf { it.isNotBlank() } ?: "Openmi",
-                                    style = MaterialTheme.typography.titleMediumEmphasized,
-                                    color = cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = activeModelLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Icon(
-                                        Sym.ExpandMore,
-                                        contentDescription = "Model",
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
                         }
                     }
 
@@ -968,6 +931,33 @@ fun ChatScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.widthIn(max = 136.dp),
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { vm.haptic(H.SELECTION); vm.showModelSheet = true },
+                            shape = Pill,
+                            color = pillBg,
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    activeModelLabel,
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 120.dp),
+                                )
+                                Icon(
+                                    Sym.ExpandMore,
+                                    contentDescription = "Model",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                         }
