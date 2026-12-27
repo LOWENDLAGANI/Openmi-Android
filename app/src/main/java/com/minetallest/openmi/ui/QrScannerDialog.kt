@@ -246,7 +246,7 @@ fun QrScannerDialog(
                 color = Color.Black.copy(alpha = 0.72f),
             ) {
                 Text(
-                    cameraError ?: "Run `openmi pair` or `/pair` on your computer and point the camera at the QR code.",
+                    cameraError ?: "Run `openmi remote` on your computer and scan the QR code.",
                     color = if (cameraError != null) Color(0xFFFFB4AB) else Color.White.copy(alpha = 0.92f),
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,

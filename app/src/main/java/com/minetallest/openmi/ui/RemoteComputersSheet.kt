@@ -1,26 +1,21 @@
 package com.minetallest.openmi.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.remote.PairedComputer
@@ -229,12 +224,6 @@ fun RemoteComputersSheet(
 
     var showScanner by remember { mutableStateOf(false) }
     var pairLinkInput by remember { mutableStateOf("") }
-    var showManualSection by remember { mutableStateOf(false) }
-    var manualUrl by remember { mutableStateOf("") }
-    var manualCode by remember { mutableStateOf("") }
-    var manualPassword by remember { mutableStateOf("") }
-    var manualName by remember { mutableStateOf("") }
-    var showSetupGuide by remember { mutableStateOf(computers.isEmpty()) }
     var pairingBusy by remember { mutableStateOf(false) }
     var pairingError by remember { mutableStateOf<String?>(null) }
     var editingComputer by remember { mutableStateOf<PairedComputer?>(null) }
@@ -266,25 +255,17 @@ fun RemoteComputersSheet(
         scope.launch {
             pairingBusy = true
             pairingError = null
-            vm.remoteController.pairComputer(
-                rawQrOrLink = rawInput,
-                manualUrl = manualUrl,
-                manualCode = manualCode,
-                manualPassword = manualPassword,
-                customName = manualName,
-            ).onSuccess { pc ->
-                vm.haptic(H.SUCCESS)
-                vm.showToast("Connected to ${pc.name}")
-                pairLinkInput = ""
-                manualUrl = ""
-                manualCode = ""
-                manualPassword = ""
-                manualName = ""
-                onDismiss()
-            }.onFailure { err ->
-                vm.haptic(H.ERROR)
-                pairingError = err.message ?: "Could not pair with computer"
-            }
+            vm.remoteController.pairComputer(rawQrOrLink = rawInput)
+                .onSuccess { pc ->
+                    vm.haptic(H.SUCCESS)
+                    vm.showToast("Connected to ${pc.name}")
+                    pairLinkInput = ""
+                    onDismiss()
+                }
+                .onFailure { err ->
+                    vm.haptic(H.ERROR)
+                    pairingError = err.message ?: "Could not pair with computer"
+                }
             pairingBusy = false
         }
     }
@@ -302,30 +283,13 @@ fun RemoteComputersSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Remote Control", style = MaterialTheme.typography.titleLargeEmphasized)
-                    Text(
-                        "Direct peer-to-peer control of Openmi CLI · Zero cloud quota",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-                FilledTonalButton(
-                    onClick = {
-                        vm.haptic(H.LIGHT)
-                        showScanner = true
-                    },
-                    enabled = !pairingBusy,
-                ) {
-                    Icon(Sym.QrCode2, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Scan QR")
-                }
+            Column {
+                Text("Remote Control", style = MaterialTheme.typography.titleLargeEmphasized)
+                Text(
+                    "Control your PC's Openmi CLI directly from your phone",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
             }
 
             // Target selector: This Phone
@@ -393,7 +357,7 @@ fun RemoteComputersSheet(
                             connState == RemoteConnectionState.CONNECTED -> "Connected · ${pc.displayUrl}"
                             connState == RemoteConnectionState.CONNECTING -> "Connecting…"
                             connState == RemoteConnectionState.RECONNECTING -> "Reconnecting…"
-                            connState == RemoteConnectionState.ERROR -> connError ?: "Auth/connection error"
+                            connState == RemoteConnectionState.ERROR -> connError ?: "Connection error"
                             else -> pc.displayUrl
                         }
                         val dotColor = when {
@@ -463,7 +427,7 @@ fun RemoteComputersSheet(
                                     )
                                 }
                                 IconButton(onClick = { editingComputer = pc }) {
-                                    Icon(Sym.Edit, "Edit URLs", modifier = Modifier.size(18.dp))
+                                    Icon(Sym.Edit, "Edit", modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(
                                     onClick = {
@@ -481,17 +445,64 @@ fun RemoteComputersSheet(
 
             HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
 
-            // Pair New Computer
+            // One-command setup
             Text(
-                "Pair a Computer",
+                "Connect a Computer",
                 style = MaterialTheme.typography.labelLarge,
                 color = cs.onSurfaceVariant,
             )
 
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = cs.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "1. Run this command on your computer:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    CliCommandTip(
+                        title = "One-command setup (starts encrypted tunnel + auto-start)",
+                        command = "openmi remote",
+                        onCopy = {
+                            clipboard.setText(AnnotatedString(it))
+                            vm.showToast("Copied `openmi remote`")
+                        },
+                    )
+                }
+            }
+
+            // Primary action: Scan QR Code
+            Button(
+                onClick = {
+                    vm.haptic(H.MEDIUM)
+                    showScanner = true
+                },
+                enabled = !pairingBusy,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                if (pairingBusy) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = cs.onPrimary)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Connecting…")
+                } else {
+                    Icon(Sym.QrCode2, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan QR Code", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+
+            // Secondary fallback: Paste URL
             OutlinedTextField(
                 value = pairLinkInput,
                 onValueChange = { pairLinkInput = it; pairingError = null },
-                label = { Text("Pairing link or QR payload") },
+                label = { Text("Or paste pairing URL") },
                 placeholder = { Text("https://.../auth/connect/...") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -511,76 +522,15 @@ fun RemoteComputersSheet(
                 },
             )
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
+            if (pairLinkInput.isNotBlank()) {
+                FilledTonalButton(
                     onClick = { submitPairing() },
-                    enabled = !pairingBusy && (pairLinkInput.isNotBlank() || manualUrl.isNotBlank()),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (pairingBusy) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = cs.onPrimary)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(if (pairingBusy) "Pairing…" else "Pair & Connect")
-                }
-                OutlinedButton(
-                    onClick = { showManualSection = !showManualSection },
-                ) {
-                    Text(if (showManualSection) "Hide Manual" else "Static URL")
-                }
-            }
-
-            AnimatedVisibility(visible = showManualSection) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = cs.surfaceContainerHigh,
+                    enabled = !pairingBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
-                        Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            "Static URL (Tailscale, Cloudflare Tunnel, or LAN)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        OutlinedTextField(
-                            value = manualUrl,
-                            onValueChange = { manualUrl = it; pairingError = null },
-                            label = { Text("Server URL") },
-                            placeholder = { Text("https://my-pc.tailnet.ts.net:49374") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = manualCode,
-                            onValueChange = { manualCode = it; pairingError = null },
-                            label = { Text("One-time pairing code (from `openmi pair`)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = manualPassword,
-                            onValueChange = { manualPassword = it; pairingError = null },
-                            label = { Text("Or server password (`openmi service get password`)") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = manualName,
-                            onValueChange = { manualName = it },
-                            label = { Text("Computer name (optional)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    Icon(Sym.Link, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (pairingBusy) "Connecting…" else "Connect via URL")
                 }
             }
 
@@ -601,78 +551,6 @@ fun RemoteComputersSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onErrorContainer,
                         )
-                    }
-                }
-            }
-
-            // Collapsible PC CLI Setup Cheat Sheet
-            Surface(
-                onClick = { showSetupGuide = !showSetupGuide },
-                shape = RoundedCornerShape(16.dp),
-                color = cs.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Sym.Terminal, null, tint = cs.primary, modifier = Modifier.size(18.dp))
-                            Text(
-                                "Computer CLI Setup Commands",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Icon(
-                            if (showSetupGuide) Sym.ExpandLess else Sym.ExpandMore,
-                            null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    AnimatedVisibility(visible = showSetupGuide) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CliCommandTip(
-                                title = "1. Auto-start on PC boot",
-                                command = "openmi service install",
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(it))
-                                    vm.showToast("Copied command")
-                                },
-                            )
-                            CliCommandTip(
-                                title = "2a. Static URL (Tailscale / Cloudflare)",
-                                command = "openmi service set url https://your-pc.tailnet.ts.net:49374",
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(it))
-                                    vm.showToast("Copied command")
-                                },
-                            )
-                            CliCommandTip(
-                                title = "2b. Or pair over same Wi-Fi (LAN)",
-                                command = "openmi service set hostname 0.0.0.0 && openmi pair",
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(it))
-                                    vm.showToast("Copied command")
-                                },
-                            )
-                            CliCommandTip(
-                                title = "2c. Or pair over internet (encrypted tunnel)",
-                                command = "openmi pair --remote",
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(it))
-                                    vm.showToast("Copied command")
-                                },
-                            )
-                        }
                     }
                 }
             }

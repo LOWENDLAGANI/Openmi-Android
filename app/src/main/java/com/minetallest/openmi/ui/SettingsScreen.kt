@@ -114,7 +114,7 @@ fun SettingsScreen(
                     title = if (activeRemotePc != null) "Connected: ${activeRemotePc!!.name}" else "Pair & Control Computer",
                     subtitle = when {
                         activeRemotePc != null -> "${remoteConnState.name.lowercase().replaceFirstChar { it.uppercase() }} · ${activeRemotePc!!.displayUrl}"
-                        pairedComputers.isEmpty() -> "Scan QR or enter static URL to control Openmi CLI"
+                        pairedComputers.isEmpty() -> "Run `openmi remote` on your PC, then scan QR or paste URL"
                         else -> "${pairedComputers.size} paired computer(s) saved · Tap to connect"
                     },
                     onClick = {
