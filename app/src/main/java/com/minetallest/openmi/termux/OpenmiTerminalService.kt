@@ -52,6 +52,10 @@ class OpenmiTerminalService : Service() {
     private var agentConversationId: String? = null
     private var devPackInstalling: Boolean = false
     private var devPackStatusText: String = ""
+    private var remotePcName: String? = null
+    private var remoteConnected: Boolean = false
+    private var remoteBusy: Boolean = false
+    private var remoteNeedsAttention: Boolean = false
 
     private val _sessions = MutableStateFlow<List<TerminalSession>>(emptyList())
     val sessions: StateFlow<List<TerminalSession>> = _sessions.asStateFlow()
@@ -175,8 +179,38 @@ class OpenmiTerminalService : Service() {
                     updateNotification()
                 }
             }
+            serviceScope.launch {
+                combine(
+                    app.remoteController.activeComputer,
+                    app.remoteController.connectionState,
+                    app.remoteController.isSessionBusy,
+                    app.remoteController.pendingPermissions,
+                    app.remoteController.pendingForms,
+                ) { pc, connState, busy, perms, forms ->
+                    RemoteNotifState(
+                        pcName = pc?.name,
+                        connected = connState == com.minetallest.openmi.remote.RemoteConnectionState.CONNECTED,
+                        busy = busy,
+                        needsAttention = perms.isNotEmpty() || forms.isNotEmpty(),
+                    )
+                }.collect { st ->
+                    remotePcName = st.pcName
+                    remoteConnected = st.connected
+                    remoteBusy = st.busy
+                    remoteNeedsAttention = st.needsAttention
+                    syncWakeLock()
+                    updateNotification()
+                }
+            }
         }
     }
+
+    private data class RemoteNotifState(
+        val pcName: String?,
+        val connected: Boolean,
+        val busy: Boolean,
+        val needsAttention: Boolean,
+    )
 
     private data class AgentNotifState(
         val running: Boolean,
@@ -277,7 +311,7 @@ class OpenmiTerminalService : Service() {
     }
 
     private fun syncWakeLock() {
-        if (userKeepAwake || agentRunning || devPackInstalling) acquireWakeLock() else releaseWakeLock()
+        if (userKeepAwake || agentRunning || devPackInstalling || remoteBusy) acquireWakeLock() else releaseWakeLock()
     }
 
     private fun acquireWakeLock() {
@@ -341,10 +375,15 @@ class OpenmiTerminalService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val pc = remotePcName
         val title = when {
             agentNeedsApproval -> "Openmi AI · Approval Needed"
             agentNeedsAnswer -> "Openmi AI · Question"
             agentRunning -> "Openmi AI · Running"
+            pc != null && remoteNeedsAttention -> "Remote: $pc · Action Needed"
+            pc != null && remoteBusy -> "Remote: $pc · Running"
+            pc != null && remoteConnected -> "Remote: $pc · Connected"
+            pc != null -> "Remote: $pc · Reconnecting…"
             else -> "Openmi Linux"
         }
         val shellText = if (sessionCount <= 1) "1 active shell session" else "$sessionCount active shell sessions"
@@ -352,6 +391,14 @@ class OpenmiTerminalService : Service() {
             agentRunning -> {
                 val status = agentStatusText.ifBlank { "Working in background…" }
                 if (sessionCount > 0) "$status · $shellText" else status
+            }
+            pc != null -> {
+                when {
+                    remoteNeedsAttention -> "Tap to respond to your computer's prompt"
+                    remoteBusy -> "Streaming session updates directly from $pc"
+                    remoteConnected -> "Peer-to-peer remote control active"
+                    else -> "Waiting for $pc to come back online…"
+                }
             }
             devPackInstalling -> devPackStatusText.ifBlank { "Installing AI Dev Pack in background…" }
             else -> shellText

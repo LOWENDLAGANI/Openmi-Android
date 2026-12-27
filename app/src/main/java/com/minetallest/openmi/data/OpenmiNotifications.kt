@@ -188,6 +188,95 @@ object OpenmiNotifications {
         runCatching { nm.cancel(AGENT_QUESTION_NOTIF_ID) }
     }
 
+    fun showRemoteApprovalNeeded(
+        context: Context,
+        pcName: String,
+        action: String,
+        summary: String,
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val tapIntent = Intent(context, OpenmiActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getActivity(context, REMOTE_APPROVAL_NOTIF_ID, tapIntent, piFlags)
+
+        val body = "$action · ${summary.take(140)}"
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_openmi)
+            .setContentTitle("$pcName needs approval")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching { nm.notify(REMOTE_APPROVAL_NOTIF_ID, notif) }
+    }
+
+    fun showRemoteQuestionNeeded(
+        context: Context,
+        pcName: String,
+        title: String,
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val tapIntent = Intent(context, OpenmiActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getActivity(context, REMOTE_QUESTION_NOTIF_ID, tapIntent, piFlags)
+
+        val body = title.ifBlank { "Tap to answer your computer's prompt." }
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_openmi)
+            .setContentTitle("$pcName is asking for input")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching { nm.notify(REMOTE_QUESTION_NOTIF_ID, notif) }
+    }
+
+    fun showRemoteSessionFinished(
+        context: Context,
+        pcName: String,
+        sessionTitle: String,
+        isError: Boolean,
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val tapIntent = Intent(context, OpenmiActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getActivity(context, REMOTE_DONE_NOTIF_ID, tapIntent, piFlags)
+
+        val heading = if (isError) "$pcName paused on an error" else "$pcName finished · ${sessionTitle.take(36)}"
+        val body = if (isError) "Tap to inspect the remote session." else "Tap to view the result on $pcName."
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_openmi)
+            .setContentTitle(heading)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching { nm.notify(REMOTE_DONE_NOTIF_ID, notif) }
+    }
+
     private fun hasNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 33) return true
         return ContextCompat.checkSelfPermission(
@@ -205,4 +294,7 @@ object OpenmiNotifications {
     private const val AGENT_DONE_NOTIF_ID = 4210
     private const val AGENT_APPROVAL_NOTIF_ID = 4211
     private const val AGENT_QUESTION_NOTIF_ID = 4212
+    private const val REMOTE_DONE_NOTIF_ID = 4220
+    private const val REMOTE_APPROVAL_NOTIF_ID = 4221
+    private const val REMOTE_QUESTION_NOTIF_ID = 4222
 }

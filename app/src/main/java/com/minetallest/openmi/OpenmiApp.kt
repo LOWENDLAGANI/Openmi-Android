@@ -10,6 +10,7 @@ import com.minetallest.openmi.data.OpenmiApi
 import com.minetallest.openmi.data.OpenmiNotifications
 import com.minetallest.openmi.data.SettingsStore
 import com.minetallest.openmi.data.SkillsStore
+import com.minetallest.openmi.remote.RemoteCliController
 import com.minetallest.openmi.termux.OpenmiBootstrapManager
 import com.minetallest.openmi.termux.OpenmiPaths
 import com.minetallest.openmi.termux.OpenmiShellEngine
@@ -41,6 +42,8 @@ class OpenmiApp : Application() {
     lateinit var updater: OpenmiUpdater
         private set
     lateinit var agentController: OpenmiAgentController
+        private set
+    lateinit var remoteController: RemoteCliController
         private set
 
     override fun onCreate() {
@@ -89,6 +92,19 @@ class OpenmiApp : Application() {
             },
             cancelQuestionNotification = {
                 OpenmiNotifications.cancelAgentQuestionNotification(this)
+            },
+        )
+        remoteController = RemoteCliController(
+            store = settingsStore,
+            ensureForegroundService = { OpenmiTerminalService.ensureStarted(this) },
+            notifyApprovalNeeded = { pcName, action, summary ->
+                OpenmiNotifications.showRemoteApprovalNeeded(this, pcName, action, summary)
+            },
+            notifyQuestionNeeded = { pcName, title ->
+                OpenmiNotifications.showRemoteQuestionNeeded(this, pcName, title)
+            },
+            notifySessionFinished = { pcName, title, isError ->
+                OpenmiNotifications.showRemoteSessionFinished(this, pcName, title, isError)
             },
         )
     }

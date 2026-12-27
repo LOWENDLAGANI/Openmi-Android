@@ -53,6 +53,8 @@ data class AppSettings(
     val browserAlwaysAllowedDomains: List<String> = emptyList(),
     val selectedCountryCode: String = "", // "" = auto-detect from device; ISO2 = manual override
     val telemetryEnabled: Boolean = true,
+    /** ID of the currently active paired remote PC, or blank when controlling this phone locally. */
+    val activeRemoteComputerId: String = "",
 )
 
 @Serializable

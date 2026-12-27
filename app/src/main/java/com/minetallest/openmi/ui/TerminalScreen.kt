@@ -33,6 +33,11 @@ fun TerminalScreen(
     vm: MainViewModel,
     bottomPadding: Dp = 0.dp,
 ) {
+    val activeRemotePc by vm.remoteController.activeComputer.collectAsState()
+    if (activeRemotePc != null) {
+        RemoteTerminalContent(vm = vm, bottomPadding = bottomPadding)
+        return
+    }
     val cs = MaterialTheme.colorScheme
     val s by vm.settings.collectAsState()
     val bootstrapState by vm.bootstrapState.collectAsState()
@@ -75,6 +80,7 @@ fun TerminalScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                RemoteTargetPill(vm = vm)
                 Row(
                     Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

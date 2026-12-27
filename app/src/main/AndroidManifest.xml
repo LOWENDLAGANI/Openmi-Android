@@ -20,6 +20,8 @@
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:name=".OpenmiApp"
@@ -45,7 +47,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Supabase OAuth PKCE deep link callback, payment deep links & launcher shortcuts -->
+            <!-- Supabase OAuth PKCE deep link callback, payment & remote pairing deep links & launcher shortcuts -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -61,6 +63,9 @@
                     android:scheme="openmi" />
                 <data
                     android:host="receipt"
+                    android:scheme="openmi" />
+                <data
+                    android:host="pair"
                     android:scheme="openmi" />
             </intent-filter>
 

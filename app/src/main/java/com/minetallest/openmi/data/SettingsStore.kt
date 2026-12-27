@@ -48,10 +48,41 @@ class SettingsStore(context: Context) {
     private val _adminPassphrase = MutableStateFlow(loadAdminPassphrase())
     val adminPassphrase: StateFlow<String> = _adminPassphrase.asStateFlow()
 
+    private val _pairedComputers = MutableStateFlow(loadPairedComputers())
+    val pairedComputers: StateFlow<List<com.minetallest.openmi.remote.PairedComputer>> = _pairedComputers.asStateFlow()
+
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
         _settings.value = next
         prefs.edit().putString(KEY_SETTINGS, json.encodeToString(AppSettings.serializer(), next)).apply()
+    }
+
+    @Synchronized
+    fun savePairedComputers(list: List<com.minetallest.openmi.remote.PairedComputer>) {
+        val capped = list.take(20)
+        _pairedComputers.value = capped
+        writeSecret(
+            KEY_PAIRED_COMPUTERS,
+            json.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(com.minetallest.openmi.remote.PairedComputer.serializer()),
+                capped,
+            ),
+        )
+    }
+
+    @Synchronized
+    fun upsertPairedComputer(computer: com.minetallest.openmi.remote.PairedComputer) {
+        val next = listOf(computer) + _pairedComputers.value.filterNot { it.id == computer.id }
+        savePairedComputers(next)
+    }
+
+    @Synchronized
+    fun removePairedComputer(id: String) {
+        val next = _pairedComputers.value.filterNot { it.id == id }
+        savePairedComputers(next)
+        if (_settings.value.activeRemoteComputerId == id) {
+            updateSettings { it.copy(activeRemoteComputerId = "") }
+        }
     }
 
     fun saveSession(session: AuthSession) {
@@ -171,6 +202,16 @@ class SettingsStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    private fun loadPairedComputers(): List<com.minetallest.openmi.remote.PairedComputer> {
+        val encrypted = readSecret(KEY_PAIRED_COMPUTERS) ?: return emptyList()
+        return runCatching {
+            json.decodeFromString(
+                kotlinx.serialization.builtins.ListSerializer(com.minetallest.openmi.remote.PairedComputer.serializer()),
+                encrypted,
+            )
+        }.getOrDefault(emptyList())
+    }
+
     // ==================== Android Keystore AES-256-GCM ====================
 
     private fun getOrCreateMasterKey(): SecretKey {
@@ -238,5 +279,6 @@ class SettingsStore(context: Context) {
         private const val KEY_ADMIN_PASS = "admin_passphrase"
         private const val KEY_PENDING_OAUTH = "pending_oauth_pkce_json"
         private const val KEY_VISITOR_ID = "analytics_visitor_id"
+        private const val KEY_PAIRED_COMPUTERS = "paired_computers_json"
     }
 }

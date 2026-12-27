@@ -69,6 +69,11 @@ fun WorkspaceScreen(
     android: AndroidBridge,
     bottomPadding: Dp,
 ) {
+    val activeRemotePc by vm.remoteController.activeComputer.collectAsState()
+    if (activeRemotePc != null) {
+        RemoteWorkspaceContent(vm = vm, bottomPadding = bottomPadding)
+        return
+    }
     val cs = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
     val s by vm.settings.collectAsState()
@@ -245,6 +250,8 @@ fun WorkspaceScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+
+            RemoteTargetPill(vm = vm)
 
             IconButton(
                 onClick = {

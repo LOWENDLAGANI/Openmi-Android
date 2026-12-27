@@ -107,6 +107,11 @@ fun ChatScreen(
     android: AndroidBridge,
     bottomPadding: Dp = 0.dp,
 ) {
+    val activeRemotePc by vm.remoteController.activeComputer.collectAsState()
+    if (activeRemotePc != null) {
+        RemoteChatContent(vm = vm, android = android, bottomPadding = bottomPadding)
+        return
+    }
     val cs = MaterialTheme.colorScheme
     val s by vm.settings.collectAsState()
     val session by vm.session.collectAsState()
@@ -684,6 +689,9 @@ fun ChatScreen(
                             )
                         }
                     }
+
+                    // Remote Control target switcher pill ("Phone" / paired PC)
+                    RemoteTargetPill(vm = vm)
 
                     // New Chat button
                     Box(

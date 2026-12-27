@@ -101,6 +101,43 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // ==================== Remote Control ====================
+            val pairedComputers by vm.remoteController.pairedComputers.collectAsState()
+            val activeRemotePc by vm.remoteController.activeComputer.collectAsState()
+            val remoteConnState by vm.remoteController.connectionState.collectAsState()
+            Column(Modifier.reveal(0)) {
+                SectionTitle("Remote Control (PC CLI)")
+                SettingRow(
+                    i = 0, n = if (activeRemotePc != null) 2 else 1,
+                    icon = Sym.DesktopWindows,
+                    iconColor = if (activeRemotePc != null) Safe else cs.primary,
+                    title = if (activeRemotePc != null) "Connected: ${activeRemotePc!!.name}" else "Pair & Control Computer",
+                    subtitle = when {
+                        activeRemotePc != null -> "${remoteConnState.name.lowercase().replaceFirstChar { it.uppercase() }} · ${activeRemotePc!!.displayUrl}"
+                        pairedComputers.isEmpty() -> "Scan QR or enter static URL to control Openmi CLI"
+                        else -> "${pairedComputers.size} paired computer(s) saved · Tap to connect"
+                    },
+                    onClick = {
+                        vm.haptic(H.LIGHT)
+                        vm.showRemoteSheet = true
+                    },
+                )
+                if (activeRemotePc != null) {
+                    SettingRow(
+                        i = 1, n = 2,
+                        icon = Sym.Smartphone,
+                        iconColor = cs.secondary,
+                        title = "Switch back to This Phone",
+                        subtitle = "Return Chat, Shell, and Files to local on-device mode",
+                        onClick = {
+                            vm.haptic(H.SELECTION)
+                            vm.remoteController.disconnectToLocal()
+                            vm.showToast("Switched to This Phone")
+                        },
+                    )
+                }
+            }
+
             // ==================== Updates ====================
             Column(Modifier.reveal(0)) {
                 SectionTitle("Updates")

@@ -289,6 +289,7 @@ class OpenmiActivity : ComponentActivity() {
                         "shortcut" -> vm.handleShortcut(data.lastPathSegment.orEmpty())
                         "pay" -> vm.openPayDeepLink(data.getQueryParameter("plan"))
                         "receipt" -> vm.openReceiptDeepLink(data.getQueryParameter("plan"))
+                        "pair" -> vm.handlePairDeepLink(data.toString())
                     }
                 }
             }

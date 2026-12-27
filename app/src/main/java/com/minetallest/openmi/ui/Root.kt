@@ -61,6 +61,7 @@ import com.minetallest.openmi.data.formatTokens
 import com.minetallest.openmi.data.normalizeReasoningEffort
 import com.minetallest.openmi.update.UpdateState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.io.File
 
 /** Native Android OS bridge callbacks provided by OpenmiActivity. */
@@ -222,6 +223,61 @@ fun OpenmiRoot(
                                     onCloseSession = { vm.closeBrowserSession() },
                                     onDismiss = { vm.showBrowserSheet = false },
                                 )
+                            }
+                            if (vm.showRemoteSheet) {
+                                RemoteComputersSheet(
+                                    vm = vm,
+                                    onDismiss = { vm.showRemoteSheet = false },
+                                )
+                            }
+                            if (vm.showRemoteControlsSheet) {
+                                RemotePcControlsSheet(
+                                    vm = vm,
+                                    onRunCommandInChat = { draft ->
+                                        vm.pendingChatDraft = draft
+                                        vm.currentTab = MainTab.CHAT
+                                    },
+                                    onDismiss = { vm.showRemoteControlsSheet = false },
+                                )
+                            }
+                            val remoteScope = rememberCoroutineScope()
+                            val activeRemotePc by vm.remoteController.activeComputer.collectAsState()
+                            val remotePerms by vm.remoteController.pendingPermissions.collectAsState()
+                            val remoteForms by vm.remoteController.pendingForms.collectAsState()
+                            remotePerms.firstOrNull()?.let { pendingPerm ->
+                                RemotePermissionDialog(
+                                    pcName = activeRemotePc?.name ?: "PC",
+                                    request = pendingPerm,
+                                    onReply = { decision, msg ->
+                                        vm.haptic(if (decision == "reject") H.WARNING else H.SUCCESS)
+                                        remoteScope.launch {
+                                            vm.remoteController.replyPermission(pendingPerm, decision, msg)
+                                                .onFailure { vm.showErrorToast(it.message ?: "Reply failed", "remote_perm") }
+                                        }
+                                    },
+                                )
+                            }
+                            if (remotePerms.isEmpty()) {
+                                remoteForms.firstOrNull()?.let { pendingForm ->
+                                    RemoteFormDialog(
+                                        pcName = activeRemotePc?.name ?: "PC",
+                                        form = pendingForm,
+                                        onOpenUrl = android.openUrl,
+                                        onSubmit = { answer ->
+                                            vm.haptic(H.SUCCESS)
+                                            remoteScope.launch {
+                                                vm.remoteController.replyForm(pendingForm, answer)
+                                                    .onFailure { vm.showErrorToast(it.message ?: "Submit failed", "remote_form") }
+                                            }
+                                        },
+                                        onCancel = {
+                                            vm.haptic(H.LIGHT)
+                                            remoteScope.launch {
+                                                vm.remoteController.cancelForm(pendingForm)
+                                            }
+                                        },
+                                    )
+                                }
                             }
                             vm.pendingCommandApproval?.let { pending ->
                                 CommandApprovalDialog(

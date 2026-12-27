@@ -83,6 +83,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val api = app.api
     val updater = app.updater
     val agentController = app.agentController
+    val remoteController = app.remoteController
 
     val settings: StateFlow<AppSettings> = store.settings
     val skills: StateFlow<List<SavedSkill>> = skillsStore.skills
@@ -119,6 +120,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var showAdminUnlockDialog by mutableStateOf(false)
     var showSwarmSheet by mutableStateOf(false)
     var showBrowserSheet by mutableStateOf(false)
+    var showRemoteSheet by mutableStateOf(false)
+    var showRemoteControlsSheet by mutableStateOf(false)
+    var pendingPairDeepLink by mutableStateOf<String?>(null)
     var liveViewFocusAgent by mutableStateOf<String?>(null)
 
     fun openBrowserSheet() {
@@ -1511,6 +1515,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         agentController.onAppForegrounded()
+        remoteController.setAppForeground(true)
         bootstrap.resumeBackgroundDevPackIfNeeded()
         val id = agentController.activeConversationId.value
         if (id.isNotBlank()) activeConversationId = id
@@ -1521,6 +1526,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppBackgrounded() {
         agentController.onAppBackgrounded()
+        remoteController.setAppForeground(false)
+    }
+
+    fun handlePairDeepLink(rawUri: String) {
+        pendingPairDeepLink = rawUri
+        showRemoteSheet = true
     }
 
     fun openConversationFromNotification(convId: String) {
