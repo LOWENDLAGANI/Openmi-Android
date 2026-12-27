@@ -585,32 +585,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun reportError(message: String, context: String = "chat") {
-        val safeMessage = message.take(500)
-        if (safeMessage.isBlank()) return
+    private val reportedErrorKeys = HashSet<String>()
+    private val maxSessionErrorReports = 3
+
+    fun reportError(message: String, context: String = "chat", showNoticeToast: Boolean = true) {
+        val safeMessage = message.trim().take(500)
+        if (!OpenmiApi.isReportableBugError(safeMessage, context)) return
+        val key = safeMessage.lowercase()
+        if (reportedErrorKeys.size >= maxSessionErrorReports || !reportedErrorKeys.add(key)) return
         viewModelScope.launch {
-            try {
-                val notified = api.reportError(safeMessage, context)
-                showToast(
-                    if (notified) "Error report sent. Openmi has been notified."
-                    else "Report saved, but operator email notification was not delivered.",
-                )
-            } catch (err: Exception) {
-                showToast(
-                    "Could not send error report: ${err.message ?: "Network error"}",
-                    ms = 10_000L,
-                    action = "Retry",
-                ) {
-                    reportError(safeMessage, context)
-                }
+            val sent = runCatching { api.reportError(safeMessage, context) }.getOrDefault(false)
+            if (sent && showNoticeToast && snackbar.currentSnackbarData == null) {
+                showToast("Error reported automatically", ms = 2200L)
             }
         }
     }
 
     fun showErrorToast(message: String, context: String = "app") {
-        showToast(message, ms = 10_000L, action = "Report") {
-            reportError(message, context)
-        }
+        showToast(message, ms = 4500L)
+        reportError(message, context, showNoticeToast = false)
     }
 
     fun onLogoTap() {

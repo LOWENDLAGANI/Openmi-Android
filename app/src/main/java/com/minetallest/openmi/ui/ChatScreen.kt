@@ -2487,12 +2487,7 @@ private fun ChatMessageBubble(
                             color = cs.onErrorContainer,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(
-                            onClick = { vm?.reportError(err, "chat response") },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        ) {
-                            Text("Report")
-                        }
+                        ErrorReportAction(err, "chat response")
                     }
                 }
             }

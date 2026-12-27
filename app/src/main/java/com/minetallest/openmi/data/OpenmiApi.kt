@@ -69,6 +69,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             .ifBlank { BuildConfig.SUPABASE_KEY.trim() }
 
     suspend fun reportError(message: String, context: String): Boolean = withContext(Dispatchers.IO) {
+        if (!settingsProvider().telemetryEnabled) return@withContext false
+        if (!isReportableBugError(message, context)) return@withContext false
         val body = buildJsonObject {
             put("event", "error_report")
             put("path", "")
@@ -89,7 +91,9 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             req,
             http.newBuilder().callTimeout(15, TimeUnit.SECONDS).build(),
         ).jsonObject
-        response["notified"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        val ok = response["ok"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        val ignored = response["ignored"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        ok && !ignored
     }
 
     suspend fun trackEvent(
@@ -1582,6 +1586,20 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         internal const val PKCE_TTL_MS: Long = 15 * 60 * 1000L
         internal const val NEW_USER_SIGNUP_WINDOW_MS: Long = 15 * 60 * 1000L
         private const val BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+        private val NON_BUG_ERROR_PATTERNS = listOf(
+            Regex("""\b(quota\s*(exhausted|exceeded|depleted|reached|limit|used|denied)|out of quota|no quota|insufficient\s*(quota|credits?|balance|coins?|tokens?|funds?)|not enough\s*(credits?|coins?|quota|balance)|daily\s*(token\s*)?limit|monthly\s*limit|usage\s*limit|token\s*limit|starter[_\s-]?quota|claim[_\s-]?starter|free\s*tier|paid[_\s-]?only|ultra[_\s-]?only|upgrade\s*(required|to\s+|your\s+plan)|plan\s*(required|limit)|pass\s*expired|subscription\s*expired|payment\s*required|http\s*402)\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(rate[_\s-]?limit(?:ed|ing)?|too many requests|slow[_\s-]?down|queue[_\s-]?timeout|queue wait timed out|concurrency[_\s-]?limit|high traffic|try again in\s+\d|cooldown|http\s*429)\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(not[_\s-]?signed[_\s-]?in|please sign in|sign in to|log in to|login\s*(required|denied|expired)|session\s*(has\s*)?expired|invalid\s*(login|credentials?|email|password|otp|code|token|voucher|discount)|wrong\s*password|incorrect\s*password|email not confirmed|already\s*(registered|exists)|account\s*(already|banned|suspended|disabled|locked)|user\s*banned|banned|suspended|unauthorized|forbidden|access\s*denied|admin access denied|passphrase|oauth[_\s-]?state[_\s-]?expired|data\s*consent|consent\s*required|accept[_\s-]?data[_\s-]?consent|version[_\s-]?outdated|update\s*required|minimum required version|outdated\s*(version|client|app|cli)|device\s*code\s*expired|authorization\s*denied|http\s*(401|403|426))\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(aborted|aborterror|user\s*cancell?ed|cancell?ed\s*by\s*user|request\s*(was\s*)?aborted|rejected\s*by\s*user|permission\s*denied\s*by\s*user|nothing to undo|no assistant messages|leave shell mode|unknown command|doesn't support images|does not support images|enter a valid|enter a url|please enter|is required|required field|must be at least|voucher\s*expired|discount\s*expired|file\s*too\s*large|image\s*too\s*large|payload\s*too\s*large|http\s*413|no internet|offline|you are offline)\b""", RegexOption.IGNORE_CASE),
+        )
+
+        fun isReportableBugError(message: String, context: String = ""): Boolean {
+            val clean = message.trim()
+            if (clean.length < 3) return false
+            val combined = "$context $clean"
+            return NON_BUG_ERROR_PATTERNS.none { it.containsMatchIn(combined) }
+        }
 
         internal fun base64UrlNoPad(bytes: ByteArray): String {
             val out = StringBuilder((bytes.size * 4 + 2) / 3)
