@@ -437,10 +437,11 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             if (resp.isSuccessful || resp.code == 403) {
                 parsed ?: buildJsonObject { put("status", if (resp.isSuccessful) "granted" else "denied") }
             } else {
+                val errCode = parsed?.get("error")?.jsonPrimitive?.contentOrNull ?: "claim_starter_failed"
                 val msg = parsed?.get("message")?.jsonPrimitive?.contentOrNull
                     ?: parsed?.get("error")?.jsonPrimitive?.contentOrNull
                     ?: "HTTP ${resp.code}"
-                throw ApiException(resp.code, msg)
+                throw ApiException(resp.code, errCode, msg)
             }
         }
     }
