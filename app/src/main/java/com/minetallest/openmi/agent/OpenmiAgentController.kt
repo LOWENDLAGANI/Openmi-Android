@@ -3,6 +3,10 @@ package com.minetallest.openmi.agent
 import com.minetallest.openmi.browser.BrowserController
 import com.minetallest.openmi.browser.BrowserTool
 import com.minetallest.openmi.data.ApiException
+import com.minetallest.openmi.data.CHAT_MODE_CHAT
+import com.minetallest.openmi.data.CHAT_MODE_CODE
+import com.minetallest.openmi.data.CHAT_MODE_HISTORY_WINDOW
+import com.minetallest.openmi.data.CHAT_MODE_TEMPERATURE
 import com.minetallest.openmi.data.ChatAttachmentStore
 import com.minetallest.openmi.data.ChatConversation
 import com.minetallest.openmi.data.ChatMessage
@@ -11,6 +15,8 @@ import com.minetallest.openmi.data.OpenmiApi
 import com.minetallest.openmi.data.SettingsStore
 import com.minetallest.openmi.data.TodoItem
 import com.minetallest.openmi.data.ToolExecutionItem
+import com.minetallest.openmi.data.buildCompanionSystemPrompt
+import com.minetallest.openmi.data.normalizeChatMode
 import com.minetallest.openmi.termux.OpenmiPaths
 import com.minetallest.openmi.termux.OpenmiShellEngine
 import kotlinx.coroutines.CancellationException
@@ -173,7 +179,11 @@ class OpenmiAgentController(
      * an unseen background completion, or an already-active conversation from this live process.
      * Only starts a fresh empty chat on a true cold process launch.
      */
-    fun ensureActiveConversation(workspacePath: String = defaultWorkspacePath()): ChatConversation {
+    fun ensureActiveConversation(
+        workspacePath: String = defaultWorkspacePath(),
+        mode: String = normalizeChatMode(store.settings.value.activeChatMode),
+    ): ChatConversation {
+        val normMode = normalizeChatMode(mode)
         val list = store.conversations.value
         val runningId = _runningConversationId.value
         if (runningId != null) {
@@ -192,32 +202,67 @@ class OpenmiAgentController(
         }
         val currentId = _activeConversationId.value
         if (currentId.isNotBlank()) {
-            list.firstOrNull { it.id == currentId }?.let { return it }
+            list.firstOrNull { it.id == currentId && normalizeChatMode(it.mode) == normMode }?.let { return it }
         }
-        val top = list.firstOrNull()
+        val modeConvs = list.filter { normalizeChatMode(it.mode) == normMode }
+        val top = modeConvs.firstOrNull()
         return if (top != null && top.messages.isEmpty()) {
             _activeConversationId.value = top.id
             top
         } else {
-            createNewConversation(workspacePath)
+            createNewConversation(workspacePath = workspacePath, mode = normMode)
         }
     }
 
-    fun activeConversation(workspacePath: String = defaultWorkspacePath()): ChatConversation {
+    fun activeConversation(
+        workspacePath: String = defaultWorkspacePath(),
+        mode: String = normalizeChatMode(store.settings.value.activeChatMode),
+    ): ChatConversation {
+        val normMode = normalizeChatMode(mode)
         val list = store.conversations.value
-        return list.firstOrNull { it.id == _activeConversationId.value }
-            ?: list.firstOrNull()
-            ?: createNewConversation(workspacePath)
+        return list.firstOrNull { it.id == _activeConversationId.value && normalizeChatMode(it.mode) == normMode }
+            ?: list.firstOrNull { normalizeChatMode(it.mode) == normMode }
+            ?: createNewConversation(workspacePath = workspacePath, mode = normMode)
     }
 
-    fun createNewConversation(workspacePath: String = defaultWorkspacePath()): ChatConversation {
+    fun switchMode(
+        mode: String,
+        workspacePath: String = defaultWorkspacePath(),
+    ): ChatConversation {
+        val normMode = normalizeChatMode(mode)
+        val list = store.conversations.value
+        val current = list.firstOrNull { it.id == _activeConversationId.value }
+        if (current != null && normalizeChatMode(current.mode) == normMode) {
+            return current
+        }
+        val existing = list.firstOrNull { normalizeChatMode(it.mode) == normMode }
+        return if (existing != null) {
+            _activeConversationId.value = existing.id
+            existing
+        } else {
+            createNewConversation(workspacePath = workspacePath, mode = normMode)
+        }
+    }
+
+    fun createNewConversation(
+        workspacePath: String = defaultWorkspacePath(),
+        mode: String = normalizeChatMode(store.settings.value.activeChatMode),
+    ): ChatConversation {
         stopAgent()
         unseenBackgroundConvId = null
+        val normMode = normalizeChatMode(mode)
+        val s = store.settings.value
+        val modelId = if (normMode == CHAT_MODE_CHAT) {
+            s.selectedChatModel.ifBlank { s.selectedModel }
+        } else {
+            s.selectedModel
+        }
         val conv = ChatConversation(
             id = UUID.randomUUID().toString(),
             title = "New Chat",
-            modelId = store.settings.value.selectedModel,
-            workspacePath = workspacePath,
+            modelId = modelId,
+            workspacePath = if (normMode == CHAT_MODE_CHAT) "" else workspacePath,
+            mode = normMode,
         )
         store.saveConversations(listOf(conv) + store.conversations.value)
         _activeConversationId.value = conv.id
@@ -237,22 +282,36 @@ class OpenmiAgentController(
     /** Opens a conversation from a notification tap without cancelling an active background run. */
     fun openConversationFromNotification(convId: String) {
         if (convId.isBlank()) return
-        if (store.conversations.value.any { it.id == convId }) {
-            _activeConversationId.value = convId
-            if (unseenBackgroundConvId == convId) unseenBackgroundConvId = null
+        val target = store.conversations.value.firstOrNull { it.id == convId } ?: return
+        val targetMode = normalizeChatMode(target.mode)
+        if (normalizeChatMode(store.settings.value.activeChatMode) != targetMode) {
+            store.updateSettings { it.copy(activeChatMode = targetMode) }
         }
+        _activeConversationId.value = convId
+        if (unseenBackgroundConvId == convId) unseenBackgroundConvId = null
     }
 
-    fun deleteConversation(id: String, workspacePath: String = defaultWorkspacePath()) {
+    fun deleteConversation(
+        id: String,
+        workspacePath: String = defaultWorkspacePath(),
+    ) {
         if (_runningConversationId.value == id) {
             stopAgent()
         }
         if (unseenBackgroundConvId == id) unseenBackgroundConvId = null
+        val deletedMode = store.conversations.value
+            .firstOrNull { it.id == id }
+            ?.let { normalizeChatMode(it.mode) }
+            ?: normalizeChatMode(store.settings.value.activeChatMode)
         val remaining = store.conversations.value.filterNot { it.id == id }
         store.saveConversations(remaining)
         if (_activeConversationId.value == id) {
-            if (remaining.isNotEmpty()) _activeConversationId.value = remaining.first().id
-            else createNewConversation(workspacePath)
+            val sameModeRemaining = remaining.filter { normalizeChatMode(it.mode) == deletedMode }
+            if (sameModeRemaining.isNotEmpty()) {
+                _activeConversationId.value = sameModeRemaining.first().id
+            } else {
+                createNewConversation(workspacePath = workspacePath, mode = deletedMode)
+            }
         }
     }
 
@@ -447,6 +506,208 @@ class OpenmiAgentController(
             }
         }
         agentJob = launchedJob
+    }
+
+    /**
+     * Lightweight, tool-free chat completion for Personal Chat Mode.
+     * Injects the expressive companion system prompt, bumps temperature to 0.85,
+     * and keeps only the last 14 messages in context to save tokens.
+     */
+    fun startChatCompletion(
+        convId: String,
+        modelId: String,
+        supportsVision: Boolean,
+        maxImagesInHistory: Int,
+    ) {
+        if (_isRunning.value) return
+        ensureForegroundService()
+        unseenBackgroundConvId = null
+        _activeConversationId.value = convId
+        _runningConversationId.value = convId
+        _isRunning.value = true
+        _statusText.value = "Replying…"
+
+        lateinit var launchedJob: Job
+        launchedJob = scope.launch {
+            var wasCancelled = false
+            var runError: String? = null
+            try {
+                runError = runChatCompletion(
+                    convId = convId,
+                    modelId = modelId,
+                    supportsVision = supportsVision,
+                    maxImagesInHistory = maxImagesInHistory,
+                )
+            } catch (e: CancellationException) {
+                wasCancelled = true
+                throw e
+            } catch (e: Exception) {
+                runError = e.message ?: "Request failed"
+                val errMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = "assistant",
+                    error = runError,
+                )
+                updateConversation(convId, persist = true) { c -> c.copy(messages = c.messages + errMsg) }
+            } finally {
+                if (agentJob === launchedJob) {
+                    agentJob = null
+                    _runningConversationId.value = null
+                    _isRunning.value = false
+                    _statusText.value = ""
+                }
+                hasPendingAccountRefresh = true
+                _runFinishedEvents.tryEmit(AgentRunFinishedEvent(convId, wasCancelled, runError))
+                if (!wasCancelled && !_isAppInForeground.value) {
+                    unseenBackgroundConvId = convId
+                    val finishedConv = store.conversations.value.firstOrNull { it.id == convId }
+                    val companionName = store.settings.value.companionName.ifBlank { "Mino" }
+                    val title = finishedConv?.title?.ifBlank { companionName } ?: companionName
+                    val lastAssistant = finishedConv?.messages?.lastOrNull { it.role == "assistant" }
+                    val preview = when {
+                        !runError.isNullOrBlank() -> runError
+                        !lastAssistant?.content.isNullOrBlank() -> lastAssistant.content.trim().take(180)
+                        else -> "Replied."
+                    }
+                    notifyBackgroundComplete(convId, title, preview, !runError.isNullOrBlank())
+                }
+            }
+        }
+        agentJob = launchedJob
+    }
+
+    private suspend fun runChatCompletion(
+        convId: String,
+        modelId: String,
+        supportsVision: Boolean,
+        maxImagesInHistory: Int,
+    ): String? {
+        val currentConv = store.conversations.value.firstOrNull { it.id == convId } ?: return null
+        val settings = store.settings.value
+        val sysPrompt = buildCompanionSystemPrompt(
+            companionName = settings.companionName,
+            companionVibe = settings.companionVibe,
+            customInstructions = settings.companionCustomInstructions,
+        )
+
+        val wireMessages = mutableListOf<JsonObject>()
+        wireMessages += buildJsonObject {
+            put("role", "system")
+            put("content", sysPrompt)
+        }
+
+        // Keep only the most recent 14 non-compacted user/assistant messages to stay light on tokens.
+        val recentMsgs = currentConv.messages
+            .filter { !it.compacted && (it.role == "user" || it.role == "assistant") }
+            .takeLast(CHAT_MODE_HISTORY_WINDOW)
+
+        val imageEnabledMsgIds = mutableSetOf<String>()
+        if (supportsVision) {
+            var remainingImages = maxImagesInHistory
+            for (msg in recentMsgs.asReversed()) {
+                if (msg.role != "user") continue
+                val imgCount = msg.attachments.count { it.isImage }
+                if (imgCount > 0 && imgCount <= remainingImages) {
+                    imageEnabledMsgIds += msg.id
+                    remainingImages -= imgCount
+                }
+            }
+        }
+
+        recentMsgs.forEach { msg ->
+            if (msg.role == "user") {
+                val wireMsg = ChatAttachmentStore.buildWireUserMessage(
+                    msg = msg,
+                    includeImages = supportsVision && msg.id in imageEnabledMsgIds,
+                )
+                if (wireMsg != null) wireMessages += wireMsg
+            } else if (msg.role == "assistant" && msg.content.isNotBlank()) {
+                wireMessages += buildJsonObject {
+                    put("role", "assistant")
+                    put("content", msg.content)
+                }
+            }
+        }
+
+        val assistantMsgId = UUID.randomUUID().toString()
+        updateConversation(convId, persist = true) { c ->
+            c.copy(
+                messages = c.messages + ChatMessage(
+                    id = assistantMsgId,
+                    role = "assistant",
+                    isStreaming = true,
+                ),
+            )
+        }
+
+        var streamError: String? = null
+        try {
+            api.streamChat(
+                accessToken = validAccessToken(),
+                model = modelId,
+                messages = wireMessages,
+                reasoningEffort = "auto",
+                allowedTools = emptyList(),
+                extraTools = emptyList(),
+                temperature = CHAT_MODE_TEMPERATURE,
+                mode = CHAT_MODE_CHAT,
+                onEvent = { ev ->
+                    when (ev) {
+                        is ChatStreamEvent.ThinkingDelta -> {
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.withThinkingDelta(ev.text)
+                            }
+                        }
+                        is ChatStreamEvent.TextDelta -> {
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.withTextDelta(ev.text)
+                            }
+                        }
+                        is ChatStreamEvent.Failover -> {
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.copy(failoverNote = ev.message)
+                            }
+                        }
+                        is ChatStreamEvent.QueueStatus -> {
+                            val label = if (ev.position > 0) "Queued #${ev.position} (~${ev.estimatedWaitSec}s)" else "Waiting…"
+                            _statusText.value = label
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.copy(queueNote = label)
+                            }
+                        }
+                        is ChatStreamEvent.QueueHandoff -> {
+                            val label = "Queued #${ev.position} (~${ev.estimatedWaitSec}s)"
+                            _statusText.value = label
+                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                m.copy(queueNote = label)
+                            }
+                        }
+                        is ChatStreamEvent.Done -> {
+                            _turnUsageEvents.tryEmit(ev)
+                        }
+                        is ChatStreamEvent.Error -> {
+                            streamError = ev.message
+                        }
+                        is ChatStreamEvent.ToolCall -> {
+                            // Tool calls are disabled in Chat Mode; ignore any stray emissions.
+                        }
+                    }
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            streamError = e.message ?: "Request failed"
+        }
+
+        updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
+            m.copy(
+                isStreaming = false,
+                queueNote = "",
+                error = streamError ?: m.error,
+            )
+        }
+        return streamError
     }
 
     suspend fun validAccessToken(): String = tokenRefreshMutex.withLock {
@@ -1113,7 +1374,15 @@ class OpenmiAgentController(
         val childExtraTools = if (allowResearcherBrowser) listOf(BrowserTool.toolSchema()) else emptyList()
         val child = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
-                api.streamChat(validAccessToken(), effectiveModel, msgs, reasoningEffort, allowed, childExtraTools, onEvent)
+                api.streamChat(
+                    accessToken = validAccessToken(),
+                    model = effectiveModel,
+                    messages = msgs,
+                    reasoningEffort = reasoningEffort,
+                    allowedTools = allowed,
+                    extraTools = childExtraTools,
+                    onEvent = onEvent,
+                )
             },
             executeTool = { tc, onLive ->
                 toolExecutor.execute(

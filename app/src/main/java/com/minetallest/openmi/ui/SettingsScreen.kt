@@ -26,6 +26,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.data.AppSettings
+import com.minetallest.openmi.data.COMPANION_VIBES
+import com.minetallest.openmi.data.DEFAULT_COMPANION_NAME
+import com.minetallest.openmi.data.normalizeCompanionName
+import com.minetallest.openmi.data.normalizeCompanionVibe
 import com.minetallest.openmi.update.UpdateState
 import java.io.File
 import kotlin.math.roundToInt
@@ -101,6 +105,100 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // ==================== Personal Assistant (Chat Mode) ====================
+            Column(Modifier.reveal(0)) {
+                SectionTitle("Personal Assistant (Chat Mode)")
+                var nameInput by remember(s.companionName) { mutableStateOf(normalizeCompanionName(s.companionName)) }
+                var instructionsInput by remember(s.companionCustomInstructions) { mutableStateOf(s.companionCustomInstructions) }
+                val activeVibe = normalizeCompanionVibe(s.companionVibe)
+
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = nameInput,
+                                onValueChange = { raw ->
+                                    if (raw.length <= 40) {
+                                        nameInput = raw
+                                        if (raw.isNotBlank()) {
+                                            vm.updateCompanionIdentity(name = raw)
+                                        }
+                                    }
+                                },
+                                label = { Text("Assistant Name") },
+                                placeholder = { Text(DEFAULT_COMPANION_NAME) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    vm.haptic(H.SELECTION)
+                                    nameInput = DEFAULT_COMPANION_NAME
+                                    vm.resetCompanionName()
+                                    vm.showToast("Reset assistant name to $DEFAULT_COMPANION_NAME")
+                                },
+                                enabled = nameInput.trim() != DEFAULT_COMPANION_NAME,
+                                shape = Pill,
+                            ) {
+                                Text("Reset")
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "Vibe · $activeVibe",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onSurface,
+                            )
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                COMPANION_VIBES.forEach { option ->
+                                    Choice(
+                                        on = activeVibe.equals(option, ignoreCase = true),
+                                        label = option,
+                                    ) {
+                                        vm.haptic(H.SELECTION)
+                                        vm.updateCompanionIdentity(vibe = option)
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = instructionsInput,
+                            onValueChange = { raw ->
+                                if (raw.length <= 1500) {
+                                    instructionsInput = raw
+                                    vm.updateCompanionIdentity(customInstructions = raw)
+                                }
+                            },
+                            label = { Text("Custom Instructions (optional)") },
+                            placeholder = { Text("e.g. Reply in Bahasa Malaysia, keep answers under 3 lines…") },
+                            minLines = 2,
+                            maxLines = 5,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
             // ==================== Remote Control ====================
             val pairedComputers by vm.remoteController.pairedComputers.collectAsState()
             val activeRemotePc by vm.remoteController.activeComputer.collectAsState()

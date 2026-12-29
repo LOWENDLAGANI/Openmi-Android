@@ -1393,7 +1393,9 @@ private fun AdminAiTab(vm: MainViewModel) {
     var defaultModel by remember(base) { mutableStateOf(base.llmDefaultModel) }
     var systemPrompt by remember(base) { mutableStateOf(base.systemPrompt) }
     var modelsList by remember(base) { mutableStateOf(base.models) }
+    var chatModelsList by remember(base) { mutableStateOf(base.chatModels) }
     var editingModelIndex by remember { mutableStateOf<Int?>(null) }
+    var editingChatModel by remember { mutableStateOf(false) }
     var showModelEditor by remember { mutableStateOf(false) }
 
     SectionTitle("Global AI Provider & System Prompt", subtitle = "Supports OpenRouter, OpenAI, Gemini, Anthropic & Custom OpenAI-compatible endpoints")
@@ -1443,6 +1445,7 @@ private fun AdminAiTab(vm: MainViewModel) {
         action = {
             FilledTonalButton(
                 onClick = {
+                    editingChatModel = false
                     editingModelIndex = null
                     showModelEditor = true
                 },
@@ -1461,6 +1464,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                 i = idx,
                 n = modelsList.size,
                 onClick = {
+                    editingChatModel = false
                     editingModelIndex = idx
                     showModelEditor = true
                 },
@@ -1479,6 +1483,71 @@ private fun AdminAiTab(vm: MainViewModel) {
                     Icon(Sym.Edit, "Edit", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     IconButton(onClick = { modelsList = modelsList.filterIndexed { i, _ -> i != idx } }) {
                         Icon(Sym.DeleteOutline, "Remove", tint = cs.error)
+                    }
+                }
+            }
+        }
+    }
+
+    SectionTitle(
+        "Chat Mode Models (${chatModelsList.size})",
+        subtitle = "Dedicated models for Personal Chat Mode (falls back to main catalog when empty)",
+        action = {
+            FilledTonalButton(
+                onClick = {
+                    editingChatModel = true
+                    editingModelIndex = null
+                    showModelEditor = true
+                },
+                shape = CircleShape,
+            ) {
+                Icon(Sym.Add, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add Chat Model")
+            }
+        },
+    )
+
+    if (chatModelsList.isEmpty()) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = cs.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                "No Chat Mode models configured yet. Tap \"Add Chat Model\" to assign dedicated models for personal chat.",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(14.dp),
+            )
+        }
+    } else {
+        Column {
+            chatModelsList.forEachIndexed { idx, m ->
+                GroupItem(
+                    i = idx,
+                    n = chatModelsList.size,
+                    onClick = {
+                        editingChatModel = true
+                        editingModelIndex = idx
+                        showModelEditor = true
+                    },
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(m.displayName.ifBlank { m.label.ifBlank { m.id } }, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                            Text(
+                                "${m.id} · ${m.tokenMultiplier}x · ${if (m.ultraOnly) "Ultra Only" else if (m.paidOnly) "Paid+" else "Free"}${if (m.isVisionCapable) " · Vision" else ""}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(Sym.Edit, "Edit", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        IconButton(onClick = { chatModelsList = chatModelsList.filterIndexed { i, _ -> i != idx } }) {
+                            Icon(Sym.DeleteOutline, "Remove", tint = cs.error)
+                        }
                     }
                 }
             }
@@ -1516,6 +1585,24 @@ private fun AdminAiTab(vm: MainViewModel) {
                             }
                         }
                     }
+                    putJsonArray("chat_models") {
+                        chatModelsList.forEach { m ->
+                            addJsonObject {
+                                put("id", m.id)
+                                put("label", m.label.ifBlank { m.id })
+                                put("display_name", m.displayName)
+                                put("description", m.description)
+                                put("base_url", m.baseUrl)
+                                if (m.apiKey.isNotBlank()) put("api_key", m.apiKey)
+                                put("context_window", m.contextWindow)
+                                put("token_multiplier", m.tokenMultiplier)
+                                put("credit_cost", m.creditCost)
+                                put("paid_only", m.paidOnly || m.ultraOnly)
+                                put("ultra_only", m.ultraOnly)
+                                m.supportsVision?.let { put("supports_vision", it) }
+                            }
+                        }
+                    }
                 },
                 toastMessage = "AI & provider config saved",
             )
@@ -1524,7 +1611,8 @@ private fun AdminAiTab(vm: MainViewModel) {
     )
 
     if (showModelEditor) {
-        val existing = editingModelIndex?.let { modelsList.getOrNull(it) }
+        val targetList = if (editingChatModel) chatModelsList else modelsList
+        val existing = editingModelIndex?.let { targetList.getOrNull(it) }
         OpenmiSheet(onDismiss = { showModelEditor = false }) {
             val close = LocalSheetClose.current
             var id by remember(existing) { mutableStateOf(existing?.id.orEmpty()) }
@@ -1549,7 +1637,12 @@ private fun AdminAiTab(vm: MainViewModel) {
             }
 
             SheetTitle(
-                if (existing == null) "Add Model / Custom Provider" else "Edit Model",
+                when {
+                    editingChatModel && existing == null -> "Add Chat Mode Model"
+                    editingChatModel -> "Edit Chat Mode Model"
+                    existing == null -> "Add Model / Custom Provider"
+                    else -> "Edit Model"
+                },
                 Sym.Psychology,
                 "Route a model to OpenRouter, Gemini, OpenAI, Anthropic, or any custom endpoint",
             )
@@ -1616,10 +1709,18 @@ private fun AdminAiTab(vm: MainViewModel) {
                         supportsVision = supportsVision,
                     )
                     val editIdx = editingModelIndex
-                    modelsList = if (editIdx != null && editIdx in modelsList.indices) {
-                        modelsList.mapIndexed { idx, old -> if (idx == editIdx) entry else old }
+                    if (editingChatModel) {
+                        chatModelsList = if (editIdx != null && editIdx in chatModelsList.indices) {
+                            chatModelsList.mapIndexed { idx, old -> if (idx == editIdx) entry else old }
+                        } else {
+                            chatModelsList + entry
+                        }
                     } else {
-                        modelsList + entry
+                        modelsList = if (editIdx != null && editIdx in modelsList.indices) {
+                            modelsList.mapIndexed { idx, old -> if (idx == editIdx) entry else old }
+                        } else {
+                            modelsList + entry
+                        }
                     }
                     close()
                 },

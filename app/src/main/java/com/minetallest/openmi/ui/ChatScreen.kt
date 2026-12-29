@@ -58,13 +58,20 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.minetallest.openmi.data.Announcement
+import com.minetallest.openmi.data.CHAT_MODE_CHAT
+import com.minetallest.openmi.data.CHAT_MODE_CODE
+import com.minetallest.openmi.data.COMPANION_VIBES
 import com.minetallest.openmi.data.ChatAttachment
 import com.minetallest.openmi.data.ChatMessage
+import com.minetallest.openmi.data.DEFAULT_COMPANION_NAME
+import com.minetallest.openmi.data.DEFAULT_COMPANION_VIBE
 import com.minetallest.openmi.data.ToolExecutionItem
 import com.minetallest.openmi.data.formatFileSize
 import com.minetallest.openmi.data.formatTokenBalance
 import com.minetallest.openmi.data.formatTokens
 import com.minetallest.openmi.data.isVisionModel
+import com.minetallest.openmi.data.normalizeChatMode
+import com.minetallest.openmi.data.normalizeCompanionName
 import com.minetallest.openmi.data.normalizeReasoningEffort
 import com.minetallest.openmi.data.reasoningEffortOption
 import kotlinx.coroutines.delay
@@ -101,6 +108,24 @@ private val STARTER_PROMPTS = listOf(
     ),
 )
 
+private val CHAT_STARTER_PROMPTS = listOf(
+    StarterPrompt(
+        icon = Sym.AutoAwesome,
+        label = "Summarize this",
+        prompt = "Summarize the text or notes I'm about to share into clear, bite-sized key points.",
+    ),
+    StarterPrompt(
+        icon = Sym.EditNote,
+        label = "Draft a reply",
+        prompt = "Help me draft a natural, thoughtful reply. Ask me who I'm replying to and the vibe I want.",
+    ),
+    StarterPrompt(
+        icon = Sym.Forum,
+        label = "Ask anything",
+        prompt = "Hey! I've got a quick question—ready to chat?",
+    ),
+)
+
 @Composable
 fun ChatScreen(
     vm: MainViewModel,
@@ -114,8 +139,15 @@ fun ChatScreen(
     }
     val cs = MaterialTheme.colorScheme
     val s by vm.settings.collectAsState()
+    val activeMode = normalizeChatMode(s.activeChatMode)
+    val isChatMode = activeMode == CHAT_MODE_CHAT
+    val companionName = normalizeCompanionName(s.companionName)
+    val needsCompanionSetup = isChatMode && !s.hasCompletedCompanionSetup
     val session by vm.session.collectAsState()
-    val convs by vm.conversations.collectAsState()
+    val allConvs by vm.conversations.collectAsState()
+    val convs = remember(allConvs, activeMode) {
+        allConvs.filter { normalizeChatMode(it.mode) == activeMode }
+    }
     val swarmSession by vm.agentController.swarmController.session.collectAsState()
     val liveState by vm.agentController.liveViewController.state.collectAsState()
     val savedSkills by vm.skills.collectAsState()
@@ -265,12 +297,23 @@ fun ChatScreen(
         }
     }
 
-    val activeModel = remember(vm.models, s.selectedModel, s.selectedModelKey, vm.credits.isPaid, vm.credits.isUltra) {
+    val activeModel = remember(
+        vm.models,
+        vm.chatModels,
+        activeMode,
+        s.selectedModel,
+        s.selectedModelKey,
+        s.selectedChatModel,
+        s.selectedChatModelKey,
+        vm.credits.isPaid,
+        vm.credits.isUltra,
+    ) {
         vm.activeModelInfo()
     }
     val activeModelLabel = activeModel?.shownName.orEmpty()
-    val activeModelVisionCapable = remember(activeModel, s.selectedModel) {
-        activeModel?.isVisionCapable ?: isVisionModel(s.selectedModel)
+    val activeModelVisionCapable = remember(activeModel, activeMode, s.selectedModel, s.selectedChatModel) {
+        val fallbackId = if (isChatMode) s.selectedChatModel.ifBlank { s.selectedModel } else s.selectedModel
+        activeModel?.isVisionCapable ?: isVisionModel(fallbackId)
     }
 
     val greetingName = remember(session.displayName, session.email) {
@@ -369,7 +412,7 @@ fun ChatScreen(
                     Spacer(Modifier.height(14.dp))
 
                     Text(
-                        "Chats",
+                        if (isChatMode) "$companionName Chats" else "Code Sessions",
                         style = MaterialTheme.typography.labelMedium,
                         color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -530,131 +573,122 @@ fun ChatScreen(
                         TwoLineMenuIcon(tint = cs.onSurface)
                     }
 
-                    // Brand (or active chat title); model selector lives in the composer pills
-                    Row(
+                    // Compact segmented Mode Switcher: [ Chat | Code ]
+                    Box(
                         Modifier
                             .weight(1f)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (messages.isEmpty()) {
-                            Text(
-                                text = "Openmi",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 20.sp,
-                                ),
-                                color = cs.onSurface,
-                                maxLines = 1,
-                            )
-                        } else {
-                            Text(
-                                text = activeConv?.title?.takeIf { it.isNotBlank() } ?: "Openmi",
-                                style = MaterialTheme.typography.titleMediumEmphasized,
-                                color = cs.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        ChatCodeModeSwitcher(
+                            isChatMode = isChatMode,
+                            onSelectMode = { targetMode ->
+                                vm.haptic(H.SELECTION)
+                                vm.setChatMode(targetMode)
+                            },
+                        )
                     }
 
-                    // In-app AI Browser button (highlighted when active)
-                    val browserState by vm.browserController.state.collectAsState()
-                    if (s.browserEnabled && (browserState.isActive || browserState.url.isNotBlank())) {
-                        Surface(
-                            onClick = { vm.openBrowserSheet() },
-                            shape = Pill,
-                            color = if (browserState.userTakeOver) cs.primaryContainer else cs.surfaceContainerHigh,
-                            border = BorderStroke(
-                                1.dp,
-                                if (browserState.isLoading || browserState.userTakeOver) cs.primary.copy(alpha = 0.5f) else cs.outlineVariant.copy(alpha = 0.4f),
-                            ),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    // Coding-only top-bar controls (hidden in lightweight Chat Mode)
+                    if (!isChatMode) {
+                        // In-app AI Browser button (highlighted when active)
+                        val browserState by vm.browserController.state.collectAsState()
+                        if (s.browserEnabled && (browserState.isActive || browserState.url.isNotBlank())) {
+                            Surface(
+                                onClick = { vm.openBrowserSheet() },
+                                shape = Pill,
+                                color = if (browserState.userTakeOver) cs.primaryContainer else cs.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (browserState.isLoading || browserState.userTakeOver) cs.primary.copy(alpha = 0.5f) else cs.outlineVariant.copy(alpha = 0.4f),
+                                ),
                             ) {
-                                Icon(
-                                    Sym.Public,
-                                    contentDescription = "AI Browser",
-                                    tint = if (browserState.userTakeOver) cs.onPrimaryContainer else cs.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                if (browserState.consoleErrorCount > 0) {
+                                Row(
+                                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Sym.Public,
+                                        contentDescription = "AI Browser",
+                                        tint = if (browserState.userTakeOver) cs.onPrimaryContainer else cs.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    if (browserState.consoleErrorCount > 0) {
+                                        Text(
+                                            "${browserState.consoleErrorCount}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = cs.error,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Swarm Board badge button (when a swarm is active or has history)
+                        if (swarmSession.hasContent) {
+                            Surface(
+                                onClick = {
+                                    vm.haptic(H.LIGHT)
+                                    vm.showSwarmSheet = true
+                                },
+                                shape = Pill,
+                                color = if (swarmSession.isActive) cs.primaryContainer else cs.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, if (swarmSession.isActive) cs.primary.copy(alpha = 0.5f) else cs.outlineVariant.copy(alpha = 0.4f)),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Sym.Hive,
+                                        contentDescription = "Swarm Board",
+                                        tint = if (swarmSession.isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
                                     Text(
-                                        "${browserState.consoleErrorCount}",
+                                        "${swarmSession.members.size}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = cs.error,
+                                        color = if (swarmSession.isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
                                     )
                                 }
                             }
                         }
-                    }
 
-                    // Swarm Board badge button (when a swarm is active or has history)
-                    if (swarmSession.hasContent) {
-                        Surface(
-                            onClick = {
-                                vm.haptic(H.LIGHT)
-                                vm.showSwarmSheet = true
-                            },
-                            shape = Pill,
-                            color = if (swarmSession.isActive) cs.primaryContainer else cs.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, if (swarmSession.isActive) cs.primary.copy(alpha = 0.5f) else cs.outlineVariant.copy(alpha = 0.4f)),
+                        // Live View theater button (pulses green when agent/swarm is actively running)
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .springClick(CircleShape) {
+                                    vm.haptic(H.LIGHT)
+                                    vm.openLiveView()
+                                },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    Sym.Hive,
-                                    contentDescription = "Swarm Board",
-                                    tint = if (swarmSession.isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    "${swarmSession.members.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (swarmSession.isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                            Icon(
+                                Sym.Visibility,
+                                contentDescription = "Live View",
+                                tint = if (liveState.isLive) Color(0xFF34D399) else cs.onSurface,
+                                modifier = Modifier.size(21.dp),
+                            )
+                            if (liveState.isLive) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 6.dp, end = 6.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF34D399)),
                                 )
                             }
                         }
-                    }
 
-                    // Live View theater button (pulses green when agent/swarm is actively running)
-                    Box(
-                        Modifier
-                            .size(38.dp)
-                            .springClick(CircleShape) {
-                                vm.haptic(H.LIGHT)
-                                vm.openLiveView()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Sym.Visibility,
-                            contentDescription = "Live View",
-                            tint = if (liveState.isLive) Color(0xFF34D399) else cs.onSurface,
-                            modifier = Modifier.size(21.dp),
-                        )
-                        if (liveState.isLive) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 6.dp, end = 6.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF34D399)),
-                            )
-                        }
+                        // Remote Control target switcher pill ("Phone" / paired PC)
+                        RemoteTargetPill(vm = vm)
                     }
-
-                    // Remote Control target switcher pill ("Phone" / paired PC)
-                    RemoteTargetPill(vm = vm)
 
                     // New Chat button
                     Box(
@@ -737,7 +771,7 @@ fun ChatScreen(
                 }
 
                 // Admin announcements banner
-                AnimatedVisibility(activeNotices.isNotEmpty()) {
+                AnimatedVisibility(activeNotices.isNotEmpty() && !needsCompanionSetup) {
                     activeNotices.firstOrNull()?.let { notice ->
                         AnnouncementBanner(
                             notice = notice,
@@ -746,9 +780,9 @@ fun ChatScreen(
                     }
                 }
 
-                // Live AI Browser status strip
+                // Live AI Browser status strip (Code mode only)
                 val liveBrowserState by vm.browserController.state.collectAsState()
-                AnimatedVisibility(s.browserEnabled && (liveBrowserState.isActive || liveBrowserState.url.isNotBlank())) {
+                AnimatedVisibility(!isChatMode && s.browserEnabled && (liveBrowserState.isActive || liveBrowserState.url.isNotBlank())) {
                     BrowserLiveBanner(
                         state = liveBrowserState,
                         onClick = { vm.openBrowserSheet() },
@@ -756,8 +790,8 @@ fun ChatScreen(
                     )
                 }
 
-                // Compact checklist strip when AI uses todo_write
-                AnimatedVisibility(vm.activeTodos.isNotEmpty()) {
+                // Compact checklist strip when AI uses todo_write (Code mode only)
+                AnimatedVisibility(!isChatMode && vm.activeTodos.isNotEmpty()) {
                     val done = vm.activeTodos.count { it.status == "completed" }
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -788,11 +822,29 @@ fun ChatScreen(
                     }
                 }
 
+                // First-time Chat Mode companion setup flow
+                if (needsCompanionSetup) {
+                    CompanionSetupScreen(
+                        initialName = s.companionName,
+                        initialVibe = s.companionVibe,
+                        onComplete = { chosenName, chosenVibe ->
+                            vm.haptic(H.SUCCESS)
+                            vm.completeCompanionSetup(chosenName, chosenVibe)
+                        },
+                        onSkip = {
+                            vm.haptic(H.LIGHT)
+                            vm.completeCompanionSetup(DEFAULT_COMPANION_NAME, DEFAULT_COMPANION_VIBE)
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                } else {
                 // Center Canvas: Gemini-Inspired Hero Empty State or Smooth Message Feed
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (messages.isEmpty()) {
                         ChatEmptyHero(
                             greetingName = greetingName,
+                            isChatMode = isChatMode,
+                            companionName = companionName,
                             isRefreshing = vm.isRefreshingAccount,
                             onLogoTap = { vm.onLogoTap() },
                             onSelectPrompt = { prompt -> send(prompt) },
@@ -893,7 +945,7 @@ fun ChatScreen(
                         }
                     }
 
-                    // Compact context pills above the composer (Workspace + Effort + Tokens)
+                    // Compact context pills above the composer (Chat Mode: model pill only; Code Mode: Workspace + Model + Effort + Tokens)
                     Row(
                         Modifier
                             .horizontalScroll(rememberScrollState())
@@ -909,29 +961,31 @@ fun ChatScreen(
                             cs.surfaceContainerHigh.copy(alpha = 0.88f)
                         }
 
-                        val composerProjectLabel = remember(s.activeWorkspacePath, s.savedProjects) {
-                            vm.activeProjectName(s)
-                        }
-                        Surface(
-                            onClick = { vm.haptic(H.SELECTION); vm.currentTab = MainTab.WORKSPACE },
-                            shape = Pill,
-                            color = cs.primaryContainer.copy(alpha = if (s.isOled) 0.35f else 0.72f),
-                            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.5f)),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        if (!isChatMode) {
+                            val composerProjectLabel = remember(s.activeWorkspacePath, s.savedProjects) {
+                                vm.activeProjectName(s)
+                            }
+                            Surface(
+                                onClick = { vm.haptic(H.SELECTION); vm.currentTab = MainTab.WORKSPACE },
+                                shape = Pill,
+                                color = cs.primaryContainer.copy(alpha = if (s.isOled) 0.35f else 0.72f),
+                                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.5f)),
                             ) {
-                                Icon(Sym.CheckCircle, "Selected project", tint = cs.primary, modifier = Modifier.size(14.dp))
-                                Text(
-                                    composerProjectLabel,
-                                    style = MaterialTheme.typography.labelMediumEmphasized,
-                                    color = cs.onPrimaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 136.dp),
-                                )
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Sym.CheckCircle, "Selected project", tint = cs.primary, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        composerProjectLabel,
+                                        style = MaterialTheme.typography.labelMediumEmphasized,
+                                        color = cs.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 136.dp),
+                                    )
+                                }
                             }
                         }
 
@@ -946,12 +1000,12 @@ fun ChatScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    activeModelLabel,
+                                    activeModelLabel.ifBlank { "Select model" },
                                     style = MaterialTheme.typography.labelMediumEmphasized,
                                     color = cs.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 120.dp),
+                                    modifier = Modifier.widthIn(max = if (isChatMode) 180.dp else 120.dp),
                                 )
                                 Icon(
                                     Sym.ExpandMore,
@@ -962,55 +1016,57 @@ fun ChatScreen(
                             }
                         }
 
-                        val effortOpt = remember(s.reasoningEffort) { reasoningEffortOption(s.reasoningEffort) }
-                        val customEffort = normalizeReasoningEffort(s.reasoningEffort) != "auto"
-                        Surface(
-                            onClick = { vm.haptic(H.SELECTION); vm.showEffortSheet = true },
-                            shape = Pill,
-                            color = if (customEffort) {
-                                cs.tertiaryContainer.copy(alpha = if (s.isOled) 0.42f else 0.82f)
-                            } else {
-                                pillBg
-                            },
-                            border = if (customEffort) BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.5f)) else null,
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        if (!isChatMode) {
+                            val effortOpt = remember(s.reasoningEffort) { reasoningEffortOption(s.reasoningEffort) }
+                            val customEffort = normalizeReasoningEffort(s.reasoningEffort) != "auto"
+                            Surface(
+                                onClick = { vm.haptic(H.SELECTION); vm.showEffortSheet = true },
+                                shape = Pill,
+                                color = if (customEffort) {
+                                    cs.tertiaryContainer.copy(alpha = if (s.isOled) 0.42f else 0.82f)
+                                } else {
+                                    pillBg
+                                },
+                                border = if (customEffort) BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.5f)) else null,
                             ) {
-                                Icon(
-                                    Sym.Psychology,
-                                    contentDescription = "Reasoning effort",
-                                    tint = if (customEffort) cs.onTertiaryContainer else cs.primary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    if (customEffort) effortOpt.shortLabel else "Auto",
-                                    style = MaterialTheme.typography.labelMediumEmphasized,
-                                    color = if (customEffort) cs.onTertiaryContainer else cs.onSurface,
-                                    maxLines = 1,
-                                )
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Sym.Psychology,
+                                        contentDescription = "Reasoning effort",
+                                        tint = if (customEffort) cs.onTertiaryContainer else cs.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        if (customEffort) effortOpt.shortLabel else "Auto",
+                                        style = MaterialTheme.typography.labelMediumEmphasized,
+                                        color = if (customEffort) cs.onTertiaryContainer else cs.onSurface,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
-                        }
 
-                        Surface(
-                            onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
-                            shape = Pill,
-                            color = pillBg,
-                            modifier = Modifier.openmiSharedBounds("token_wallet_hero"),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            Surface(
+                                onClick = { vm.haptic(H.LIGHT); vm.overlay = OverlayScreen.PLANS },
+                                shape = Pill,
+                                color = pillBg,
+                                modifier = Modifier.openmiSharedBounds("token_wallet_hero"),
                             ) {
-                                Icon(Sym.Bolt, null, tint = cs.primary, modifier = Modifier.size(14.dp))
-                                RollingNumberText(
-                                    text = formatTokenBalance(vm.credits.totalAvailableUnits),
-                                    style = MaterialTheme.typography.labelMediumEmphasized,
-                                    color = cs.onSurface,
-                                )
+                                Row(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Sym.Bolt, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                                    RollingNumberText(
+                                        text = formatTokenBalance(vm.credits.totalAvailableUnits),
+                                        style = MaterialTheme.typography.labelMediumEmphasized,
+                                        color = cs.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1128,7 +1184,7 @@ fun ChatScreen(
                                 }
                             }
 
-                            if (swarmSession.hasContent || liveState.isLive || liveState.files.isNotEmpty()) {
+                            if (!isChatMode && (swarmSession.hasContent || liveState.isLive || liveState.files.isNotEmpty())) {
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -1225,8 +1281,8 @@ fun ChatScreen(
                                 }
                             }
 
-                            val slashSuggestions = remember(input, savedSkills) {
-                                SlashCommands.filterSuggestions(input, savedSkills)
+                            val slashSuggestions = remember(input, savedSkills, isChatMode) {
+                                if (isChatMode) emptyList() else SlashCommands.filterSuggestions(input, savedSkills)
                             }
                             if (slashSuggestions.isNotEmpty()) {
                                 Surface(
@@ -1451,6 +1507,7 @@ fun ChatScreen(
                                                 Text(
                                                     when {
                                                         staged.isNotEmpty() -> "Add a message…"
+                                                        isChatMode -> "Ask $companionName…"
                                                         else -> "Ask Openmi or /swarm…"
                                                     },
                                                     style = MaterialTheme.typography.bodyLarge,
@@ -1534,6 +1591,7 @@ fun ChatScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -1994,10 +2052,205 @@ private fun AnnouncementBanner(notice: Announcement, onDismiss: () -> Unit) {
     }
 }
 
+/** Compact Material 3 segmented pill in the top bar for toggling between Chat and Code modes. */
+@Composable
+private fun ChatCodeModeSwitcher(
+    isChatMode: Boolean,
+    onSelectMode: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val s = LocalSettings.current
+    val containerColor = if (s.isOled) cs.surfaceContainerHigh else cs.surfaceContainerHighest.copy(alpha = 0.72f)
+    Surface(
+        shape = Pill,
+        color = containerColor,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            listOf(
+                CHAT_MODE_CHAT to "Chat",
+                CHAT_MODE_CODE to "Code",
+            ).forEach { (modeId, label) ->
+                val selected = (modeId == CHAT_MODE_CHAT) == isChatMode
+                val bg by animateColorAsState(
+                    targetValue = if (selected) cs.primaryContainer else Color.Transparent,
+                    animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                    label = "mode_bg_$modeId",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                    label = "mode_fg_$modeId",
+                )
+                Surface(
+                    onClick = { onSelectMode(modeId) },
+                    shape = Pill,
+                    color = bg,
+                ) {
+                    Text(
+                        text = label,
+                        style = if (selected) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                        color = fg,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Minimalist 1-screen setup shown the first time the user enters Personal Chat Mode. */
+@Composable
+private fun CompanionSetupScreen(
+    initialName: String,
+    initialVibe: String,
+    onComplete: (name: String, vibe: String) -> Unit,
+    onSkip: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    var name by rememberSaveable { mutableStateOf(normalizeCompanionName(initialName)) }
+    var vibe by rememberSaveable { mutableStateOf(initialVibe.ifBlank { DEFAULT_COMPANION_VIBE }) }
+    val sparkleBrush = remember(cs.primary, cs.tertiary, cs.secondary) {
+        Brush.linearGradient(listOf(cs.primary, cs.tertiary, cs.secondary))
+    }
+
+    Column(
+        modifier = modifier
+            .readableWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Spacer(Modifier.weight(0.6f, fill = false))
+
+        Box(
+            Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(cs.primaryContainer.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = OpenmiLogoVector,
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier
+                    .size(34.dp)
+                    .graphicsLayer(alpha = 0.99f)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(brush = sparkleBrush, blendMode = BlendMode.SrcAtop)
+                    },
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        Text(
+            text = "Give your assistant a name",
+            style = MaterialTheme.typography.headlineMediumEmphasized,
+            color = cs.onSurface,
+            textAlign = TextAlign.Center,
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            text = "Make it yours—you can rename or tweak its vibe anytime in Settings.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 320.dp),
+        )
+
+        Spacer(Modifier.height(24.dp))
+
+        OutlinedTextField(
+            value = name,
+            onValueChange = { if (it.length <= 40) name = it },
+            label = { Text("Assistant name") },
+            placeholder = { Text(DEFAULT_COMPANION_NAME) },
+            singleLine = true,
+            shape = RoundedCornerShape(18.dp),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(onDone = { onComplete(name, vibe) }),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 380.dp),
+        )
+
+        Spacer(Modifier.height(20.dp))
+
+        Text(
+            text = "Pick a vibe",
+            style = MaterialTheme.typography.labelLargeEmphasized,
+            color = cs.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            COMPANION_VIBES.forEach { option ->
+                Choice(
+                    on = vibe.equals(option, ignoreCase = true),
+                    label = option,
+                ) {
+                    vibe = option
+                }
+            }
+        }
+
+        Spacer(Modifier.height(28.dp))
+
+        Button(
+            onClick = { onComplete(name, vibe) },
+            shape = Pill,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .height(50.dp),
+        ) {
+            Text(
+                "Continue",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        TextButton(onClick = onSkip) {
+            Text(
+                "Skip",
+                style = MaterialTheme.typography.labelLarge,
+                color = cs.onSurfaceVariant,
+            )
+        }
+
+        Spacer(Modifier.weight(0.6f, fill = false))
+    }
+}
+
 /** Gemini-inspired centered sparkle hero, personalized greeting, and minimal starter suggestions. */
 @Composable
 private fun ChatEmptyHero(
     greetingName: String,
+    isChatMode: Boolean,
+    companionName: String,
     isRefreshing: Boolean,
     onLogoTap: () -> Unit,
     onSelectPrompt: (String) -> Unit,
@@ -2008,6 +2261,7 @@ private fun ChatEmptyHero(
             colors = listOf(cs.primary, cs.tertiary, cs.secondary),
         )
     }
+    val prompts = if (isChatMode) CHAT_STARTER_PROMPTS else STARTER_PROMPTS
 
     Column(
         Modifier
@@ -2030,7 +2284,7 @@ private fun ChatEmptyHero(
         ) {
             Icon(
                 imageVector = OpenmiLogoVector,
-                contentDescription = "Openmi",
+                contentDescription = if (isChatMode) companionName else "Openmi",
                 tint = cs.primary,
                 modifier = Modifier
                     .size(44.dp)
@@ -2046,6 +2300,8 @@ private fun ChatEmptyHero(
 
         val greetingText = when {
             isRefreshing -> "Syncing…"
+            isChatMode && greetingName.isNotBlank() -> "Hey $greetingName,\nI'm $companionName."
+            isChatMode -> "Hey! I'm $companionName."
             greetingName.isNotBlank() -> "Your move,\n$greetingName!"
             else -> "Your move!"
         }
@@ -2067,7 +2323,7 @@ private fun ChatEmptyHero(
             Modifier.fillMaxWidth().widthIn(max = 420.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            STARTER_PROMPTS.forEachIndexed { idx, item ->
+            prompts.forEachIndexed { idx, item ->
                 Row(
                     Modifier
                         .fillMaxWidth()

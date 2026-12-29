@@ -227,6 +227,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var models by mutableStateOf<List<ModelInfo>>(emptyList())
         private set
+    var chatModels by mutableStateOf<List<ModelInfo>>(emptyList())
+        private set
     var pendingDataConsentModel by mutableStateOf<ModelInfo?>(null)
         private set
     var pendingDataConsentPrompt by mutableStateOf<String?>(null)
@@ -1101,12 +1103,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 launch {
-                    runCatching { api.fetchModels(token) }.onSuccess { list ->
-                        models = list
+                    runCatching { api.fetchModelsCatalog(token) }.onSuccess { catalog ->
+                        models = catalog.models
+                        chatModels = catalog.chatModels
+                        val list = catalog.models
                         val currentId = settings.value.selectedModel.trim()
                         if (list.isNotEmpty() && (currentId.isBlank() || list.none { it.id == currentId })) {
                             val first = list.firstOrNull { !isModelLocked(it) } ?: list.first()
                             updateSettings { it.copy(selectedModel = first.id, selectedModelKey = first.selectionKey) }
+                        }
+                        val effectiveChatList = catalog.chatModels.ifEmpty { catalog.models }
+                        val currentChatId = settings.value.selectedChatModel.trim()
+                        if (effectiveChatList.isNotEmpty() && (currentChatId.isBlank() || effectiveChatList.none { it.id == currentChatId })) {
+                            val firstChat = effectiveChatList.firstOrNull { !isModelLocked(it) } ?: effectiveChatList.first()
+                            updateSettings { it.copy(selectedChatModel = firstChat.id, selectedChatModelKey = firstChat.selectionKey) }
                         }
                     }
                 }
@@ -1677,13 +1687,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return list.indexOfFirst { it.id == id }
     }
 
+    val isChatMode: Boolean
+        get() = normalizeChatMode(settings.value.activeChatMode) == CHAT_MODE_CHAT
+
+    fun availableModelsForCurrentMode(): List<ModelInfo> =
+        if (isChatMode && chatModels.isNotEmpty()) chatModels else models
+
     fun activeModelInfo(): ModelInfo? {
-        return models.getOrNull(activeModelIndex())
+        val list = availableModelsForCurrentMode()
+        val s = settings.value
+        val selectedId = if (isChatMode) s.selectedChatModel.ifBlank { s.selectedModel } else s.selectedModel
+        val selectedKey = if (isChatMode) s.selectedChatModelKey.ifBlank { s.selectedModelKey } else s.selectedModelKey
+        return list.getOrNull(activeModelIndex(list, selectedId, selectedKey))
     }
 
     fun isActiveModelVisionCapable(): Boolean {
         val m = activeModelInfo()
-        return m?.isVisionCapable ?: isVisionModel(settings.value.selectedModel)
+        val fallbackId = if (isChatMode) settings.value.selectedChatModel.ifBlank { settings.value.selectedModel } else settings.value.selectedModel
+        return m?.isVisionCapable ?: isVisionModel(fallbackId)
+    }
+
+    fun setChatMode(mode: String) {
+        val norm = normalizeChatMode(mode)
+        if (normalizeChatMode(settings.value.activeChatMode) == norm) return
+        if (isAgentRunning) stopAgent()
+        updateSettings { it.copy(activeChatMode = norm) }
+        val conv = agentController.switchMode(norm, activeWorkspaceDir().absolutePath)
+        activeConversationId = conv.id
+    }
+
+    fun completeCompanionSetup(name: String, vibe: String) {
+        val cleanName = normalizeCompanionName(name)
+        val cleanVibe = normalizeCompanionVibe(vibe)
+        updateSettings {
+            it.copy(
+                companionName = cleanName,
+                companionVibe = cleanVibe,
+                hasCompletedCompanionSetup = true,
+            )
+        }
+        val conv = agentController.activeConversation(activeWorkspaceDir().absolutePath, mode = CHAT_MODE_CHAT)
+        activeConversationId = conv.id
+        if (conv.messages.isEmpty()) {
+            val welcome = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                role = "assistant",
+                content = "Hey! I'm $cleanName. Ready whenever you are.",
+            )
+            updateConversation(conv.id, persist = true) { c ->
+                c.copy(
+                    title = cleanName,
+                    messages = c.messages + welcome,
+                )
+            }
+        }
+    }
+
+    fun updateCompanionIdentity(
+        name: String? = null,
+        vibe: String? = null,
+        customInstructions: String? = null,
+    ) {
+        updateSettings { s ->
+            s.copy(
+                companionName = name?.let { normalizeCompanionName(it) } ?: s.companionName,
+                companionVibe = vibe?.let { normalizeCompanionVibe(it) } ?: s.companionVibe,
+                companionCustomInstructions = customInstructions?.take(1500) ?: s.companionCustomInstructions,
+            )
+        }
+    }
+
+    fun resetCompanionName() {
+        updateSettings { it.copy(companionName = DEFAULT_COMPANION_NAME) }
     }
 
     fun stageChatAttachmentsFromUris(uris: List<Uri>, forceImages: Boolean = false) {
@@ -1808,7 +1883,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dataConsentError = null
             return false
         }
-        updateSettings { it.copy(selectedModel = model.id, selectedModelKey = model.selectionKey) }
+        if (isChatMode) {
+            updateSettings { it.copy(selectedChatModel = model.id, selectedChatModelKey = model.selectionKey) }
+        } else {
+            updateSettings { it.copy(selectedModel = model.id, selectedModelKey = model.selectionKey) }
+        }
         return true
     }
 
@@ -1837,7 +1916,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 models = models.map {
                     if (it.id == target.id) it.copy(dataConsentAccepted = true) else it
                 }
-                updateSettings { it.copy(selectedModel = target.id, selectedModelKey = target.selectionKey) }
+                chatModels = chatModels.map {
+                    if (it.id == target.id) it.copy(dataConsentAccepted = true) else it
+                }
+                if (isChatMode) {
+                    updateSettings { it.copy(selectedChatModel = target.id, selectedChatModelKey = target.selectionKey) }
+                } else {
+                    updateSettings { it.copy(selectedModel = target.id, selectedModelKey = target.selectionKey) }
+                }
                 pendingDataConsentModel = null
                 pendingDataConsentPrompt = null
                 dataConsentSaving = false
@@ -2057,11 +2143,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val staged = pendingChatAttachments
         if ((cleanRaw.isBlank() && staged.isEmpty()) || isAgentRunning) return false
 
-        // Handle `/swarm` command (Swarm runs strictly via `/swarm <task>`)
-        val isSlashSwarm = cleanRaw.equals("/swarm", ignoreCase = true) ||
-            cleanRaw.startsWith("/swarm ", ignoreCase = true) ||
-            cleanRaw.startsWith("/swarm\n", ignoreCase = true)
-        if (cleanRaw.equals("/swarm", ignoreCase = true) && staged.isEmpty()) {
+        val chatMode = isChatMode
+
+        // Handle `/swarm` command and coding slash commands only in Code Mode
+        val isSlashSwarm = !chatMode && (
+            cleanRaw.equals("/swarm", ignoreCase = true) ||
+                cleanRaw.startsWith("/swarm ", ignoreCase = true) ||
+                cleanRaw.startsWith("/swarm\n", ignoreCase = true)
+            )
+        if (!chatMode && cleanRaw.equals("/swarm", ignoreCase = true) && staged.isEmpty()) {
             haptic(H.SELECTION)
             if (agentController.swarmController.session.value.hasContent) {
                 showSwarmSheet = true
@@ -2071,9 +2161,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
 
-        // Handle built-in slash commands and enabled skills (when not `/swarm`)
+        // Handle built-in slash commands and enabled skills (Code Mode only)
         var effectivePrompt = cleanRaw
-        if (!isSlashSwarm && cleanRaw.startsWith("/")) {
+        if (!chatMode && !isSlashSwarm && cleanRaw.startsWith("/")) {
             when (val parsed = SlashCommands.parse(cleanRaw, skillsStore.skills.value)) {
                 is ParsedSlashCommand.Plan -> {
                     val explicit = when (parsed.arg?.lowercase()) {
@@ -2171,7 +2261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (staged.any { it.isImage } && !isActiveModelVisionCapable()) {
             haptic(H.WARNING)
-            val label = activeModelInfo()?.shownName ?: settings.value.selectedModel
+            val label = activeModelInfo()?.shownName ?: if (chatMode) settings.value.selectedChatModel.ifBlank { settings.value.selectedModel } else settings.value.selectedModel
             showToast("$label doesn't support images. Switch to a vision model or remove the picture.")
             showModelSheet = true
             return false
@@ -2187,7 +2277,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         pendingChatAttachments = emptyList()
 
-        val newTitle = if (conv.messages.isEmpty()) {
+        val hasPriorUserMessages = conv.messages.any { it.role == "user" }
+        val newTitle = if (!hasPriorUserMessages) {
             clean.ifBlank {
                 val first = staged.first()
                 if (first.isImage) "Image: ${first.displayName}" else "File: ${first.displayName}"
@@ -2199,27 +2290,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var autoCompactedMessages: com.minetallest.openmi.agent.CompactConversationResult? = null
         updateConversation(convId, persist = true) { c ->
             val withUser = c.copy(title = newTitle, messages = c.messages + userMsg)
-            val compacted = maybeAutoCompact(withUser)
-            if (compacted != null) {
-                autoCompactedMessages = compacted
-                withUser.copy(
-                    messages = compacted.newMessages,
-                    lastPromptTokens = null,
-                    lastCompletionTokens = null,
-                    lastPromptChars = null,
-                )
-            } else {
+            if (chatMode) {
                 withUser
+            } else {
+                val compacted = maybeAutoCompact(withUser)
+                if (compacted != null) {
+                    autoCompactedMessages = compacted
+                    withUser.copy(
+                        messages = compacted.newMessages,
+                        lastPromptTokens = null,
+                        lastCompletionTokens = null,
+                        lastPromptChars = null,
+                    )
+                } else {
+                    withUser
+                }
             }
         }
         autoCompactedMessages?.let { announceAutoCompact(it) }
 
-        val workspaceDir = activeWorkspaceDir(ensureExists = true)
-        val modelId = settings.value.selectedModel.ifBlank { "openmi-default" }
-        val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
-        val supportsVision = isActiveModelVisionCapable()
         val activeInfo = activeModelInfo()
-        val modelContextLimit = activeInfo?.contextWindow
+        val modelId = activeInfo?.id?.ifBlank { null }
+            ?: (if (chatMode) settings.value.selectedChatModel.ifBlank { settings.value.selectedModel } else settings.value.selectedModel)
+                .ifBlank { "openmi-default" }
+        val supportsVision = isActiveModelVisionCapable()
         val maxImagesInHistory = if (credits.isPaid || credits.isUltra || activeInfo?.isByok == true) 10 else 5
 
         val modelTier = when {
@@ -2233,22 +2327,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         trackAnalytics("model_used", modelId = modelId, modelTier = modelTier)
         when {
+            chatMode -> trackAnalytics("feature_used", feature = "chat_mode")
             effectiveSwarm -> trackAnalytics("feature_used", feature = "swarm")
             staged.isNotEmpty() -> trackAnalytics("feature_used", feature = "attachments")
             settings.value.planMode -> trackAnalytics("feature_used", feature = "plan_mode")
         }
 
         isAgentRunning = true
-        agentController.startRun(
-            convId = convId,
-            workspaceDir = workspaceDir,
-            modelId = modelId,
-            reasoningEffort = reasoningEffort,
-            supportsVision = supportsVision,
-            maxImagesInHistory = maxImagesInHistory,
-            swarmMode = effectiveSwarm,
-            modelContextLimit = modelContextLimit,
-        )
+        if (chatMode) {
+            agentController.startChatCompletion(
+                convId = convId,
+                modelId = modelId,
+                supportsVision = supportsVision,
+                maxImagesInHistory = maxImagesInHistory,
+            )
+        } else {
+            val workspaceDir = activeWorkspaceDir(ensureExists = true)
+            val reasoningEffort = normalizeReasoningEffort(settings.value.reasoningEffort)
+            val modelContextLimit = activeInfo?.contextWindow
+            agentController.startRun(
+                convId = convId,
+                workspaceDir = workspaceDir,
+                modelId = modelId,
+                reasoningEffort = reasoningEffort,
+                supportsVision = supportsVision,
+                maxImagesInHistory = maxImagesInHistory,
+                swarmMode = effectiveSwarm,
+                modelContextLimit = modelContextLimit,
+            )
+        }
         return true
     }
 

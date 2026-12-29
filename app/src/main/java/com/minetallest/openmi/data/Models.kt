@@ -57,6 +57,16 @@ data class AppSettings(
     val activeRemoteComputerId: String = "",
     /** Normalized app version name for which the user last dismissed the What's New popup. */
     val lastSeenWhatsNewVersion: String = "",
+    /** Active top-bar mode in the Chat tab: "chat" (personal companion) or "code" (agentic coding). */
+    val activeChatMode: String = CHAT_MODE_CODE,
+    /** Customizable companion identity for Chat mode. */
+    val companionName: String = DEFAULT_COMPANION_NAME,
+    val companionVibe: String = DEFAULT_COMPANION_VIBE,
+    val companionCustomInstructions: String = "",
+    val hasCompletedCompanionSetup: Boolean = false,
+    /** Independent model selection for Chat mode (falls back to Code model when blank). */
+    val selectedChatModel: String = "",
+    val selectedChatModelKey: String = "",
 )
 
 @Serializable
@@ -462,6 +472,7 @@ data class ChatConversation(
     val title: String = "New Chat",
     val modelId: String = "openmi-default",
     val workspacePath: String = "",
+    val mode: String = CHAT_MODE_CODE, // "chat" | "code"
     val messages: List<ChatMessage> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val lastPromptTokens: Int? = null,
@@ -674,6 +685,7 @@ data class AdminAppSettings(
     @SerialName("pay_url") val payUrl: String = "https://www.openmi.space/pay",
     @SerialName("topup_paused") val topupPaused: Boolean = false,
     val models: List<AdminModelEntry> = emptyList(),
+    @SerialName("chat_models") val chatModels: List<AdminModelEntry> = emptyList(),
 )
 
 /** Helper to format large token counts cleanly (e.g. 1,000,000 -> "1.00M", 250,000 -> "250.0K"). */
@@ -758,4 +770,39 @@ fun formatFileSize(bytes: Long): String {
         else -> "$b B"
     }
 }
+
+// ==================== Personal Chat Mode (Companion) ====================
+
+const val CHAT_MODE_CHAT = "chat"
+const val CHAT_MODE_CODE = "code"
+const val DEFAULT_COMPANION_NAME = "Mino"
+const val DEFAULT_COMPANION_VIBE = "Chill"
+const val CHAT_MODE_TEMPERATURE = 0.85
+const val CHAT_MODE_HISTORY_WINDOW = 14
+
+val COMPANION_VIBES: List<String> = listOf("Chill", "Witty", "Warm", "Direct")
+
+fun normalizeChatMode(raw: String?): String =
+    if (raw?.trim()?.lowercase() == CHAT_MODE_CHAT) CHAT_MODE_CHAT else CHAT_MODE_CODE
+
+fun normalizeCompanionName(raw: String?): String =
+    raw?.trim()?.take(40).orEmpty().ifBlank { DEFAULT_COMPANION_NAME }
+
+fun normalizeCompanionVibe(raw: String?): String =
+    COMPANION_VIBES.firstOrNull { it.equals(raw?.trim(), ignoreCase = true) } ?: DEFAULT_COMPANION_VIBE
+
+fun buildCompanionSystemPrompt(
+    companionName: String,
+    companionVibe: String,
+    customInstructions: String = "",
+): String {
+    val name = normalizeCompanionName(companionName)
+    val vibe = normalizeCompanionVibe(companionVibe)
+    val base = "Your name is $name. You are an expressive, natural, and personal assistant living inside Openmi. " +
+        "Your vibe is $vibe. Talk like a real person—keep replies concise, warm, and conversational. " +
+        "Never use stiff corporate filler like 'Certainly! I would be happy to assist you with that.'"
+    val extra = customInstructions.trim()
+    return if (extra.isNotBlank()) "$base\n\nCustom instructions from the user:\n$extra" else base
+}
+
 

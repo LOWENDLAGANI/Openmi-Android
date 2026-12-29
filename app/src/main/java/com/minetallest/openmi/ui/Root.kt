@@ -1460,57 +1460,64 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
     val cs = MaterialTheme.colorScheme
     val s = LocalSettings.current
     val close = LocalSheetClose.current
+    val isChatMode = vm.isChatMode
     val currentEffort = normalizeReasoningEffort(s.reasoningEffort)
-    SheetTitle("Models", Sym.AutoAwesome)
+    SheetTitle(if (isChatMode) "Chat Models" else "Models", Sym.AutoAwesome)
     Spacer(Modifier.height(12.dp))
 
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = cs.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(vertical = 10.dp)) {
-            Row(
-                Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(Sym.Psychology, null, tint = cs.primary, modifier = Modifier.size(16.dp))
-                Text(
-                    "Reasoning Effort",
-                    style = MaterialTheme.typography.labelLargeEmphasized,
-                    color = cs.onSurface,
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                REASONING_EFFORT_OPTIONS.forEach { opt ->
-                    Choice(
-                        on = currentEffort == opt.id,
-                        label = opt.label,
-                    ) {
-                        vm.setReasoningEffort(opt.id)
+    if (!isChatMode) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = cs.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(vertical = 10.dp)) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Sym.Psychology, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                    Text(
+                        "Reasoning Effort",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                        color = cs.onSurface,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    REASONING_EFFORT_OPTIONS.forEach { opt ->
+                        Choice(
+                            on = currentEffort == opt.id,
+                            label = opt.label,
+                        ) {
+                            vm.setReasoningEffort(opt.id)
+                        }
                     }
                 }
             }
         }
+
+        Spacer(Modifier.height(12.dp))
     }
 
-    Spacer(Modifier.height(12.dp))
     val isUltra = vm.credits.isUltra
     val isPaid = isUltra || vm.credits.isPaid
-    val activeModelIdx = vm.activeModelIndex(vm.models, s.selectedModel, s.selectedModelKey)
-    vm.models.forEachIndexed { idx, m ->
+    val modeModels = vm.availableModelsForCurrentMode()
+    val selectedId = if (isChatMode) s.selectedChatModel.ifBlank { s.selectedModel } else s.selectedModel
+    val selectedKey = if (isChatMode) s.selectedChatModelKey.ifBlank { s.selectedModelKey } else s.selectedModelKey
+    val activeModelIdx = vm.activeModelIndex(modeModels, selectedId, selectedKey)
+    modeModels.forEachIndexed { idx, m ->
         val selected = idx == activeModelIdx
         val lockedUltra = !m.isByok && m.ultraOnly && !isUltra
         val lockedPaid = !m.isByok && !m.ultraOnly && m.paidOnly && !isPaid
-        GroupItem(idx, vm.models.size, selected = selected, onClick = {
+        GroupItem(idx, modeModels.size, selected = selected, onClick = {
             if (lockedUltra) {
                 vm.haptic(H.WARNING)
                 vm.showToast("${m.shownName} requires an active Ultra Pass")

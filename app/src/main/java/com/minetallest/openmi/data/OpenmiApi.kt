@@ -465,7 +465,12 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         executeJson(req).jsonObject
     }
 
-    suspend fun fetchModels(accessToken: String): List<ModelInfo> = withContext(Dispatchers.IO) {
+    data class ModelsCatalogResult(
+        val models: List<ModelInfo>,
+        val chatModels: List<ModelInfo> = emptyList(),
+    )
+
+    suspend fun fetchModelsCatalog(accessToken: String): ModelsCatalogResult = withContext(Dispatchers.IO) {
         val req = authedRequest("$baseUrl/functions/v1/models", accessToken).get().build()
         val elem = executeJson(req)
         val arr = when {
@@ -473,8 +478,18 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             elem is JsonObject && elem["models"] is JsonArray -> elem["models"]!!.jsonArray
             else -> JsonArray(emptyList())
         }
-        arr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() }
+        val chatArr = if (elem is JsonObject && elem["chat_models"] is JsonArray) {
+            elem["chat_models"]!!.jsonArray
+        } else {
+            JsonArray(emptyList())
+        }
+        ModelsCatalogResult(
+            models = arr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() },
+            chatModels = chatArr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() },
+        )
     }
+
+    suspend fun fetchModels(accessToken: String): List<ModelInfo> = fetchModelsCatalog(accessToken).models
 
     suspend fun acceptModelDataConsent(accessToken: String, modelId: String) = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
@@ -807,12 +822,20 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         reasoningEffort: String = "auto",
         allowedTools: List<String>? = null,
         extraTools: List<JsonObject> = emptyList(),
+        temperature: Double? = null,
+        mode: String? = null,
     ): JsonObject {
         val effort = normalizeReasoningEffort(reasoningEffort)
         return buildJsonObject {
             put("model", model)
             if (effort != "auto") {
                 put("reasoning_effort", effort)
+            }
+            if (temperature != null && temperature.isFinite()) {
+                put("temperature", temperature)
+            }
+            if (!mode.isNullOrBlank()) {
+                put("mode", mode)
             }
             if (allowedTools != null) {
                 putJsonArray("allowed_tools") { allowedTools.forEach { add(it) } }
@@ -859,9 +882,19 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         reasoningEffort: String = "auto",
         allowedTools: List<String>? = null,
         extraTools: List<JsonObject> = emptyList(),
+        temperature: Double? = null,
+        mode: String? = null,
         onEvent: suspend (ChatStreamEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val payload = buildChatPayload(model, messages, reasoningEffort, allowedTools, extraTools).toString()
+        val payload = buildChatPayload(
+            model = model,
+            messages = messages,
+            reasoningEffort = reasoningEffort,
+            allowedTools = allowedTools,
+            extraTools = extraTools,
+            temperature = temperature,
+            mode = mode,
+        ).toString()
         var queueTicket: String? = null
         var handoffCount = 0
         var rateLimitAttempt = 0
@@ -1371,6 +1404,24 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("topup_paused", settings.topupPaused)
             putJsonArray("models") {
                 settings.models.forEach { m ->
+                    addJsonObject {
+                        put("id", m.id)
+                        put("label", m.label.ifBlank { m.id })
+                        put("display_name", m.displayName)
+                        put("description", m.description)
+                        put("base_url", m.baseUrl)
+                        if (m.apiKey.isNotBlank()) put("api_key", m.apiKey)
+                        put("context_window", m.contextWindow)
+                        put("token_multiplier", m.tokenMultiplier)
+                        put("credit_cost", m.creditCost)
+                        put("paid_only", m.paidOnly || m.ultraOnly)
+                        put("ultra_only", m.ultraOnly)
+                        m.supportsVision?.let { put("supports_vision", it) }
+                    }
+                }
+            }
+            putJsonArray("chat_models") {
+                settings.chatModels.forEach { m ->
                     addJsonObject {
                         put("id", m.id)
                         put("label", m.label.ifBlank { m.id })
