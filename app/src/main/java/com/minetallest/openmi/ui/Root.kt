@@ -199,7 +199,7 @@ fun OpenmiRoot(
                             if (vm.showHistorySheet) {
                                 HistorySheet(vm = vm, onDismiss = { vm.showHistorySheet = false })
                             }
-                            if (vm.showModelSheet) {
+                            if (vm.showModelSheet && com.minetallest.openmi.data.normalizeChatMode(s.activeChatMode) != com.minetallest.openmi.data.CHAT_MODE_CHAT) {
                                 ModelPickerSheet(vm = vm, onDismiss = { vm.showModelSheet = false })
                             }
                             if (vm.showEffortSheet) {

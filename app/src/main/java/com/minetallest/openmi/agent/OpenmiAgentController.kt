@@ -17,6 +17,7 @@ import com.minetallest.openmi.data.TodoItem
 import com.minetallest.openmi.data.ToolExecutionItem
 import com.minetallest.openmi.data.buildCompanionSystemPrompt
 import com.minetallest.openmi.data.normalizeChatMode
+import com.minetallest.openmi.data.normalizeCompanionName
 import com.minetallest.openmi.termux.OpenmiPaths
 import com.minetallest.openmi.termux.OpenmiShellEngine
 import kotlinx.coroutines.CancellationException
@@ -305,6 +306,16 @@ class OpenmiAgentController(
             ?: normalizeChatMode(store.settings.value.activeChatMode)
         val remaining = store.conversations.value.filterNot { it.id == id }
         store.saveConversations(remaining)
+        if (deletedMode == CHAT_MODE_CHAT) {
+            scope.launch {
+                runCatching {
+                    val userId = store.session.value.userId
+                    if (userId.isNotBlank() && store.session.value.isSignedIn) {
+                        api.deleteChatConversation(validAccessToken(), userId, id)
+                    }
+                }
+            }
+        }
         if (_activeConversationId.value == id) {
             val sameModeRemaining = remaining.filter { normalizeChatMode(it.mode) == deletedMode }
             if (sameModeRemaining.isNotEmpty()) {
@@ -561,7 +572,7 @@ class OpenmiAgentController(
                 if (!wasCancelled && !_isAppInForeground.value) {
                     unseenBackgroundConvId = convId
                     val finishedConv = store.conversations.value.firstOrNull { it.id == convId }
-                    val companionName = store.settings.value.companionName.ifBlank { "Mino" }
+                    val companionName = normalizeCompanionName(store.settings.value.companionName).ifBlank { "Assistant" }
                     val title = finishedConv?.title?.ifBlank { companionName } ?: companionName
                     val lastAssistant = finishedConv?.messages?.lastOrNull { it.role == "assistant" }
                     val preview = when {
@@ -662,9 +673,7 @@ class OpenmiAgentController(
                             }
                         }
                         is ChatStreamEvent.Failover -> {
-                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                                m.copy(failoverNote = ev.message)
-                            }
+                            // Do not expose underlying AI model/provider failovers in Personal Chat Mode.
                         }
                         is ChatStreamEvent.QueueStatus -> {
                             val label = if (ev.position > 0) "Queued #${ev.position} (~${ev.estimatedWaitSec}s)" else "Waiting…"
@@ -1458,6 +1467,81 @@ class OpenmiAgentController(
         )
     }
 
+    fun syncChatConversationToBackend(convId: String) {
+        val conv = store.conversations.value.firstOrNull { it.id == convId } ?: return
+        if (normalizeChatMode(conv.mode) != CHAT_MODE_CHAT) return
+        if (conv.messages.isEmpty()) return
+        scope.launch {
+            runCatching {
+                val session = store.session.value
+                if (!session.isSignedIn || session.userId.isBlank()) return@runCatching
+                val latest = store.conversations.value.firstOrNull { it.id == convId } ?: conv
+                if (latest.messages.isEmpty()) return@runCatching
+                api.upsertChatConversation(validAccessToken(), session.userId, latest)
+            }
+        }
+    }
+
+    suspend fun syncChatHistoryFromBackend() {
+        val session = store.session.value
+        if (!session.isSignedIn || session.userId.isBlank()) return
+        val remoteChats = runCatching {
+            api.fetchChatConversations(validAccessToken(), session.userId)
+        }.getOrNull() ?: return
+
+        val toPushUp = mutableListOf<ChatConversation>()
+        store.updateConversations(persist = true) { current ->
+            val codeConvs = current.filter { normalizeChatMode(it.mode) != CHAT_MODE_CHAT }
+            val localChatById = current
+                .filter { normalizeChatMode(it.mode) == CHAT_MODE_CHAT }
+                .associateBy { it.id }
+            val remoteById = remoteChats.associateBy { it.id }
+
+            val mergedChats = mutableListOf<ChatConversation>()
+            val allChatIds = (remoteById.keys + localChatById.keys).distinct()
+            for (id in allChatIds) {
+                val local = localChatById[id]
+                val remote = remoteById[id]
+                when {
+                    local == null && remote != null -> mergedChats += remote
+                    local != null && remote == null -> {
+                        mergedChats += local
+                        if (local.messages.isNotEmpty()) toPushUp += local
+                    }
+                    local != null && remote != null -> {
+                        val pickLocal = local.updatedAtMs > remote.updatedAtMs ||
+                            (local.updatedAtMs == remote.updatedAtMs && local.messages.size > remote.messages.size)
+                        if (pickLocal) {
+                            mergedChats += local
+                            if (local.messages.isNotEmpty()) toPushUp += local
+                        } else {
+                            mergedChats += remote
+                        }
+                    }
+                }
+            }
+            val sortedChats = mergedChats.sortedByDescending { it.updatedAtMs }.take(40)
+            (sortedChats + codeConvs).sortedByDescending { it.updatedAtMs }.take(40)
+        }
+
+        if (normalizeChatMode(store.settings.value.activeChatMode) == CHAT_MODE_CHAT) {
+            val active = store.conversations.value.firstOrNull { it.id == _activeConversationId.value }
+            if (active == null || active.messages.isEmpty()) {
+                val firstPopulated = store.conversations.value
+                    .firstOrNull { normalizeChatMode(it.mode) == CHAT_MODE_CHAT && it.messages.isNotEmpty() }
+                if (firstPopulated != null) {
+                    _activeConversationId.value = firstPopulated.id
+                }
+            }
+        }
+
+        toPushUp.forEach { localConv ->
+            runCatching {
+                api.upsertChatConversation(validAccessToken(), session.userId, localConv)
+            }
+        }
+    }
+
     private fun updateConversation(
         convId: String,
         persist: Boolean = true,
@@ -1465,6 +1549,9 @@ class OpenmiAgentController(
     ) {
         store.updateConversations(persist = persist) { list ->
             list.map { if (it.id == convId) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it }
+        }
+        if (persist) {
+            syncChatConversationToBackend(convId)
         }
     }
 

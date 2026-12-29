@@ -63,7 +63,6 @@ import com.minetallest.openmi.data.CHAT_MODE_CODE
 import com.minetallest.openmi.data.COMPANION_VIBES
 import com.minetallest.openmi.data.ChatAttachment
 import com.minetallest.openmi.data.ChatMessage
-import com.minetallest.openmi.data.DEFAULT_COMPANION_NAME
 import com.minetallest.openmi.data.DEFAULT_COMPANION_VIBE
 import com.minetallest.openmi.data.ToolExecutionItem
 import com.minetallest.openmi.data.formatFileSize
@@ -142,7 +141,7 @@ fun ChatScreen(
     val activeMode = normalizeChatMode(s.activeChatMode)
     val isChatMode = activeMode == CHAT_MODE_CHAT
     val companionName = normalizeCompanionName(s.companionName)
-    val needsCompanionSetup = isChatMode && !s.hasCompletedCompanionSetup
+    val needsCompanionSetup = isChatMode && (!s.hasCompletedCompanionSetup || companionName.isBlank())
     val session by vm.session.collectAsState()
     val allConvs by vm.conversations.collectAsState()
     val convs = remember(allConvs, activeMode) {
@@ -471,7 +470,11 @@ fun ChatScreen(
                     Spacer(Modifier.height(14.dp))
 
                     Text(
-                        if (isChatMode) "$companionName Chats" else "Code Sessions",
+                        if (isChatMode) {
+                            if (companionName.isNotBlank()) "$companionName Chats" else "Chats"
+                        } else {
+                            "Code Sessions"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -644,7 +647,7 @@ fun ChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val headerTitle = when {
-                            isChatMode -> companionName
+                            isChatMode -> companionName.ifBlank { "Chat" }
                             messages.isEmpty() -> "Openmi"
                             else -> activeConv?.title?.takeIf { it.isNotBlank() } ?: "Openmi"
                         }
@@ -873,10 +876,6 @@ fun ChatScreen(
                             vm.haptic(H.SUCCESS)
                             vm.completeCompanionSetup(chosenName, chosenVibe)
                         },
-                        onSkip = {
-                            vm.haptic(H.LIGHT)
-                            vm.completeCompanionSetup(DEFAULT_COMPANION_NAME, DEFAULT_COMPANION_VIBE)
-                        },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 } else {
@@ -909,6 +908,7 @@ fun ChatScreen(
                                 ) {
                                     ChatMessageBubble(
                                         msg = msg,
+                                        assistantName = if (isChatMode && companionName.isNotBlank()) companionName else "Openmi",
                                         hideThinking = isChatMode,
                                         onPreviewImage = { path -> previewImagePath = path },
                                         onRunInTerminal = { code ->
@@ -988,23 +988,23 @@ fun ChatScreen(
                         }
                     }
 
-                    // Compact context pills above the composer (Chat Mode: model pill only; Code Mode: Workspace + Model + Effort + Tokens)
-                    Row(
-                        Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val pillBg = if (s.isOled) {
-                            cs.surfaceContainerHigh
-                        } else if (cs.isLight) {
-                            cs.surfaceContainerLowest.copy(alpha = 0.88f)
-                        } else {
-                            cs.surfaceContainerHigh.copy(alpha = 0.88f)
-                        }
+                    // Compact context pills above the composer (Code Mode only: Workspace + Model + Effort + Tokens)
+                    if (!isChatMode) {
+                        Row(
+                            Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val pillBg = if (s.isOled) {
+                                cs.surfaceContainerHigh
+                            } else if (cs.isLight) {
+                                cs.surfaceContainerLowest.copy(alpha = 0.88f)
+                            } else {
+                                cs.surfaceContainerHigh.copy(alpha = 0.88f)
+                            }
 
-                        if (!isChatMode) {
                             val composerProjectLabel = remember(s.activeWorkspacePath, s.savedProjects) {
                                 vm.activeProjectName(s)
                             }
@@ -1030,36 +1030,34 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                        }
 
-                        Surface(
-                            onClick = { vm.haptic(H.SELECTION); vm.showModelSheet = true },
-                            shape = Pill,
-                            color = pillBg,
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            Surface(
+                                onClick = { vm.haptic(H.SELECTION); vm.showModelSheet = true },
+                                shape = Pill,
+                                color = pillBg,
                             ) {
-                                Text(
-                                    activeModelLabel.ifBlank { "Select model" },
-                                    style = MaterialTheme.typography.labelMediumEmphasized,
-                                    color = cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = if (isChatMode) 180.dp else 120.dp),
-                                )
-                                Icon(
-                                    Sym.ExpandMore,
-                                    contentDescription = "Model",
-                                    tint = cs.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp),
-                                )
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        activeModelLabel.ifBlank { "Select model" },
+                                        style = MaterialTheme.typography.labelMediumEmphasized,
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 120.dp),
+                                    )
+                                    Icon(
+                                        Sym.ExpandMore,
+                                        contentDescription = "Model",
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                             }
-                        }
 
-                        if (!isChatMode) {
                             val effortOpt = remember(s.reasoningEffort) { reasoningEffortOption(s.reasoningEffort) }
                             val customEffort = normalizeReasoningEffort(s.reasoningEffort) != "auto"
                             Surface(
@@ -1204,24 +1202,30 @@ fun ChatScreen(
                                     ) {
                                         Icon(Sym.ErrorOutline, null, tint = cs.onErrorContainer, modifier = Modifier.size(16.dp))
                                         Text(
-                                            "${activeModelLabel.ifBlank { "Selected model" }} doesn't support pictures",
+                                            if (isChatMode) {
+                                                "Pictures aren't supported right now"
+                                            } else {
+                                                "${activeModelLabel.ifBlank { "Selected model" }} doesn't support pictures"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = cs.onErrorContainer,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        Surface(
-                                            onClick = { vm.haptic(H.SELECTION); vm.showModelSheet = true },
-                                            shape = Pill,
-                                            color = cs.error,
-                                        ) {
-                                            Text(
-                                                "Switch",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = cs.onError,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                            )
+                                        if (!isChatMode) {
+                                            Surface(
+                                                onClick = { vm.haptic(H.SELECTION); vm.showModelSheet = true },
+                                                shape = Pill,
+                                                color = cs.error,
+                                            ) {
+                                                Text(
+                                                    "Switch",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onError,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1614,6 +1618,7 @@ fun ChatScreen(
         ComposerAttachmentSheet(
             vm = vm,
             android = android,
+            isChatMode = isChatMode,
             activeModelLabel = activeModelLabel,
             activeModelVisionCapable = activeModelVisionCapable,
             onDismiss = { showComposerSheet = false },
@@ -1633,6 +1638,7 @@ fun ChatScreen(
 private fun ComposerAttachmentSheet(
     vm: MainViewModel,
     android: AndroidBridge,
+    isChatMode: Boolean,
     activeModelLabel: String,
     activeModelVisionCapable: Boolean,
     onDismiss: () -> Unit,
@@ -1651,15 +1657,20 @@ private fun ComposerAttachmentSheet(
         SelectorMediaTile(
             icon = Sym.PhotoCamera,
             title = "Camera",
-            subtitle = if (activeModelVisionCapable) "Take photo" else "Vision only",
+            subtitle = if (activeModelVisionCapable) "Take photo" else if (isChatMode) "Unavailable" else "Vision only",
             enabled = activeModelVisionCapable,
             modifier = Modifier.weight(1f),
             onClick = {
                 if (!activeModelVisionCapable) {
                     vm.haptic(H.WARNING)
-                    vm.showToast("$activeModelLabel doesn't support images — pick a Vision model")
-                    close()
-                    vm.showModelSheet = true
+                    if (isChatMode) {
+                        vm.showToast("Pictures aren't supported right now")
+                        close()
+                    } else {
+                        vm.showToast("$activeModelLabel doesn't support images — pick a Vision model")
+                        close()
+                        vm.showModelSheet = true
+                    }
                 } else {
                     vm.haptic(H.LIGHT)
                     close()
@@ -1670,15 +1681,20 @@ private fun ComposerAttachmentSheet(
         SelectorMediaTile(
             icon = Sym.Image,
             title = "Photos",
-            subtitle = if (activeModelVisionCapable) "Gallery" else "Vision only",
+            subtitle = if (activeModelVisionCapable) "Gallery" else if (isChatMode) "Unavailable" else "Vision only",
             enabled = activeModelVisionCapable,
             modifier = Modifier.weight(1f),
             onClick = {
                 if (!activeModelVisionCapable) {
                     vm.haptic(H.WARNING)
-                    vm.showToast("$activeModelLabel doesn't support images — pick a Vision model")
-                    close()
-                    vm.showModelSheet = true
+                    if (isChatMode) {
+                        vm.showToast("Pictures aren't supported right now")
+                        close()
+                    } else {
+                        vm.showToast("$activeModelLabel doesn't support images — pick a Vision model")
+                        close()
+                        vm.showModelSheet = true
+                    }
                 } else {
                     vm.haptic(H.LIGHT)
                     close()
@@ -1689,7 +1705,7 @@ private fun ComposerAttachmentSheet(
         SelectorMediaTile(
             icon = Sym.Upload,
             title = "Files",
-            subtitle = "Code & docs",
+            subtitle = if (isChatMode) "Documents" else "Code & docs",
             enabled = true,
             modifier = Modifier.weight(1f),
             onClick = {
@@ -1700,7 +1716,7 @@ private fun ComposerAttachmentSheet(
         )
     }
 
-    if (!activeModelVisionCapable) {
+    if (!activeModelVisionCapable && !isChatMode) {
         Spacer(Modifier.height(10.dp))
         Surface(
             onClick = {
@@ -1738,57 +1754,69 @@ private fun ComposerAttachmentSheet(
         val subtitle: String,
         val onClick: () -> Unit,
     )
-    val actions = listOf(
-        SheetToolAction(
-            icon = Sym.FolderOpen,
-            title = "Import to workspace",
-            subtitle = "Copy files into $projectName",
-            onClick = {
-                close()
-                android.pickFilesToImport(vm.activeWorkspaceDir())
-            },
-        ),
-        SheetToolAction(
-            icon = Sym.AutoAwesome,
-            title = "Model",
-            subtitle = if (activeModelLabel.isNotBlank()) {
-                "$activeModelLabel · ${if (activeModelVisionCapable) "Vision supported" else "Text only"}"
-            } else {
-                ""
-            },
-            onClick = {
-                close()
-                vm.showModelSheet = true
-            },
-        ),
-        SheetToolAction(
-            icon = Sym.Psychology,
-            title = "Reasoning effort",
-            subtitle = effortOpt.label,
-            onClick = {
-                close()
-                vm.showEffortSheet = true
-            },
-        ),
-        SheetToolAction(
-            icon = Sym.Key,
-            title = "BYOK providers",
-            subtitle = "Custom API keys & models",
-            onClick = {
-                close()
-                vm.showByokSheet = true
-            },
-        ),
-        SheetToolAction(
-            icon = Sym.Search,
-            title = "Search chats",
-            subtitle = "Find messages across conversations",
-            onClick = {
-                close()
-                vm.showSearchSheet = true
-            },
-        ),
-    )
+    val actions = buildList {
+        if (!isChatMode) {
+            add(
+                SheetToolAction(
+                    icon = Sym.FolderOpen,
+                    title = "Import to workspace",
+                    subtitle = "Copy files into $projectName",
+                    onClick = {
+                        close()
+                        android.pickFilesToImport(vm.activeWorkspaceDir())
+                    },
+                ),
+            )
+            add(
+                SheetToolAction(
+                    icon = Sym.AutoAwesome,
+                    title = "Model",
+                    subtitle = if (activeModelLabel.isNotBlank()) {
+                        "$activeModelLabel · ${if (activeModelVisionCapable) "Vision supported" else "Text only"}"
+                    } else {
+                        ""
+                    },
+                    onClick = {
+                        close()
+                        vm.showModelSheet = true
+                    },
+                ),
+            )
+            add(
+                SheetToolAction(
+                    icon = Sym.Psychology,
+                    title = "Reasoning effort",
+                    subtitle = effortOpt.label,
+                    onClick = {
+                        close()
+                        vm.showEffortSheet = true
+                    },
+                ),
+            )
+            add(
+                SheetToolAction(
+                    icon = Sym.Key,
+                    title = "BYOK providers",
+                    subtitle = "Custom API keys & models",
+                    onClick = {
+                        close()
+                        vm.showByokSheet = true
+                    },
+                ),
+            )
+        }
+        add(
+            SheetToolAction(
+                icon = Sym.Search,
+                title = "Search chats",
+                subtitle = "Find messages across conversations",
+                onClick = {
+                    close()
+                    vm.showSearchSheet = true
+                },
+            ),
+        )
+    }
 
     actions.forEachIndexed { idx, action ->
         GroupItem(idx, actions.size, onClick = action.onClick) {
@@ -2132,12 +2160,12 @@ private fun CompanionSetupScreen(
     initialName: String,
     initialVibe: String,
     onComplete: (name: String, vibe: String) -> Unit,
-    onSkip: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     var name by rememberSaveable { mutableStateOf(normalizeCompanionName(initialName)) }
     var vibe by rememberSaveable { mutableStateOf(initialVibe.ifBlank { DEFAULT_COMPANION_VIBE }) }
+    val canContinue = name.trim().isNotBlank()
     val sparkleBrush = remember(cs.primary, cs.tertiary, cs.secondary) {
         Brush.linearGradient(listOf(cs.primary, cs.tertiary, cs.secondary))
     }
@@ -2185,7 +2213,7 @@ private fun CompanionSetupScreen(
         Spacer(Modifier.height(8.dp))
 
         Text(
-            text = "Make it yours—you can rename or tweak its vibe anytime in Settings.",
+            text = "Choose a name for your assistant to continue. You can tweak its vibe and instructions anytime in Settings.",
             style = MaterialTheme.typography.bodyMedium,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -2198,14 +2226,19 @@ private fun CompanionSetupScreen(
             value = name,
             onValueChange = { if (it.length <= 40) name = it },
             label = { Text("Assistant name") },
-            placeholder = { Text(DEFAULT_COMPANION_NAME) },
+            placeholder = { Text("Enter a name…") },
+            supportingText = if (!canContinue) {
+                { Text("Required to continue") }
+            } else {
+                null
+            },
             singleLine = true,
             shape = RoundedCornerShape(18.dp),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Words,
                 imeAction = ImeAction.Done,
             ),
-            keyboardActions = KeyboardActions(onDone = { onComplete(name, vibe) }),
+            keyboardActions = KeyboardActions(onDone = { if (canContinue) onComplete(name.trim(), vibe) }),
             modifier = Modifier.fillMaxWidth().widthIn(max = 380.dp),
         )
 
@@ -2240,7 +2273,8 @@ private fun CompanionSetupScreen(
         Spacer(Modifier.height(28.dp))
 
         Button(
-            onClick = { onComplete(name, vibe) },
+            onClick = { if (canContinue) onComplete(name.trim(), vibe) },
+            enabled = canContinue,
             shape = Pill,
             modifier = Modifier
                 .fillMaxWidth()
@@ -2250,16 +2284,6 @@ private fun CompanionSetupScreen(
             Text(
                 "Continue",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        TextButton(onClick = onSkip) {
-            Text(
-                "Skip",
-                style = MaterialTheme.typography.labelLarge,
-                color = cs.onSurfaceVariant,
             )
         }
 
@@ -2440,6 +2464,7 @@ private fun WaitingIndicator() = Row(verticalAlignment = Alignment.CenterVertica
 @Composable
 private fun ChatMessageBubble(
     msg: ChatMessage,
+    assistantName: String = "Openmi",
     hideThinking: Boolean = false,
     onPreviewImage: (String) -> Unit,
     onRunInTerminal: (String) -> Unit,
@@ -2569,7 +2594,7 @@ private fun ChatMessageBubble(
                     Icon(OpenmiLogoVector, null, Modifier.size(15.dp), tint = cs.onSecondaryContainer)
                 }
                 Text(
-                    text = "Openmi",
+                    text = assistantName,
                     style = MaterialTheme.typography.labelLargeEmphasized,
                     color = cs.onSurfaceVariant,
                 )

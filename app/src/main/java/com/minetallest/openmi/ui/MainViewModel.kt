@@ -1137,6 +1137,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { syncUserNotifications(token) }
                 }
                 launch {
+                    runCatching { agentController.syncChatHistoryFromBackend() }
+                }
+                launch {
                     val user = runCatching { api.fetchCurrentUser(token) }.getOrNull()
                     if (user != null) {
                         store.saveSession(
@@ -1715,13 +1718,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val norm = normalizeChatMode(mode)
         if (normalizeChatMode(settings.value.activeChatMode) == norm) return
         if (isAgentRunning) stopAgent()
+        if (norm == CHAT_MODE_CHAT) showModelSheet = false
         updateSettings { it.copy(activeChatMode = norm) }
         val conv = agentController.switchMode(norm, activeWorkspaceDir().absolutePath)
         activeConversationId = conv.id
+        if (norm == CHAT_MODE_CHAT && session.value.isSignedIn) {
+            viewModelScope.launch {
+                runCatching { agentController.syncChatHistoryFromBackend() }
+                val syncedActive = agentController.activeConversationId.value
+                if (syncedActive.isNotBlank()) activeConversationId = syncedActive
+            }
+        }
     }
 
     fun completeCompanionSetup(name: String, vibe: String) {
         val cleanName = normalizeCompanionName(name)
+        if (cleanName.isBlank()) return
         val cleanVibe = normalizeCompanionVibe(vibe)
         updateSettings {
             it.copy(
@@ -1753,16 +1765,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         customInstructions: String? = null,
     ) {
         updateSettings { s ->
+            val nextName = name?.let { normalizeCompanionName(it) }?.takeIf { it.isNotBlank() } ?: s.companionName
             s.copy(
-                companionName = name?.let { normalizeCompanionName(it) } ?: s.companionName,
+                companionName = nextName,
                 companionVibe = vibe?.let { normalizeCompanionVibe(it) } ?: s.companionVibe,
                 companionCustomInstructions = customInstructions?.take(1500) ?: s.companionCustomInstructions,
             )
         }
-    }
-
-    fun resetCompanionName() {
-        updateSettings { it.copy(companionName = DEFAULT_COMPANION_NAME) }
     }
 
     fun stageChatAttachmentsFromUris(uris: List<Uri>, forceImages: Boolean = false) {
@@ -1870,6 +1879,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         store.updateConversations(persist = persist) { list ->
             list.map { if (it.id == convId) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it }
+        }
+        if (persist) {
+            agentController.syncChatConversationToBackend(convId)
         }
     }
 
@@ -2256,8 +2268,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (chatMode && chatModels.isEmpty()) {
             haptic(H.WARNING)
-            showToast("No Chat Mode models configured yet. Add them in Admin Panel → Chat Mode Models.")
-            showModelSheet = true
+            showToast("Chat is temporarily unavailable. Please try again later.")
             return false
         }
 
@@ -2272,9 +2283,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (staged.any { it.isImage } && !isActiveModelVisionCapable()) {
             haptic(H.WARNING)
-            val label = activeModelInfo()?.shownName ?: if (chatMode) settings.value.selectedChatModel.ifBlank { settings.value.selectedModel } else settings.value.selectedModel
-            showToast("$label doesn't support images. Switch to a vision model or remove the picture.")
-            showModelSheet = true
+            if (chatMode) {
+                showToast("Pictures aren't supported in chat right now. Remove the image to send.")
+            } else {
+                val label = activeModelInfo()?.shownName ?: settings.value.selectedModel
+                showToast("$label doesn't support images. Switch to a vision model or remove the picture.")
+                showModelSheet = true
+            }
             return false
         }
 

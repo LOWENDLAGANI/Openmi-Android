@@ -60,7 +60,7 @@ data class AppSettings(
     /** Active top-bar mode in the Chat tab: "chat" (personal companion) or "code" (agentic coding). */
     val activeChatMode: String = CHAT_MODE_CODE,
     /** Customizable companion identity for Chat mode. */
-    val companionName: String = DEFAULT_COMPANION_NAME,
+    val companionName: String = "",
     val companionVibe: String = DEFAULT_COMPANION_VIBE,
     val companionCustomInstructions: String = "",
     val hasCompletedCompanionSetup: Boolean = false,
@@ -775,7 +775,6 @@ fun formatFileSize(bytes: Long): String {
 
 const val CHAT_MODE_CHAT = "chat"
 const val CHAT_MODE_CODE = "code"
-const val DEFAULT_COMPANION_NAME = "Mino"
 const val DEFAULT_COMPANION_VIBE = "Chill"
 const val CHAT_MODE_TEMPERATURE = 0.85
 const val CHAT_MODE_HISTORY_WINDOW = 14
@@ -786,7 +785,7 @@ fun normalizeChatMode(raw: String?): String =
     if (raw?.trim()?.lowercase() == CHAT_MODE_CHAT) CHAT_MODE_CHAT else CHAT_MODE_CODE
 
 fun normalizeCompanionName(raw: String?): String =
-    raw?.trim()?.take(40).orEmpty().ifBlank { DEFAULT_COMPANION_NAME }
+    raw?.trim()?.take(40).orEmpty()
 
 fun normalizeCompanionVibe(raw: String?): String =
     COMPANION_VIBES.firstOrNull { it.equals(raw?.trim(), ignoreCase = true) } ?: DEFAULT_COMPANION_VIBE
@@ -798,7 +797,8 @@ fun buildCompanionSystemPrompt(
 ): String {
     val name = normalizeCompanionName(companionName)
     val vibe = normalizeCompanionVibe(companionVibe)
-    val base = "Your name is $name. You are an expressive, natural, and personal assistant living inside Openmi. " +
+    val intro = if (name.isNotBlank()) "Your name is $name. " else ""
+    val base = "${intro}You are an expressive, natural, and personal assistant living inside Openmi. " +
         "Your vibe is $vibe. Talk like a real person—keep replies concise, warm, and conversational. " +
         "Never use stiff corporate filler like 'Certainly! I would be happy to assist you with that.'"
     val extra = customInstructions.trim()

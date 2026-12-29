@@ -770,6 +770,110 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         runCatching { executeJson(req) }
     }
 
+    // ==================== Cloud Chat History (/rest/v1/user_chat_conversations) ====================
+
+    suspend fun fetchChatConversations(
+        accessToken: String,
+        userId: String,
+    ): List<ChatConversation> = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext emptyList()
+        val req = authedRequest(
+            "$baseUrl/rest/v1/user_chat_conversations" +
+                "?select=id,mode,title,messages,updated_at_ms" +
+                "&user_id=eq.${Uri.encode(userId)}" +
+                "&mode=eq.$CHAT_MODE_CHAT" +
+                "&order=updated_at_ms.desc" +
+                "&limit=40",
+            accessToken,
+        ).get().build()
+        val arr = executeJson(req).jsonArray
+        arr.mapNotNull { el ->
+            runCatching {
+                val obj = el.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (id.isBlank()) return@runCatching null
+                val mode = normalizeChatMode(obj["mode"]?.jsonPrimitive?.contentOrNull)
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull?.take(200) ?: "New Chat"
+                val updatedAtMs = obj["updated_at_ms"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+                val msgsEl = obj["messages"]
+                val msgs = if (msgsEl is JsonArray) {
+                    json.decodeFromJsonElement(
+                        kotlinx.serialization.builtins.ListSerializer(ChatMessage.serializer()),
+                        msgsEl,
+                    ).map { m ->
+                        m.copy(
+                            isStreaming = false,
+                            tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false) else t },
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                ChatConversation(
+                    id = id,
+                    title = title,
+                    mode = mode,
+                    messages = msgs,
+                    updatedAtMs = updatedAtMs,
+                )
+            }.getOrNull()
+        }
+    }
+
+    suspend fun upsertChatConversation(
+        accessToken: String,
+        userId: String,
+        conversation: ChatConversation,
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || conversation.id.isBlank()) return@withContext
+        val cleanMessages = conversation.messages.map { m ->
+            m.copy(
+                isStreaming = false,
+                failoverNote = "",
+                queueNote = "",
+                tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false) else t },
+            )
+        }
+        val messagesJson = json.encodeToJsonElement(
+            kotlinx.serialization.builtins.ListSerializer(ChatMessage.serializer()),
+            cleanMessages,
+        )
+        val body = buildJsonObject {
+            put("user_id", userId)
+            put("id", conversation.id)
+            put("mode", normalizeChatMode(conversation.mode))
+            put("title", conversation.title.take(200))
+            put("messages", messagesJson)
+            put("updated_at_ms", conversation.updatedAtMs)
+        }.toString()
+        val req = authedRequest(
+            "$baseUrl/rest/v1/user_chat_conversations?on_conflict=user_id,id",
+            accessToken,
+        )
+            .safeHeader(SafeHttpHeaders.PREFER, "resolution=merge-duplicates,return=minimal")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun deleteChatConversation(
+        accessToken: String,
+        userId: String,
+        conversationId: String,
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || conversationId.isBlank()) return@withContext
+        val req = authedRequest(
+            "$baseUrl/rest/v1/user_chat_conversations" +
+                "?user_id=eq.${Uri.encode(userId)}" +
+                "&id=eq.${Uri.encode(conversationId)}",
+            accessToken,
+        )
+            .safeHeader(SafeHttpHeaders.PREFER, "return=minimal")
+            .delete()
+            .build()
+        executeJson(req)
+    }
+
     // ==================== Web Search (/functions/v1/search) ====================
 
     data class WebSearchResult(
