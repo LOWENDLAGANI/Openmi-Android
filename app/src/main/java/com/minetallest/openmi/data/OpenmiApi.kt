@@ -471,7 +471,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
     )
 
     suspend fun fetchModelsCatalog(accessToken: String): ModelsCatalogResult = withContext(Dispatchers.IO) {
-        val req = authedRequest("$baseUrl/functions/v1/models", accessToken).get().build()
+        val req = authedRequest("$baseUrl/functions/v1/models?include_chat_models=1", accessToken).get().build()
         val elem = executeJson(req)
         val arr = when {
             elem is JsonArray -> elem
