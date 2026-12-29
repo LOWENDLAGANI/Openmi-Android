@@ -654,9 +654,7 @@ class OpenmiAgentController(
                 onEvent = { ev ->
                     when (ev) {
                         is ChatStreamEvent.ThinkingDelta -> {
-                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                                m.withThinkingDelta(ev.text)
-                            }
+                            // Hide thinking completely in Personal Chat Mode.
                         }
                         is ChatStreamEvent.TextDelta -> {
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->

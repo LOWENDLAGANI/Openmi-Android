@@ -1112,10 +1112,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val first = list.firstOrNull { !isModelLocked(it) } ?: list.first()
                             updateSettings { it.copy(selectedModel = first.id, selectedModelKey = first.selectionKey) }
                         }
-                        val effectiveChatList = catalog.chatModels.ifEmpty { catalog.models }
+                        val chatList = catalog.chatModels
                         val currentChatId = settings.value.selectedChatModel.trim()
-                        if (effectiveChatList.isNotEmpty() && (currentChatId.isBlank() || effectiveChatList.none { it.id == currentChatId })) {
-                            val firstChat = effectiveChatList.firstOrNull { !isModelLocked(it) } ?: effectiveChatList.first()
+                        if (chatList.isEmpty()) {
+                            if (currentChatId.isNotBlank()) {
+                                updateSettings { it.copy(selectedChatModel = "", selectedChatModelKey = "") }
+                            }
+                        } else if (currentChatId.isBlank() || chatList.none { it.id == currentChatId }) {
+                            val firstChat = chatList.firstOrNull { !isModelLocked(it) } ?: chatList.first()
                             updateSettings { it.copy(selectedChatModel = firstChat.id, selectedChatModelKey = firstChat.selectionKey) }
                         }
                     }
@@ -1691,19 +1695,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         get() = normalizeChatMode(settings.value.activeChatMode) == CHAT_MODE_CHAT
 
     fun availableModelsForCurrentMode(): List<ModelInfo> =
-        if (isChatMode && chatModels.isNotEmpty()) chatModels else models
+        if (isChatMode) chatModels else models
 
     fun activeModelInfo(): ModelInfo? {
         val list = availableModelsForCurrentMode()
         val s = settings.value
-        val selectedId = if (isChatMode) s.selectedChatModel.ifBlank { s.selectedModel } else s.selectedModel
-        val selectedKey = if (isChatMode) s.selectedChatModelKey.ifBlank { s.selectedModelKey } else s.selectedModelKey
+        val selectedId = if (isChatMode) s.selectedChatModel else s.selectedModel
+        val selectedKey = if (isChatMode) s.selectedChatModelKey else s.selectedModelKey
         return list.getOrNull(activeModelIndex(list, selectedId, selectedKey))
     }
 
     fun isActiveModelVisionCapable(): Boolean {
         val m = activeModelInfo()
-        val fallbackId = if (isChatMode) settings.value.selectedChatModel.ifBlank { settings.value.selectedModel } else settings.value.selectedModel
+        val fallbackId = if (isChatMode) settings.value.selectedChatModel else settings.value.selectedModel
         return m?.isVisionCapable ?: isVisionModel(fallbackId)
     }
 
@@ -2249,6 +2253,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val effectiveSwarm = isSlashSwarm
         val clean = if (isSlashSwarm) cleanRaw.substring(6).trim() else effectivePrompt
         if (clean.isBlank() && staged.isEmpty()) return false
+
+        if (chatMode && chatModels.isEmpty()) {
+            haptic(H.WARNING)
+            showToast("No Chat Mode models configured yet. Add them in Admin Panel → Chat Mode Models.")
+            showModelSheet = true
+            return false
+        }
 
         val activeModel = activeModelInfo()
         if (!skipConsentCheck && activeModel != null && activeModel.requiresDataConsent && !activeModel.dataConsentAccepted) {

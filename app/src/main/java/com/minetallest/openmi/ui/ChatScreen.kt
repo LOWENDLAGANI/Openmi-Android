@@ -384,6 +384,65 @@ fun ChatScreen(
 
                     Spacer(Modifier.height(10.dp))
 
+                    // Mode Switcher (Chat vs Code) inside Sidebar
+                    ChatCodeModeSwitcher(
+                        isChatMode = isChatMode,
+                        onSelectMode = { targetMode ->
+                            vm.haptic(H.SELECTION)
+                            vm.setChatMode(targetMode)
+                        },
+                        fillWidth = true,
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // Device Target Switcher (This Phone / Paired PC) inside Sidebar
+                    Surface(
+                        onClick = {
+                            vm.haptic(H.SELECTION)
+                            scope.launch { drawerState.close() }
+                            vm.showRemoteSheet = true
+                        },
+                        shape = Pill,
+                        color = cs.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Sym.Smartphone,
+                                contentDescription = "Device target",
+                                tint = cs.primary,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Text(
+                                "This Phone",
+                                style = MaterialTheme.typography.labelLargeEmphasized,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "PC",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Icon(
+                                Sym.ExpandMore,
+                                contentDescription = "Switch device",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
                     // New Chat Pill Button
                     Surface(
                         onClick = {
@@ -470,33 +529,35 @@ fun ChatScreen(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val activeProjectLabel = remember(s.activeWorkspacePath, s.savedProjects) {
-                            vm.activeProjectName(s)
-                        }
-                        Surface(
-                            onClick = {
-                                vm.haptic(H.SELECTION)
-                                scope.launch { drawerState.close() }
-                                vm.currentTab = MainTab.WORKSPACE
-                            },
-                            shape = Pill,
-                            color = cs.primaryContainer.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f)),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        if (!isChatMode) {
+                            val activeProjectLabel = remember(s.activeWorkspacePath, s.savedProjects) {
+                                vm.activeProjectName(s)
+                            }
+                            Surface(
+                                onClick = {
+                                    vm.haptic(H.SELECTION)
+                                    scope.launch { drawerState.close() }
+                                    vm.currentTab = MainTab.WORKSPACE
+                                },
+                                shape = Pill,
+                                color = cs.primaryContainer.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f)),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Sym.CheckCircle, "Selected project", tint = cs.primary, modifier = Modifier.size(15.dp))
-                                Text(
-                                    activeProjectLabel,
-                                    style = MaterialTheme.typography.labelMediumEmphasized,
-                                    color = cs.onPrimaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Sym.CheckCircle, "Selected project", tint = cs.primary, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        activeProjectLabel,
+                                        style = MaterialTheme.typography.labelMediumEmphasized,
+                                        color = cs.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         Surface(
@@ -507,11 +568,12 @@ fun ChatScreen(
                             },
                             shape = Pill,
                             color = cs.surfaceContainerHigh,
+                            modifier = if (isChatMode) Modifier.fillMaxWidth() else Modifier,
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                             ) {
                                 Icon(Sym.Bolt, null, tint = cs.primary, modifier = Modifier.size(15.dp))
                                 Text(
@@ -563,7 +625,7 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    // Two-line menu icon -> Smooth Sidebar
+                    // Two-line menu icon -> Smooth Sidebar (holds Chat/Code switcher + Phone/PC target)
                     Box(
                         Modifier
                             .size(40.dp)
@@ -573,25 +635,37 @@ fun ChatScreen(
                         TwoLineMenuIcon(tint = cs.onSurface)
                     }
 
-                    // Compact segmented Mode Switcher: [ Chat | Code ]
-                    Box(
+                    // Clean, uncluttered title (Brand / Companion name / active chat title)
+                    Row(
                         Modifier
                             .weight(1f)
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.CenterStart,
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        ChatCodeModeSwitcher(
-                            isChatMode = isChatMode,
-                            onSelectMode = { targetMode ->
-                                vm.haptic(H.SELECTION)
-                                vm.setChatMode(targetMode)
+                        val headerTitle = when {
+                            isChatMode -> companionName
+                            messages.isEmpty() -> "Openmi"
+                            else -> activeConv?.title?.takeIf { it.isNotBlank() } ?: "Openmi"
+                        }
+                        Text(
+                            text = headerTitle,
+                            style = if (messages.isEmpty() || isChatMode) {
+                                MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 20.sp,
+                                )
+                            } else {
+                                MaterialTheme.typography.titleMediumEmphasized
                             },
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
 
-                    // Coding-only top-bar controls (hidden in lightweight Chat Mode)
+                    // Coding-only active status badges (Browser / Swarm when running)
                     if (!isChatMode) {
-                        // In-app AI Browser button (highlighted when active)
                         val browserState by vm.browserController.state.collectAsState()
                         if (s.browserEnabled && (browserState.isActive || browserState.url.isNotBlank())) {
                             Surface(
@@ -626,7 +700,6 @@ fun ChatScreen(
                             }
                         }
 
-                        // Swarm Board badge button (when a swarm is active or has history)
                         if (swarmSession.hasContent) {
                             Surface(
                                 onClick = {
@@ -657,37 +730,6 @@ fun ChatScreen(
                                 }
                             }
                         }
-
-                        // Live View theater button (pulses green when agent/swarm is actively running)
-                        Box(
-                            Modifier
-                                .size(38.dp)
-                                .springClick(CircleShape) {
-                                    vm.haptic(H.LIGHT)
-                                    vm.openLiveView()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Sym.Visibility,
-                                contentDescription = "Live View",
-                                tint = if (liveState.isLive) Color(0xFF34D399) else cs.onSurface,
-                                modifier = Modifier.size(21.dp),
-                            )
-                            if (liveState.isLive) {
-                                Box(
-                                    Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 6.dp, end = 6.dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF34D399)),
-                                )
-                            }
-                        }
-
-                        // Remote Control target switcher pill ("Phone" / paired PC)
-                        RemoteTargetPill(vm = vm)
                     }
 
                     // New Chat button
@@ -867,6 +909,7 @@ fun ChatScreen(
                                 ) {
                                     ChatMessageBubble(
                                         msg = msg,
+                                        hideThinking = isChatMode,
                                         onPreviewImage = { path -> previewImagePath = path },
                                         onRunInTerminal = { code ->
                                             vm.haptic(H.MEDIUM)
@@ -1184,7 +1227,7 @@ fun ChatScreen(
                                 }
                             }
 
-                            if (!isChatMode && (swarmSession.hasContent || liveState.isLive || liveState.files.isNotEmpty())) {
+                            if (!isChatMode && swarmSession.hasContent) {
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -1216,36 +1259,6 @@ fun ChatScreen(
                                         }
                                     }
 
-                                    if (liveState.isLive || liveState.files.isNotEmpty()) {
-                                        Surface(
-                                            onClick = {
-                                                vm.haptic(H.LIGHT)
-                                                vm.openLiveView()
-                                            },
-                                            shape = Pill,
-                                            color = if (liveState.isLive) Color(0xFF064E3B) else cs.surfaceContainerHighest.copy(alpha = 0.7f),
-                                            border = if (liveState.isLive) BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.7f)) else null,
-                                        ) {
-                                            Row(
-                                                Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                Icon(
-                                                    Sym.Visibility,
-                                                    null,
-                                                    tint = if (liveState.isLive) Color(0xFF6EE7B7) else cs.onSurfaceVariant,
-                                                    modifier = Modifier.size(13.dp),
-                                                )
-                                                Text(
-                                                    if (liveState.isLive) "Watch Live" else "Live View",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = if (liveState.isLive) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = if (liveState.isLive) Color(0xFF6EE7B7) else cs.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                    }
                                     val activeSafetyMode = com.minetallest.openmi.agent.SafetyMode.fromWire(s.safetyMode, s.autoApproveCommands)
                                     Surface(
                                         onClick = { vm.haptic(H.LIGHT); vm.togglePlanMode() },
@@ -2052,11 +2065,12 @@ private fun AnnouncementBanner(notice: Announcement, onDismiss: () -> Unit) {
     }
 }
 
-/** Compact Material 3 segmented pill in the top bar for toggling between Chat and Code modes. */
+/** Compact Material 3 segmented pill for toggling between Chat and Code modes. */
 @Composable
 private fun ChatCodeModeSwitcher(
     isChatMode: Boolean,
     onSelectMode: (String) -> Unit,
+    fillWidth: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalSettings.current
@@ -2065,11 +2079,14 @@ private fun ChatCodeModeSwitcher(
         shape = Pill,
         color = containerColor,
         border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+        modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
     ) {
         Row(
-            Modifier.padding(3.dp),
+            Modifier
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             listOf(
                 CHAT_MODE_CHAT to "Chat",
@@ -2090,14 +2107,19 @@ private fun ChatCodeModeSwitcher(
                     onClick = { onSelectMode(modeId) },
                     shape = Pill,
                     color = bg,
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                 ) {
-                    Text(
-                        text = label,
-                        style = if (selected) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
-                        color = fg,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = if (selected) MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.labelLarge,
+                            color = fg,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -2418,6 +2440,7 @@ private fun WaitingIndicator() = Row(verticalAlignment = Alignment.CenterVertica
 @Composable
 private fun ChatMessageBubble(
     msg: ChatMessage,
+    hideThinking: Boolean = false,
     onPreviewImage: (String) -> Unit,
     onRunInTerminal: (String) -> Unit,
 ) {
@@ -2615,7 +2638,7 @@ private fun ChatMessageBubble(
                     val segKey = "${msg.id}:${seg.id.ifBlank { idx.toString() }}"
                     when (seg.kind) {
                         ChatMessage.SEGMENT_THINKING -> {
-                            if (seg.text.isNotBlank()) {
+                            if (!hideThinking && seg.text.isNotBlank()) {
                                 ThinkingCard(
                                     segmentKey = segKey,
                                     thinking = seg.text,
@@ -2652,7 +2675,7 @@ private fun ChatMessageBubble(
                 }
             } else {
                 // Legacy fallback for messages saved before inline segments existed
-                if (msg.thinking.isNotBlank()) {
+                if (!hideThinking && msg.thinking.isNotBlank()) {
                     ThinkingCard(
                         segmentKey = msg.id,
                         thinking = msg.thinking,

@@ -1510,8 +1510,32 @@ private fun ModelPickerSheet(vm: MainViewModel, onDismiss: () -> Unit) = OpenmiS
     val isUltra = vm.credits.isUltra
     val isPaid = isUltra || vm.credits.isPaid
     val modeModels = vm.availableModelsForCurrentMode()
-    val selectedId = if (isChatMode) s.selectedChatModel.ifBlank { s.selectedModel } else s.selectedModel
-    val selectedKey = if (isChatMode) s.selectedChatModelKey.ifBlank { s.selectedModelKey } else s.selectedModelKey
+    if (isChatMode && modeModels.isEmpty()) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = cs.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "No Chat Mode models configured",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                )
+                Text(
+                    "Chat Mode uses its own separate model catalog. Add models under Admin Panel → Chat Mode Models.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
+        return@OpenmiSheet
+    }
+    val selectedId = if (isChatMode) s.selectedChatModel else s.selectedModel
+    val selectedKey = if (isChatMode) s.selectedChatModelKey else s.selectedModelKey
     val activeModelIdx = vm.activeModelIndex(modeModels, selectedId, selectedKey)
     modeModels.forEachIndexed { idx, m ->
         val selected = idx == activeModelIdx
