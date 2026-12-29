@@ -12,6 +12,7 @@ import com.minetallest.openmi.BuildConfig
 import com.minetallest.openmi.data.SafeHttpHeaders
 import com.minetallest.openmi.data.safeHeader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,9 +20,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -79,10 +83,24 @@ sealed interface UpdateState {
  */
 class OpenmiUpdater(private val context: Context) {
 
+    // Short keep-alive pool avoids stale Android sockets ("Software caused connection abort")
+    // after carrier NAT drops or background/foreground transitions.
+    private val connectionPool = ConnectionPool(2, 20, TimeUnit.SECONDS)
+
     private val http = OkHttpClient.Builder()
+        .connectionPool(connectionPool)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
+        .build()
+
+    // Used for `/releases/latest` so we read the lightweight 302 Location header directly
+    // without fetching the heavy GitHub HTML release page (which often 503s under load).
+    private val noRedirectHttp = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private val json = Json {
@@ -113,14 +131,12 @@ class OpenmiUpdater(private val context: Context) {
             val info = try {
                 fetchLatestReleaseViaApi()
             } catch (apiErr: Throwable) {
-                // Unauthenticated GitHub API is rate-limited (HTTP 403/429). Fall back to the
-                // public releases web endpoint, which is not subject to API rate limits.
+                // Unauthenticated GitHub API can be rate-limited (HTTP 403/429) or transiently
+                // unavailable (502/503/504 / connection abort). Fall back to lightweight web paths.
                 try {
                     fetchLatestReleaseViaWeb()
                 } catch (webErr: Throwable) {
-                    throw IllegalStateException(
-                        "${apiErr.message ?: "GitHub API failed"}; fallback: ${webErr.message ?: "web release check failed"}",
-                    )
+                    throw IllegalStateException(formatFriendlyUpdateError(apiErr, webErr))
                 }
             }
 
@@ -154,7 +170,34 @@ class OpenmiUpdater(private val context: Context) {
         }
     }
 
-    private fun fetchLatestReleaseViaApi(): AppReleaseInfo? {
+    private suspend fun <T> executeWithRetry(
+        client: OkHttpClient = http,
+        request: Request,
+        maxAttempts: Int = 3,
+        handle: (Response) -> T,
+    ): T {
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                client.newCall(request).execute().use { resp ->
+                    if (isRetryableHttpStatus(resp.code) && attempt < maxAttempts) {
+                        lastError = IllegalStateException("HTTP ${resp.code}")
+                    } else {
+                        return handle(resp)
+                    }
+                }
+            } catch (err: IOException) {
+                // Evict stale/aborted sockets (e.g. "Software caused connection abort") before retrying.
+                connectionPool.evictAll()
+                lastError = err
+                if (attempt >= maxAttempts) throw err
+            }
+            delay(500L * attempt * attempt)
+        }
+        throw lastError ?: IllegalStateException("Request failed after $maxAttempts attempts")
+    }
+
+    private suspend fun fetchLatestReleaseViaApi(): AppReleaseInfo? {
         val url = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
         val req = Request.Builder()
             .url(url)
@@ -162,7 +205,7 @@ class OpenmiUpdater(private val context: Context) {
             .safeHeader(SafeHttpHeaders.USER_AGENT, userAgent())
             .build()
 
-        val dto = http.newCall(req).execute().use { resp ->
+        val dto = executeWithRetry(http, req) { resp ->
             if (!resp.isSuccessful) {
                 throw IllegalStateException("GitHub API ${resp.code}")
             }
@@ -195,25 +238,11 @@ class OpenmiUpdater(private val context: Context) {
         )
     }
 
-    private fun fetchLatestReleaseViaWeb(): AppReleaseInfo? {
+    private suspend fun fetchLatestReleaseViaWeb(): AppReleaseInfo? {
         val repo = BuildConfig.GITHUB_REPO
-        val latestUrl = "https://github.com/$repo/releases/latest"
-        val req = Request.Builder()
-            .url(latestUrl)
-            .safeHeader(SafeHttpHeaders.ACCEPT, "text/html")
-            .safeHeader(SafeHttpHeaders.USER_AGENT, userAgent())
-            .build()
-
-        // `/releases/latest` redirects to `/releases/tag/<tag>` without using the rate-limited API.
-        val finalUrl = http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("GitHub releases ${resp.code}")
-            }
-            resp.request.url.toString()
-        }
-
-        val tag = parseTagFromReleaseUrl(finalUrl)
-            ?: throw IllegalStateException("Could not determine latest release tag")
+        val tag = resolveLatestTagViaRedirect(repo)
+            ?: resolveLatestTagViaAtom(repo)
+            ?: throw IllegalStateException("GitHub releases temporarily unavailable")
 
         val encodedTag = Uri.encode(tag)
         val base = "https://github.com/$repo/releases/download/$encodedTag"
@@ -269,13 +298,48 @@ class OpenmiUpdater(private val context: Context) {
         )
     }
 
-    private fun fetchTextOrNull(url: String): String? {
+    private suspend fun resolveLatestTagViaRedirect(repo: String): String? {
+        val latestUrl = "https://github.com/$repo/releases/latest"
+        // Requesting JSON without following redirects returns a lightweight 302 with the
+        // target tag in `Location`, avoiding GitHub's heavy HTML release page (frequent 503).
+        val req = Request.Builder()
+            .url(latestUrl)
+            .safeHeader(SafeHttpHeaders.ACCEPT, "application/json")
+            .safeHeader(SafeHttpHeaders.USER_AGENT, userAgent())
+            .build()
+
+        return runCatching {
+            executeWithRetry(noRedirectHttp, req, maxAttempts = 2) { resp ->
+                if (resp.code in 300..399) {
+                    val location = resp.header("Location").orEmpty()
+                    parseTagFromReleaseUrl(location)
+                        ?: throw IllegalStateException("Unexpected redirect: $location")
+                } else if (resp.isSuccessful) {
+                    parseTagFromReleaseUrl(resp.request.url.toString())
+                        ?: runCatching {
+                            json.decodeFromString(GitHubReleaseDto.serializer(), resp.body.string())
+                                .tagName
+                                .takeIf { it.isNotBlank() }
+                        }.getOrNull()
+                } else {
+                    throw IllegalStateException("GitHub releases ${resp.code}")
+                }
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun resolveLatestTagViaAtom(repo: String): String? {
+        val feed = fetchTextOrNull("https://github.com/$repo/releases.atom") ?: return null
+        return parseLatestTagFromAtom(feed)
+    }
+
+    private suspend fun fetchTextOrNull(url: String): String? {
         val req = Request.Builder()
             .url(url)
             .safeHeader(SafeHttpHeaders.USER_AGENT, userAgent())
             .build()
         return runCatching {
-            http.newCall(req).execute().use { resp ->
+            executeWithRetry(http, req, maxAttempts = 2) { resp ->
                 if (!resp.isSuccessful) null else resp.body.string()
             }
         }.getOrNull()
@@ -305,37 +369,72 @@ class OpenmiUpdater(private val context: Context) {
             val tmp = File(updatesDir, "${target.name}.part")
             _state.value = UpdateState.Downloading(release, 0f, 0L, release.apkSizeBytes)
 
-            val req = Request.Builder()
-                .url(release.apkUrl)
-                .safeHeader(SafeHttpHeaders.USER_AGENT, "Openmi-Android/${BuildConfig.VERSION_NAME}")
-                .build()
+            var lastDownloadErr: Throwable? = null
+            var downloadedOk = false
+            for (attempt in 1..3) {
+                try {
+                    val existingBytes = if (tmp.exists() && tmp.length() > 0L) tmp.length() else 0L
+                    val reqBuilder = Request.Builder()
+                        .url(release.apkUrl)
+                        .safeHeader(SafeHttpHeaders.USER_AGENT, userAgent())
+                    if (existingBytes > 0L) {
+                        reqBuilder.header("Range", "bytes=$existingBytes-")
+                    }
 
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Download failed (HTTP ${resp.code})")
-                }
-                val body = resp.body
-                val total = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
-                var downloaded = 0L
-                var lastEmit = 0L
+                    http.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (isRetryableHttpStatus(resp.code) && attempt < 3) {
+                            throw IOException("Download server temporarily unavailable (HTTP ${resp.code})")
+                        }
+                        if (!resp.isSuccessful && resp.code != 416) {
+                            throw IllegalStateException("Download failed (HTTP ${resp.code})")
+                        }
+                        if (resp.code == 416) {
+                            // Range not satisfiable: discard partial file and retry from scratch.
+                            tmp.delete()
+                            if (attempt < 3) throw IOException("Resetting partial download")
+                            throw IllegalStateException("Download failed (HTTP 416)")
+                        }
 
-                body.byteStream().use { input ->
-                    tmp.outputStream().use { out ->
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmit >= 120L || (total > 0 && downloaded >= total)) {
-                                lastEmit = now
-                                val prog = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                                _state.value = UpdateState.Downloading(release, prog, downloaded, total)
+                        val resumed = resp.code == 206 && existingBytes > 0L
+                        val body = resp.body
+                        val contentLen = body.contentLength()
+                        val total = when {
+                            resumed && contentLen > 0L -> existingBytes + contentLen
+                            contentLen > 0L -> contentLen
+                            else -> release.apkSizeBytes
+                        }
+                        var downloaded = if (resumed) existingBytes else 0L
+                        var lastEmit = 0L
+
+                        body.byteStream().use { input ->
+                            java.io.FileOutputStream(tmp, resumed).use { out ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    out.write(buf, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmit >= 120L || (total > 0 && downloaded >= total)) {
+                                        lastEmit = now
+                                        val prog = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                                        _state.value = UpdateState.Downloading(release, prog, downloaded, total)
+                                    }
+                                }
                             }
                         }
                     }
+                    downloadedOk = true
+                    break
+                } catch (err: IOException) {
+                    connectionPool.evictAll()
+                    lastDownloadErr = err
+                    if (attempt >= 3) throw err
+                    delay(750L * attempt)
                 }
+            }
+            if (!downloadedOk) {
+                throw lastDownloadErr ?: IllegalStateException("APK download failed")
             }
 
             if (!verifySha256(tmp, expectedSha)) {
@@ -403,7 +502,7 @@ class OpenmiUpdater(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun resolveExpectedSha256(asset: GitHubReleaseAsset, release: GitHubReleaseDto): String? {
+    private suspend fun resolveExpectedSha256(asset: GitHubReleaseAsset, release: GitHubReleaseDto): String? {
         // 1. Native GitHub Releases API digest field (`sha256:<64-hex>`)
         normalizeSha256Hex(asset.digest)?.let { return it }
 
@@ -414,15 +513,7 @@ class OpenmiUpdater(private val context: Context) {
                 (n == "${asset.name.lowercase()}.sha256" || n.endsWith(".sha256") || n == "sha256sums" || n == "sha256sums.txt")
         }
         if (shaAsset != null) {
-            val fetched = runCatching {
-                val req = Request.Builder()
-                    .url(shaAsset.browserDownloadUrl)
-                    .safeHeader(SafeHttpHeaders.USER_AGENT, "Openmi-Android/${BuildConfig.VERSION_NAME}")
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) null else resp.body.string()
-                }
-            }.getOrNull()
+            val fetched = fetchTextOrNull(shaAsset.browserDownloadUrl)
             extractSha256FromText(fetched, asset.name)?.let { return it }
         }
 
@@ -449,6 +540,36 @@ class OpenmiUpdater(private val context: Context) {
         private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
         private val BODY_SHA256_REGEX = Regex("sha256:([0-9a-fA-F]{64})", RegexOption.IGNORE_CASE)
         private val SUMFILE_LINE_REGEX = Regex("^([0-9a-fA-F]{64})(?:\\s+\\*?(.+))?$")
+        private val ATOM_RELEASE_HREF_REGEX = Regex("""href=["']([^"']*/releases/tag/[^"']+)["']""", RegexOption.IGNORE_CASE)
+
+        internal fun isRetryableHttpStatus(code: Int): Boolean =
+            code == 408 || code == 429 || code in 500..599
+
+        internal fun parseLatestTagFromAtom(xml: String?): String? {
+            if (xml.isNullOrBlank()) return null
+            val tags = ATOM_RELEASE_HREF_REGEX.findAll(xml)
+                .mapNotNull { m -> parseTagFromReleaseUrl(m.groupValues[1]) }
+                .distinct()
+                .toList()
+            if (tags.isEmpty()) return null
+            return tags.firstOrNull { !it.contains('-') } ?: tags.first()
+        }
+
+        internal fun formatFriendlyUpdateError(apiErr: Throwable, webErr: Throwable): String {
+            val combined = "${apiErr.message.orEmpty()} ${webErr.message.orEmpty()}"
+            return when {
+                combined.contains("503") || combined.contains("504") || combined.contains("502") ||
+                    combined.contains("temporarily unavailable", ignoreCase = true) ->
+                    "GitHub Releases is temporarily unavailable. Please try again in a moment."
+                combined.contains("connection abort", ignoreCase = true) ||
+                    combined.contains("timeout", ignoreCase = true) ||
+                    combined.contains("reset", ignoreCase = true) ||
+                    combined.contains("Unable to resolve host", ignoreCase = true) ->
+                    "Network connection was interrupted while checking for updates. Please try again."
+                else ->
+                    "${apiErr.message ?: "GitHub API failed"}; fallback: ${webErr.message ?: "web release check failed"}"
+            }
+        }
 
         internal fun normalizeSha256Hex(raw: String?): String? {
             val clean = raw?.trim()?.removePrefix("sha256:")?.removePrefix("SHA256:")?.trim() ?: return null

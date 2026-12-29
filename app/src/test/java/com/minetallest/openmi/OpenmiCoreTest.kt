@@ -322,6 +322,23 @@ class OpenmiCoreTest {
                 "https://github.com/LOWENDLAGANI/Openmi-Android/releases",
             ),
         )
+        val atomXml = """
+            <feed>
+              <entry><link rel="alternate" href="https://github.com/LOWENDLAGANI/Openmi-Android/releases/tag/v2.0.10-debug"/></entry>
+              <entry><link rel="alternate" href="https://github.com/LOWENDLAGANI/Openmi-Android/releases/tag/v2.0.9"/></entry>
+            </feed>
+        """.trimIndent()
+        assertEquals("v2.0.9", com.minetallest.openmi.update.OpenmiUpdater.parseLatestTagFromAtom(atomXml))
+        assertTrue(com.minetallest.openmi.update.OpenmiUpdater.isRetryableHttpStatus(503))
+        assertTrue(com.minetallest.openmi.update.OpenmiUpdater.isRetryableHttpStatus(504))
+        assertTrue(com.minetallest.openmi.update.OpenmiUpdater.isRetryableHttpStatus(429))
+        assertFalse(com.minetallest.openmi.update.OpenmiUpdater.isRetryableHttpStatus(404))
+        assertTrue(
+            com.minetallest.openmi.update.OpenmiUpdater.formatFriendlyUpdateError(
+                IllegalStateException("Software caused connection abort"),
+                IllegalStateException("GitHub releases 503"),
+            ).contains("temporarily unavailable", ignoreCase = true),
+        )
     }
 
     @Test
