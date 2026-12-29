@@ -998,10 +998,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         val tokenToRevoke = store.session.value.accessToken
+        chatSettingsSyncJob?.cancel()
+        chatSettingsSyncJob = null
+        hasSyncedChatSettingsForUserId = null
         stopAgent()
         agentController.clearTodos()
         store.clearSession()
         store.saveAdminPassphrase("")
+        store.updateSettings {
+            it.copy(
+                activeChatMode = CHAT_MODE_CODE,
+                companionName = "",
+                companionVibe = DEFAULT_COMPANION_VIBE,
+                companionCustomInstructions = "",
+                hasCompletedCompanionSetup = false,
+                selectedChatModel = "",
+                selectedChatModelKey = "",
+                chatSettingsUpdatedAtMs = 0L,
+            )
+        }
+        store.updateConversations(persist = true) { list ->
+            list.filter { normalizeChatMode(it.mode) != CHAT_MODE_CHAT }
+        }
         if (tokenToRevoke.isNotBlank()) {
             viewModelScope.launch {
                 api.logout(tokenToRevoke)
@@ -1138,6 +1156,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 launch {
                     runCatching { agentController.syncChatHistoryFromBackend() }
+                }
+                launch {
+                    runCatching { syncChatModeSettingsFromBackend(token) }
                 }
                 launch {
                     val user = runCatching { api.fetchCurrentUser(token) }.getOrNull()
@@ -1714,19 +1735,120 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return m?.isVisionCapable ?: isVisionModel(fallbackId)
     }
 
+    private var chatSettingsSyncJob: Job? = null
+    private var hasSyncedChatSettingsForUserId: String? = null
+
+    private fun scheduleSyncChatModeSettingsToBackend(immediate: Boolean = false) {
+        val currentSession = session.value
+        if (!currentSession.isSignedIn || currentSession.userId.isBlank()) return
+        chatSettingsSyncJob?.cancel()
+        chatSettingsSyncJob = viewModelScope.launch {
+            if (!immediate) delay(700L)
+            runCatching {
+                val activeSession = session.value
+                if (!activeSession.isSignedIn || activeSession.userId.isBlank()) return@runCatching
+                val payload = settings.value.toCloudChatModeSettings()
+                api.upsertChatModeSettings(validAccessToken(), activeSession.userId, payload)
+            }
+        }
+    }
+
+    private suspend fun syncChatModeSettingsFromBackend(
+        token: String? = null,
+        preserveCurrentMode: Boolean = false,
+    ) {
+        val activeSession = session.value
+        val uid = activeSession.userId
+        if (!activeSession.isSignedIn || uid.isBlank()) return
+        val accessToken = token?.takeIf { it.isNotBlank() } ?: validAccessToken()
+        val remote = runCatching { api.fetchChatModeSettings(accessToken, uid) }.getOrNull()
+        val local = settings.value
+
+        if (remote == null) {
+            hasSyncedChatSettingsForUserId = uid
+            if (local.hasCustomChatModeSettings()) {
+                val stampedAt = local.chatSettingsUpdatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                if (local.chatSettingsUpdatedAtMs == 0L) {
+                    updateSettings { it.copy(chatSettingsUpdatedAtMs = stampedAt) }
+                }
+                runCatching {
+                    api.upsertChatModeSettings(accessToken, uid, local.toCloudChatModeSettings(stampedAt))
+                }
+            }
+            return
+        }
+
+        val remoteHasIdentity = remote.hasCompletedCompanionSetup || remote.companionName.isNotBlank()
+        val localHasIdentity = local.hasCompletedCompanionSetup || normalizeCompanionName(local.companionName).isNotBlank()
+        val localIsNewer = local.chatSettingsUpdatedAtMs > remote.updatedAtMs &&
+            (localHasIdentity || !remoteHasIdentity)
+
+        hasSyncedChatSettingsForUserId = uid
+
+        if (localIsNewer) {
+            runCatching {
+                api.upsertChatModeSettings(accessToken, uid, local.toCloudChatModeSettings())
+            }
+            return
+        }
+
+        val previousMode = normalizeChatMode(local.activeChatMode)
+        val nextMode = if (preserveCurrentMode) previousMode else normalizeChatMode(remote.activeChatMode)
+        val modeChangedLocally = preserveCurrentMode && nextMode != normalizeChatMode(remote.activeChatMode)
+        val nextUpdatedAtMs = if (modeChangedLocally) System.currentTimeMillis() else remote.updatedAtMs
+
+        updateSettings { s ->
+            s.copy(
+                activeChatMode = nextMode,
+                companionName = normalizeCompanionName(remote.companionName),
+                companionVibe = normalizeCompanionVibe(remote.companionVibe),
+                companionCustomInstructions = remote.companionCustomInstructions.take(1500),
+                hasCompletedCompanionSetup = remote.hasCompletedCompanionSetup || remote.companionName.isNotBlank(),
+                selectedChatModel = remote.selectedChatModel.ifBlank { s.selectedChatModel },
+                selectedChatModelKey = if (remote.selectedChatModel.isNotBlank()) remote.selectedChatModelKey else s.selectedChatModelKey,
+                chatSettingsUpdatedAtMs = nextUpdatedAtMs,
+            )
+        }
+
+        if (!preserveCurrentMode && nextMode != previousMode && !isAgentRunning) {
+            if (nextMode == CHAT_MODE_CHAT) showModelSheet = false
+            val conv = agentController.switchMode(nextMode, activeWorkspaceDir().absolutePath)
+            activeConversationId = conv.id
+        }
+
+        if (modeChangedLocally) {
+            runCatching {
+                api.upsertChatModeSettings(accessToken, uid, settings.value.toCloudChatModeSettings(nextUpdatedAtMs))
+            }
+        }
+    }
+
     fun setChatMode(mode: String) {
         val norm = normalizeChatMode(mode)
         if (normalizeChatMode(settings.value.activeChatMode) == norm) return
         if (isAgentRunning) stopAgent()
         if (norm == CHAT_MODE_CHAT) showModelSheet = false
-        updateSettings { it.copy(activeChatMode = norm) }
+        val currentSession = session.value
+        val alreadySynced = currentSession.isSignedIn && hasSyncedChatSettingsForUserId == currentSession.userId
+        if (alreadySynced) {
+            val now = System.currentTimeMillis()
+            updateSettings { it.copy(activeChatMode = norm, chatSettingsUpdatedAtMs = now) }
+            scheduleSyncChatModeSettingsToBackend(immediate = true)
+        } else {
+            updateSettings { it.copy(activeChatMode = norm) }
+        }
         val conv = agentController.switchMode(norm, activeWorkspaceDir().absolutePath)
         activeConversationId = conv.id
-        if (norm == CHAT_MODE_CHAT && session.value.isSignedIn) {
+        if (currentSession.isSignedIn) {
             viewModelScope.launch {
-                runCatching { agentController.syncChatHistoryFromBackend() }
-                val syncedActive = agentController.activeConversationId.value
-                if (syncedActive.isNotBlank()) activeConversationId = syncedActive
+                if (!alreadySynced) {
+                    runCatching { syncChatModeSettingsFromBackend(preserveCurrentMode = true) }
+                }
+                if (norm == CHAT_MODE_CHAT) {
+                    runCatching { agentController.syncChatHistoryFromBackend() }
+                    val syncedActive = agentController.activeConversationId.value
+                    if (syncedActive.isNotBlank()) activeConversationId = syncedActive
+                }
             }
         }
     }
@@ -1735,13 +1857,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cleanName = normalizeCompanionName(name)
         if (cleanName.isBlank()) return
         val cleanVibe = normalizeCompanionVibe(vibe)
+        val now = System.currentTimeMillis()
         updateSettings {
             it.copy(
                 companionName = cleanName,
                 companionVibe = cleanVibe,
                 hasCompletedCompanionSetup = true,
+                chatSettingsUpdatedAtMs = now,
             )
         }
+        session.value.userId.takeIf { it.isNotBlank() }?.let { hasSyncedChatSettingsForUserId = it }
+        scheduleSyncChatModeSettingsToBackend(immediate = true)
         val conv = agentController.activeConversation(activeWorkspaceDir().absolutePath, mode = CHAT_MODE_CHAT)
         activeConversationId = conv.id
         if (conv.messages.isEmpty()) {
@@ -1764,14 +1890,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         vibe: String? = null,
         customInstructions: String? = null,
     ) {
+        val now = System.currentTimeMillis()
         updateSettings { s ->
             val nextName = name?.let { normalizeCompanionName(it) }?.takeIf { it.isNotBlank() } ?: s.companionName
             s.copy(
                 companionName = nextName,
                 companionVibe = vibe?.let { normalizeCompanionVibe(it) } ?: s.companionVibe,
                 companionCustomInstructions = customInstructions?.take(1500) ?: s.companionCustomInstructions,
+                hasCompletedCompanionSetup = s.hasCompletedCompanionSetup || nextName.isNotBlank(),
+                chatSettingsUpdatedAtMs = now,
             )
         }
+        session.value.userId.takeIf { it.isNotBlank() }?.let { hasSyncedChatSettingsForUserId = it }
+        scheduleSyncChatModeSettingsToBackend(immediate = customInstructions == null)
     }
 
     fun stageChatAttachmentsFromUris(uris: List<Uri>, forceImages: Boolean = false) {
@@ -1900,7 +2031,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
         if (isChatMode) {
-            updateSettings { it.copy(selectedChatModel = model.id, selectedChatModelKey = model.selectionKey) }
+            val now = System.currentTimeMillis()
+            updateSettings {
+                it.copy(
+                    selectedChatModel = model.id,
+                    selectedChatModelKey = model.selectionKey,
+                    chatSettingsUpdatedAtMs = now,
+                )
+            }
+            scheduleSyncChatModeSettingsToBackend(immediate = true)
         } else {
             updateSettings { it.copy(selectedModel = model.id, selectedModelKey = model.selectionKey) }
         }
@@ -1936,7 +2075,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (it.id == target.id) it.copy(dataConsentAccepted = true) else it
                 }
                 if (isChatMode) {
-                    updateSettings { it.copy(selectedChatModel = target.id, selectedChatModelKey = target.selectionKey) }
+                    val now = System.currentTimeMillis()
+                    updateSettings {
+                        it.copy(
+                            selectedChatModel = target.id,
+                            selectedChatModelKey = target.selectionKey,
+                            chatSettingsUpdatedAtMs = now,
+                        )
+                    }
+                    scheduleSyncChatModeSettingsToBackend(immediate = true)
                 } else {
                     updateSettings { it.copy(selectedModel = target.id, selectedModelKey = target.selectionKey) }
                 }

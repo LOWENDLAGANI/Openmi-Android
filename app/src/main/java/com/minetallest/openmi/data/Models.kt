@@ -67,6 +67,8 @@ data class AppSettings(
     /** Independent model selection for Chat mode (falls back to Code model when blank). */
     val selectedChatModel: String = "",
     val selectedChatModelKey: String = "",
+    /** Last local/remote modification timestamp (epoch ms) for Chat Mode settings sync. */
+    val chatSettingsUpdatedAtMs: Long = 0L,
 )
 
 @Serializable
@@ -804,5 +806,39 @@ fun buildCompanionSystemPrompt(
     val extra = customInstructions.trim()
     return if (extra.isNotBlank()) "$base\n\nCustom instructions from the user:\n$extra" else base
 }
+
+@Serializable
+data class CloudChatModeSettings(
+    @SerialName("companion_name") val companionName: String = "",
+    @SerialName("companion_vibe") val companionVibe: String = DEFAULT_COMPANION_VIBE,
+    @SerialName("companion_custom_instructions") val companionCustomInstructions: String = "",
+    @SerialName("has_completed_companion_setup") val hasCompletedCompanionSetup: Boolean = false,
+    @SerialName("active_chat_mode") val activeChatMode: String = CHAT_MODE_CODE,
+    @SerialName("selected_chat_model") val selectedChatModel: String = "",
+    @SerialName("selected_chat_model_key") val selectedChatModelKey: String = "",
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+)
+
+fun AppSettings.toCloudChatModeSettings(
+    updatedAtMsOverride: Long? = null,
+): CloudChatModeSettings = CloudChatModeSettings(
+    companionName = normalizeCompanionName(companionName),
+    companionVibe = normalizeCompanionVibe(companionVibe),
+    companionCustomInstructions = companionCustomInstructions.take(1500),
+    hasCompletedCompanionSetup = hasCompletedCompanionSetup || normalizeCompanionName(companionName).isNotBlank(),
+    activeChatMode = normalizeChatMode(activeChatMode),
+    selectedChatModel = selectedChatModel.trim().take(200),
+    selectedChatModelKey = selectedChatModelKey.trim().take(400),
+    updatedAtMs = updatedAtMsOverride ?: chatSettingsUpdatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+)
+
+fun AppSettings.hasCustomChatModeSettings(): Boolean =
+    hasCompletedCompanionSetup ||
+        normalizeCompanionName(companionName).isNotBlank() ||
+        companionCustomInstructions.isNotBlank() ||
+        normalizeCompanionVibe(companionVibe) != DEFAULT_COMPANION_VIBE ||
+        selectedChatModel.isNotBlank() ||
+        normalizeChatMode(activeChatMode) == CHAT_MODE_CHAT
+
 
 

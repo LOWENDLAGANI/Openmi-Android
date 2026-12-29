@@ -874,6 +874,73 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         executeJson(req)
     }
 
+    // ==================== Cloud Chat Mode Settings (/rest/v1/user_chat_settings) ====================
+
+    suspend fun fetchChatModeSettings(
+        accessToken: String,
+        userId: String,
+    ): CloudChatModeSettings? = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext null
+        val req = authedRequest(
+            "$baseUrl/rest/v1/user_chat_settings" +
+                "?select=companion_name,companion_vibe,companion_custom_instructions," +
+                "has_completed_companion_setup,active_chat_mode,selected_chat_model," +
+                "selected_chat_model_key,updated_at_ms" +
+                "&user_id=eq.${Uri.encode(userId)}" +
+                "&limit=1",
+            accessToken,
+        ).get().build()
+        val arr = executeJson(req).jsonArray
+        val obj = arr.firstOrNull()?.jsonObject ?: return@withContext null
+        val name = normalizeCompanionName(obj["companion_name"]?.jsonPrimitive?.contentOrNull)
+        val vibe = normalizeCompanionVibe(obj["companion_vibe"]?.jsonPrimitive?.contentOrNull)
+        val instructions = obj["companion_custom_instructions"]?.jsonPrimitive?.contentOrNull?.take(1500).orEmpty()
+        val completed = (obj["has_completed_companion_setup"]?.jsonPrimitive?.booleanOrNull == true) || name.isNotBlank()
+        val activeMode = normalizeChatMode(obj["active_chat_mode"]?.jsonPrimitive?.contentOrNull)
+        val modelId = obj["selected_chat_model"]?.jsonPrimitive?.contentOrNull?.trim()?.take(200).orEmpty()
+        val modelKey = obj["selected_chat_model_key"]?.jsonPrimitive?.contentOrNull?.trim()?.take(400).orEmpty()
+        val updatedAtMs = obj["updated_at_ms"]?.jsonPrimitive?.longOrNull ?: 0L
+        CloudChatModeSettings(
+            companionName = name,
+            companionVibe = vibe,
+            companionCustomInstructions = instructions,
+            hasCompletedCompanionSetup = completed,
+            activeChatMode = activeMode,
+            selectedChatModel = modelId,
+            selectedChatModelKey = modelKey,
+            updatedAtMs = updatedAtMs,
+        )
+    }
+
+    suspend fun upsertChatModeSettings(
+        accessToken: String,
+        userId: String,
+        settings: CloudChatModeSettings,
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
+        val cleanName = normalizeCompanionName(settings.companionName)
+        val cleanVibe = normalizeCompanionVibe(settings.companionVibe)
+        val body = buildJsonObject {
+            put("user_id", userId)
+            put("companion_name", cleanName)
+            put("companion_vibe", cleanVibe)
+            put("companion_custom_instructions", settings.companionCustomInstructions.take(1500))
+            put("has_completed_companion_setup", settings.hasCompletedCompanionSetup || cleanName.isNotBlank())
+            put("active_chat_mode", normalizeChatMode(settings.activeChatMode))
+            put("selected_chat_model", settings.selectedChatModel.trim().take(200))
+            put("selected_chat_model_key", settings.selectedChatModelKey.trim().take(400))
+            put("updated_at_ms", settings.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis())
+        }.toString()
+        val req = authedRequest(
+            "$baseUrl/rest/v1/user_chat_settings?on_conflict=user_id",
+            accessToken,
+        )
+            .safeHeader(SafeHttpHeaders.PREFER, "resolution=merge-duplicates,return=minimal")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        executeJson(req)
+    }
+
     // ==================== Web Search (/functions/v1/search) ====================
 
     data class WebSearchResult(
