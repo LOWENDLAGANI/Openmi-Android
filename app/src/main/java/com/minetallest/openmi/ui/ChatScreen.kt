@@ -268,7 +268,7 @@ fun ChatScreen(
     val activeModel = remember(vm.models, s.selectedModel, s.selectedModelKey, vm.credits.isPaid, vm.credits.isUltra) {
         vm.activeModelInfo()
     }
-    val activeModelLabel = activeModel?.shownName ?: s.selectedModel
+    val activeModelLabel = activeModel?.shownName.orEmpty()
     val activeModelVisionCapable = remember(activeModel, s.selectedModel) {
         activeModel?.isVisionCapable ?: isVisionModel(s.selectedModel)
     }
@@ -1105,7 +1105,7 @@ fun ChatScreen(
                                     ) {
                                         Icon(Sym.ErrorOutline, null, tint = cs.onErrorContainer, modifier = Modifier.size(16.dp))
                                         Text(
-                                            "$activeModelLabel doesn't support pictures",
+                                            "${activeModelLabel.ifBlank { "Selected model" }} doesn't support pictures",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = cs.onErrorContainer,
                                             maxLines = 1,
@@ -1648,7 +1648,7 @@ private fun ComposerAttachmentSheet(
             ) {
                 Icon(Sym.Image, null, tint = cs.onTertiaryContainer, modifier = Modifier.size(16.dp))
                 Text(
-                    "$activeModelLabel is text-only. Tap to switch to a vision model for pictures.",
+                    "${activeModelLabel.ifBlank { "Selected model" }} is text-only. Tap to switch to a vision model for pictures.",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onTertiaryContainer,
                     modifier = Modifier.weight(1f),
@@ -1680,7 +1680,11 @@ private fun ComposerAttachmentSheet(
         SheetToolAction(
             icon = Sym.AutoAwesome,
             title = "Model",
-            subtitle = "$activeModelLabel · ${if (activeModelVisionCapable) "Vision supported" else "Text only"}",
+            subtitle = if (activeModelLabel.isNotBlank()) {
+                "$activeModelLabel · ${if (activeModelVisionCapable) "Vision supported" else "Text only"}"
+            } else {
+                ""
+            },
             onClick = {
                 close()
                 vm.showModelSheet = true

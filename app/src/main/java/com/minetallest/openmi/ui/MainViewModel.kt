@@ -225,7 +225,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Account, Credits, Models, Plans, Notices, Notifications
     var credits by mutableStateOf(CreditStatus())
         private set
-    var models by mutableStateOf<List<ModelInfo>>(defaultFallbackModels())
+    var models by mutableStateOf<List<ModelInfo>>(emptyList())
         private set
     var pendingDataConsentModel by mutableStateOf<ModelInfo?>(null)
         private set
@@ -1012,6 +1012,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         bindAccountNotice = null
         overlay = OverlayScreen.NONE
         credits = CreditStatus()
+        models = emptyList()
         paymentsOverview = PaymentsOverview()
         activePaymentIntent = null
         userProviders = emptyList()
@@ -1101,7 +1102,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 launch {
                     runCatching { api.fetchModels(token) }.onSuccess { list ->
-                        if (list.isNotEmpty()) models = list
+                        models = list
+                        val currentId = settings.value.selectedModel.trim()
+                        if (list.isNotEmpty() && (currentId.isBlank() || list.none { it.id == currentId })) {
+                            val first = list.firstOrNull { !isModelLocked(it) } ?: list.first()
+                            updateSettings { it.copy(selectedModel = first.id, selectedModelKey = first.selectionKey) }
+                        }
                     }
                 }
                 launch {
@@ -1656,7 +1662,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         selectedId: String = settings.value.selectedModel,
         selectedKey: String = settings.value.selectedModelKey,
     ): Int {
-        val id = selectedId.ifBlank { "openmi-default" }
+        val id = selectedId.trim()
+        if (id.isBlank()) return -1
         if (selectedKey.isNotBlank()) {
             val exactIdx = list.indexOfFirst { it.id == id && it.selectionKey == selectedKey }
             if (exactIdx >= 0) {
@@ -2632,11 +2639,4 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { showErrorToast(it.message ?: "Delete failed", "admin delete") }
         }
     }
-
-    private fun defaultFallbackModels() = listOf(
-        ModelInfo("openmi-default", "Openmi Default", 128_000, 1.0, 3, false),
-        ModelInfo("openai/gpt-4o-mini", "GPT-4o Mini", 128_000, 1.0, 2, false),
-        ModelInfo("openai/gpt-4o", "GPT-4o", 128_000, 8.0, 3, true),
-        ModelInfo("anthropic/claude-3.5-sonnet", "Claude 3.5 Sonnet", 200_000, 10.0, 3, true),
-    )
 }

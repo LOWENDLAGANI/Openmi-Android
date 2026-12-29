@@ -30,7 +30,7 @@ data class AppSettings(
     val navDock: String = "pill", // pill | labels | shapes | vibrant | bar
     val terminalFontSizeSp: Int = 13,
     val terminalKeepAwake: Boolean = true,
-    val selectedModel: String = "openmi-default",
+    val selectedModel: String = "",
     val selectedModelKey: String = "",
     val reasoningEffort: String = "auto", // auto | low | medium | high
     val activeWorkspacePath: String = "",
