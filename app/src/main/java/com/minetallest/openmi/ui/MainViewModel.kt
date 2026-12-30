@@ -792,6 +792,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resetPassword(email: String) {
+        val trimmed = email.trim()
+        if (trimmed.isBlank() || !trimmed.contains("@") || !trimmed.contains(".")) {
+            authError = "Enter a valid email address."
+            return
+        }
+        viewModelScope.launch {
+            authBusy = true
+            authError = null
+            authNotice = null
+            runCatching { api.requestPasswordReset(trimmed) }
+                .onSuccess {
+                    haptic(H.SUCCESS)
+                    authNotice = "Password reset link sent to $trimmed. Check your inbox (and spam folder) to set a new password."
+                }
+                .onFailure { err ->
+                    haptic(H.ERROR)
+                    authError = err.message ?: "Could not send password reset email."
+                }
+            authBusy = false
+        }
+    }
+
     fun oauthUrl(provider: String): String {
         val started = api.buildOAuthAuthorizeUrl(provider)
         store.savePendingOAuth(started.pendingPkce)

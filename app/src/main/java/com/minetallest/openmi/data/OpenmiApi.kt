@@ -190,6 +190,27 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }
     }
 
+    suspend fun requestPasswordReset(
+        email: String,
+        redirectTo: String = "https://www.openmi.space/settings?recovery=1",
+    ) = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("email", email.trim())
+        }.toString()
+        val url = "$baseUrl/auth/v1/recover".toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("redirect_to", redirectTo)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .safeHeader(SafeHttpHeaders.APIKEY, apiKey)
+            .safeHeader(SafeHttpHeaders.CONTENT_TYPE, "application/json")
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        executeJson(req)
+        Unit
+    }
+
     suspend fun refreshSession(refreshToken: String): AuthSession = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("refresh_token", refreshToken)

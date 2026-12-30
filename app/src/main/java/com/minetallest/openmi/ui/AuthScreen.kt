@@ -26,6 +26,7 @@ fun AuthScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     var isSignUp by rememberSaveable { mutableStateOf(false) }
+    var isResetPassword by rememberSaveable { mutableStateOf(false) }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
@@ -99,12 +100,13 @@ fun AuthScreen(
                 false to (Sym.Login to "Sign In"),
                 true to (Sym.RocketLaunch to "Create Account"),
             ).forEach { (signupMode, look) ->
-                val active = isSignUp == signupMode
+                val active = !isResetPassword && isSignUp == signupMode
                 ToggleButton(
                     checked = active,
                     onCheckedChange = {
                         vm.haptic(H.SELECTION)
                         isSignUp = signupMode
+                        isResetPassword = false
                         vm.authError = null
                         vm.authNotice = null
                     },
@@ -120,38 +122,77 @@ fun AuthScreen(
 
         Spacer(Modifier.height(16.dp))
 
+        AnimatedVisibility(isResetPassword) {
+            Text(
+                "Enter your account email and we'll send you a password reset link.",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            )
+        }
+
         OutlinedTextField(
             value = email,
             onValueChange = { email = it },
             label = { Text("Email") },
             leadingIcon = { Icon(Sym.Mail, null) },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth().reveal(4),
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text("Password") },
-            leadingIcon = { Icon(Sym.Lock, null) },
-            trailingIcon = {
-                IconButton(onClick = { vm.haptic(H.SELECTION); showPassword = !showPassword }) {
-                    Icon(if (showPassword) Sym.VisibilityOff else Sym.Visibility, "Toggle password")
-                }
-            },
-            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Email,
+                imeAction = if (isResetPassword) ImeAction.Done else ImeAction.Next,
+            ),
             keyboardActions = KeyboardActions(onDone = {
-                if (isSignUp) vm.signUp(email, password) else vm.signIn(email, password)
+                if (isResetPassword) vm.resetPassword(email)
             }),
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier.fillMaxWidth().reveal(4),
         )
+
+        AnimatedVisibility(!isResetPassword) {
+            Column(Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    leadingIcon = { Icon(Sym.Lock, null) },
+                    trailingIcon = {
+                        IconButton(onClick = { vm.haptic(H.SELECTION); showPassword = !showPassword }) {
+                            Icon(if (showPassword) Sym.VisibilityOff else Sym.Visibility, "Toggle password")
+                        }
+                    },
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (isSignUp) vm.signUp(email, password) else vm.signIn(email, password)
+                    }),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth().reveal(4),
+                )
+
+                AnimatedVisibility(!isSignUp) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = {
+                                vm.haptic(H.SELECTION)
+                                isResetPassword = true
+                                vm.authError = null
+                                vm.authNotice = null
+                            },
+                            enabled = !vm.authBusy,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("Forgot password?", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
 
         AnimatedVisibility(vm.authError != null) {
             vm.authError?.let { err ->
@@ -190,14 +231,41 @@ fun AuthScreen(
         Spacer(Modifier.height(16.dp))
 
         CtaButton(
-            text = if (isSignUp) "Create Account & Claim 2M Tokens" else "Sign In",
-            icon = if (isSignUp) Sym.RocketLaunch else Sym.Login,
+            text = when {
+                isResetPassword -> "Send Password Reset Link"
+                isSignUp -> "Create Account & Claim 2M Tokens"
+                else -> "Sign In"
+            },
+            icon = when {
+                isResetPassword -> Sym.Mail
+                isSignUp -> Sym.RocketLaunch
+                else -> Sym.Login
+            },
             loading = vm.authBusy,
             modifier = Modifier.reveal(5),
             onClick = {
-                if (isSignUp) vm.signUp(email, password) else vm.signIn(email, password)
+                when {
+                    isResetPassword -> vm.resetPassword(email)
+                    isSignUp -> vm.signUp(email, password)
+                    else -> vm.signIn(email, password)
+                }
             },
         )
+
+        AnimatedVisibility(isResetPassword) {
+            TextButton(
+                onClick = {
+                    vm.haptic(H.SELECTION)
+                    isResetPassword = false
+                    vm.authError = null
+                    vm.authNotice = null
+                },
+                enabled = !vm.authBusy,
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                Text("Back to Sign In", style = MaterialTheme.typography.labelLarge)
+            }
+        }
 
         Spacer(Modifier.height(18.dp))
 
