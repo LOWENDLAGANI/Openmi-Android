@@ -23,6 +23,8 @@ data class PairedComputer(
     val lastDirectory: String = "",
     val pairedAtMs: Long = System.currentTimeMillis(),
     val lastConnectedAtMs: Long = System.currentTimeMillis(),
+    /** Stable desktop device ID used for Openmi Cloud Cloudflare Tunnel URL auto-reconnect. */
+    val deviceId: String = "",
 ) {
     val displayUrl: String
         get() = activeUrl.removePrefix("https://").removePrefix("http://").trimEnd('/')
@@ -34,6 +36,7 @@ data class ParsedPairingInput(
     val code: String? = null,
     val password: String? = null,
     val suggestedName: String? = null,
+    val deviceId: String? = null,
 )
 
 enum class RemoteConnectionState {
@@ -50,6 +53,7 @@ data class RemoteServerInfo(
     val hostname: String?,
     val urls: List<String>,
     val persistentPty: Boolean = false,
+    val deviceId: String? = null,
 )
 
 data class RemoteLocationInfo(

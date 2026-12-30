@@ -201,6 +201,7 @@ class RemoteCliClient {
                 val code = parsed["code"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 val password = parsed["password"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 val name = parsed["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val deviceId = parsed["deviceId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 val urls = buildList {
                     parsed["urls"]?.jsonArray?.forEach { el ->
                         el.jsonPrimitive.contentOrNull?.let { normalizeBaseUrl(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
@@ -208,7 +209,7 @@ class RemoteCliClient {
                     parsed["url"]?.jsonPrimitive?.contentOrNull?.let { normalizeBaseUrl(it) }?.takeIf { it.isNotEmpty() }?.let(::add)
                 }.distinct()
                 if (urls.isNotEmpty()) {
-                    return ParsedPairingInput(urls = urls, code = code, password = password, suggestedName = name)
+                    return ParsedPairingInput(urls = urls, code = code, password = password, suggestedName = name, deviceId = deviceId)
                 }
             }
         }
@@ -221,9 +222,10 @@ class RemoteCliClient {
             val code = uri.getQueryParameter("code")?.trim()?.takeIf { it.isNotEmpty() }
             val password = uri.getQueryParameter("password")?.trim()?.takeIf { it.isNotEmpty() }
             val name = uri.getQueryParameter("name")?.trim()?.takeIf { it.isNotEmpty() }
+            val deviceId = uri.getQueryParameter("deviceId")?.trim()?.takeIf { it.isNotEmpty() }
             val allUrls = (listOfNotNull(urlParam) + urlsParam).distinct()
             if (allUrls.isNotEmpty()) {
-                return ParsedPairingInput(urls = allUrls, code = code, password = password, suggestedName = name)
+                return ParsedPairingInput(urls = allUrls, code = code, password = password, suggestedName = name, deviceId = deviceId)
             }
             return null
         }
@@ -324,6 +326,7 @@ class RemoteCliClient {
             hostname = obj["hostname"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
             urls = urls,
             persistentPty = obj["capabilities"]?.jsonObject?.get("persistentPty")?.jsonPrimitive?.booleanOrNull == true,
+            deviceId = obj["deviceId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 

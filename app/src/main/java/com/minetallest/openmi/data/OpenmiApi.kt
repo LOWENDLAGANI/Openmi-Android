@@ -962,6 +962,51 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         executeJson(req)
     }
 
+    // ==================== Remote Device Cloud Sync (/rest/v1/user_remote_devices) ====================
+
+    data class CloudRemoteDevice(
+        val deviceId: String,
+        val deviceName: String,
+        val tunnelUrl: String,
+        val urls: List<String>,
+        val online: Boolean,
+        val updatedAtMs: Long,
+    )
+
+    suspend fun fetchRemoteDevices(
+        accessToken: String,
+        userId: String,
+    ): List<CloudRemoteDevice> = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || accessToken.isBlank()) return@withContext emptyList()
+        val req = authedRequest(
+            "$baseUrl/rest/v1/user_remote_devices" +
+                "?select=device_id,device_name,tunnel_url,urls,online,updated_at_ms" +
+                "&user_id=eq.${Uri.encode(userId)}" +
+                "&order=updated_at_ms.desc" +
+                "&limit=20",
+            accessToken,
+        ).get().build()
+        val arr = executeJson(req).jsonArray
+        arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val devId = obj["device_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (devId.isEmpty()) return@mapNotNull null
+            val devName = obj["device_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val tunnel = obj["tunnel_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val urlsList = runCatching {
+                obj["urls"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            }.getOrNull().orEmpty()
+            CloudRemoteDevice(
+                deviceId = devId,
+                deviceName = devName,
+                tunnelUrl = tunnel,
+                urls = urlsList,
+                online = obj["online"]?.jsonPrimitive?.booleanOrNull == true,
+                updatedAtMs = obj["updated_at_ms"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+        }
+    }
+
     // ==================== Web Search (/functions/v1/search) ====================
 
     data class WebSearchResult(

@@ -1,6 +1,7 @@
 package com.minetallest.openmi.remote
 
 import android.util.Log
+import com.minetallest.openmi.data.OpenmiApi
 import com.minetallest.openmi.data.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,13 +30,15 @@ import okhttp3.WebSocketListener
 import java.util.UUID
 
 /**
- * Application-scoped controller for peer-to-peer remote control of paired Openmi CLI servers.
+ * Application-scoped controller for peer-to-peer remote control of paired Openmi CLI/Desktop servers.
  * Keeps SSE streaming, session updates, pending approvals/questions, and local notifications
- * alive across tab switches and backgrounding, with automatic reconnection and zero Supabase traffic.
+ * alive across tab switches and backgrounding, with automatic reconnection and optional
+ * Openmi Cloud URL refresh when a Cloudflare Quick Tunnel restarts.
  */
 class RemoteCliController(
     private val store: SettingsStore,
     val client: RemoteCliClient = RemoteCliClient(),
+    private val api: OpenmiApi? = null,
     private val ensureForegroundService: () -> Unit = {},
     private val notifyApprovalNeeded: (pcName: String, action: String, summary: String) -> Unit = { _, _, _ -> },
     private val notifyQuestionNeeded: (pcName: String, title: String) -> Unit = { _, _ -> },
@@ -198,9 +201,14 @@ class RemoteCliController(
             .ifBlank { info.hostname.orEmpty() }
             .ifBlank { reachableUrl.removePrefix("https://").removePrefix("http://").substringBefore('/') }
 
-        // Reuse existing computer entry if the hostname or URL matches, so re-pairing updates in place.
+        val resolvedDeviceId = info.deviceId?.takeIf { it.isNotBlank() }
+            ?: parsed?.deviceId?.takeIf { it.isNotBlank() }
+            ?: ""
+
+        // Reuse existing computer entry if the deviceId, hostname, or URL matches, so re-pairing updates in place.
         val existing = store.pairedComputers.value.firstOrNull { prev ->
-            (info.hostname != null && prev.name.equals(info.hostname, ignoreCase = true)) ||
+            (resolvedDeviceId.isNotEmpty() && prev.deviceId == resolvedDeviceId) ||
+                (info.hostname != null && prev.name.equals(info.hostname, ignoreCase = true)) ||
                 prev.urls.any { it in mergedUrls }
         }
 
@@ -215,6 +223,7 @@ class RemoteCliController(
             lastDirectory = existing?.lastDirectory.orEmpty(),
             pairedAtMs = existing?.pairedAtMs ?: now,
             lastConnectedAtMs = now,
+            deviceId = resolvedDeviceId.ifBlank { existing?.deviceId.orEmpty() },
         )
         store.upsertPairedComputer(computer)
         connectToComputer(computer.id)
@@ -295,19 +304,85 @@ class RemoteCliController(
         connectionJob = null
     }
 
+    /**
+     * Fetches the latest Cloudflare Tunnel URL for this paired Desktop from Openmi Cloud
+     * (`user_remote_devices`) so Android auto-reconnects seamlessly after Desktop restarts.
+     */
+    private suspend fun tryRefreshComputerFromCloud(computer: PairedComputer): PairedComputer? {
+        val cloudApi = api ?: return null
+        var session = store.session.value
+        if (!session.isSignedIn) return null
+
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (session.expiresAtEpochSec in 1L..(nowSec + 60L) && session.refreshToken.isNotBlank()) {
+            val refreshed = runCatching { cloudApi.refreshSession(session.refreshToken) }.getOrNull()
+            if (refreshed != null && refreshed.isSignedIn) {
+                store.saveSession(refreshed)
+                session = refreshed
+            }
+        }
+
+        val devices = runCatching {
+            cloudApi.fetchRemoteDevices(session.accessToken, session.userId)
+        }.getOrNull() ?: return null
+
+        val matched = devices.firstOrNull { d ->
+            computer.deviceId.isNotBlank() && d.deviceId == computer.deviceId
+        } ?: devices.firstOrNull { d ->
+            d.deviceName.isNotBlank() && d.deviceName.equals(computer.name, ignoreCase = true)
+        } ?: return null
+
+        val freshUrls = buildList {
+            if (matched.tunnelUrl.isNotBlank()) add(matched.tunnelUrl.trim().trimEnd('/'))
+            matched.urls.map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }.forEach(::add)
+        }.filterNot(::isLoopbackUrl).distinct()
+
+        if (freshUrls.isEmpty()) return null
+        val merged = (freshUrls + computer.urls).distinct()
+        if (merged == computer.urls && computer.activeUrl == freshUrls.first() && computer.deviceId == matched.deviceId) {
+            return null
+        }
+
+        val updated = computer.copy(
+            deviceId = matched.deviceId.ifBlank { computer.deviceId },
+            activeUrl = freshUrls.first(),
+            urls = merged,
+        )
+        store.upsertPairedComputer(updated)
+        _activeComputer.value = updated
+        return updated
+    }
+
     private fun startConnectionLoop(computerId: String) {
         connectionJob = scope.launch {
             var attempt = 0
             val backoffs = longArrayOf(1_500L, 3_000L, 5_000L, 10_000L, 20_000L)
             while (true) {
-                val computer = store.pairedComputers.value.firstOrNull { it.id == computerId } ?: break
+                var computer = store.pairedComputers.value.firstOrNull { it.id == computerId } ?: break
                 _activeComputer.value = computer
                 _connectionState.value = if (attempt == 0) RemoteConnectionState.CONNECTING else RemoteConnectionState.RECONNECTING
                 try {
-                    val (reachableUrl, info) = client.connectExisting(computer)
+                    val (reachableUrl, info) = try {
+                        client.connectExisting(computer)
+                    } catch (firstErr: Throwable) {
+                        if (firstErr is CancellationException) throw firstErr
+                        if (firstErr is RemoteCliException && (firstErr.statusCode == 401 || firstErr.statusCode == 403)) {
+                            throw firstErr
+                        }
+                        // Stored Cloudflare Quick Tunnel URL may have rotated after Desktop restarted;
+                        // check Openmi Cloud for a fresh URL before giving up this attempt.
+                        val refreshed = tryRefreshComputerFromCloud(computer)
+                        if (refreshed != null) {
+                            computer = refreshed
+                            client.connectExisting(computer)
+                        } else {
+                            throw firstErr
+                        }
+                    }
                     attempt = 0
                     val updatedUrls = (listOf(reachableUrl) + computer.urls + info.urls.filterNot(::isLoopbackUrl)).distinct()
                     val updatedPc = computer.copy(
+                        deviceId = info.deviceId?.takeIf { it.isNotBlank() } ?: computer.deviceId,
                         activeUrl = reachableUrl,
                         urls = updatedUrls,
                         serverVersion = info.version,

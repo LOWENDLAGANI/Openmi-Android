@@ -96,6 +96,7 @@ class OpenmiApp : Application() {
         )
         remoteController = RemoteCliController(
             store = settingsStore,
+            api = api,
             ensureForegroundService = { OpenmiTerminalService.ensureStarted(this) },
             notifyApprovalNeeded = { pcName, action, summary ->
                 OpenmiNotifications.showRemoteApprovalNeeded(this, pcName, action, summary)
