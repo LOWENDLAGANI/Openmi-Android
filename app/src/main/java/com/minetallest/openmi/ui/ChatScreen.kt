@@ -527,6 +527,42 @@ fun ChatScreen(
 
                     Spacer(Modifier.height(8.dp))
 
+                    // Free Token Refill shortcut (Starter / non-paying users only)
+                    if (!vm.credits.isPaid && !vm.credits.isUltra && !vm.credits.hasPaid) {
+                        Surface(
+                            onClick = {
+                                vm.haptic(H.LIGHT)
+                                scope.launch { drawerState.close() }
+                                vm.awaitingCheckoutReturn = true
+                                android.openUrl("https://www.openmi.space/refill?from=android")
+                            },
+                            shape = Pill,
+                            color = cs.tertiaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Sym.Bolt, null, tint = cs.tertiary, modifier = Modifier.size(16.dp))
+                                Text(
+                                    "Free Refill (+100K)",
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                    color = cs.onTertiaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "Max 1M/day",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onTertiaryContainer.copy(alpha = 0.78f),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+
                     // Minimal Sidebar Footer
                     Row(
                         Modifier.fillMaxWidth(),

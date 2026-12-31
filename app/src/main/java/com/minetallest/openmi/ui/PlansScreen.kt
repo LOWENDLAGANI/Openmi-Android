@@ -262,6 +262,68 @@ fun PlansScreen(
                 }
             }
 
+            // Free Token Refill Card (Free / Non-Paying Starter users only)
+            if (!c.isPaid && !c.isUltra && !c.hasPaid) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = cs.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().reveal(1),
+                ) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Sym.Bolt, null, tint = cs.primary, modifier = Modifier.size(20.dp))
+                                Text(
+                                    "Free Token Refill",
+                                    style = MaterialTheme.typography.titleMediumEmphasized,
+                                    color = cs.onSecondaryContainer,
+                                )
+                            }
+                            Surface(
+                                shape = Pill,
+                                color = cs.primary.copy(alpha = 0.14f),
+                            ) {
+                                Text(
+                                    "+100K · Max 1M/day",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            "Claim +100,000 permanent tokens per refill (30s timer, up to 1,000,000 tokens/day) in your browser. Funded by sponsors — any paid pass or top-up removes ads permanently.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSecondaryContainer.copy(alpha = 0.88f),
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                vm.haptic(H.LIGHT)
+                                vm.awaitingCheckoutReturn = true
+                                onLaunchCustomTab("https://www.openmi.space/refill?from=android")
+                            },
+                            shape = Pill,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Sym.OpenInNew, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Claim +100K Free Tokens")
+                        }
+                    }
+                }
+            }
+
             // Operator Review / Pending Receipt Banner
             PaymentReviewBanner(requests = ov.requests)
 
