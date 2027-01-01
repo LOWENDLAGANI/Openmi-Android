@@ -97,6 +97,10 @@ object SafetyPolicy {
         "run_command",
     )
 
+    val MAIN_AGENT_ONLY_READ_ONLY_TOOLS = READ_ONLY_TOOLS - "spawn_agent"
+
+    val MAIN_AGENT_ONLY_TOOLS = (READ_ONLY_TOOLS + MUTATING_TOOLS + setOf("memory_write")) - "spawn_agent"
+
     const val PLAN_MODE_SYSTEM_PROMPT =
         "## PLAN MODE ACTIVE (read-only)\n" +
             "This overrides every section above.\n" +

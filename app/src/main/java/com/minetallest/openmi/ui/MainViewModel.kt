@@ -2443,6 +2443,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val activeModel = activeModelInfo()
+        if (isSlashSwarm && activeModel?.mainAgentOnly == true) {
+            haptic(H.WARNING)
+            showToast("${activeModel.shownName} is set to Main Agent only — Swarm is disabled.")
+            return false
+        }
         if (!skipConsentCheck && activeModel != null && activeModel.requiresDataConsent && !activeModel.dataConsentAccepted) {
             haptic(H.WARNING)
             pendingDataConsentModel = activeModel
@@ -2550,6 +2555,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 maxImagesInHistory = maxImagesInHistory,
                 swarmMode = effectiveSwarm,
                 modelContextLimit = modelContextLimit,
+                mainAgentOnly = activeInfo?.mainAgentOnly == true,
             )
         }
         return true

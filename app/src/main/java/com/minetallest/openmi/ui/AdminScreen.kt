@@ -1473,7 +1473,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text(m.displayName.ifBlank { m.label.ifBlank { m.id } }, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            "${m.id} · ${m.tokenMultiplier}x · ${if (m.ultraOnly) "Ultra Only" else if (m.paidOnly) "Paid+" else "Free"}${if (m.isVisionCapable) " · Vision" else ""}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
+                            "${m.id} · ${m.tokenMultiplier}x · ${if (m.ultraOnly) "Ultra Only" else if (m.paidOnly) "Paid+" else "Free"}${if (m.isVisionCapable) " · Vision" else ""}${if (m.mainAgentOnly) " · Main agent only" else ""}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                             maxLines = 1,
@@ -1537,7 +1537,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(m.displayName.ifBlank { m.label.ifBlank { m.id } }, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
                             Text(
-                                "${m.id} · ${m.tokenMultiplier}x · ${if (m.ultraOnly) "Ultra Only" else if (m.paidOnly) "Paid+" else "Free"}${if (m.isVisionCapable) " · Vision" else ""}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
+                                "${m.id} · ${m.tokenMultiplier}x · ${if (m.ultraOnly) "Ultra Only" else if (m.paidOnly) "Paid+" else "Free"}${if (m.isVisionCapable) " · Vision" else ""}${if (m.mainAgentOnly) " · Main agent only" else ""}${if (m.baseUrl.isNotBlank()) " · Custom URL" else ""}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                                 maxLines = 1,
@@ -1582,6 +1582,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                                 put("paid_only", m.paidOnly || m.ultraOnly)
                                 put("ultra_only", m.ultraOnly)
                                 m.supportsVision?.let { put("supports_vision", it) }
+                                put("main_agent_only", m.mainAgentOnly)
                             }
                         }
                     }
@@ -1600,6 +1601,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                                 put("paid_only", m.paidOnly || m.ultraOnly)
                                 put("ultra_only", m.ultraOnly)
                                 m.supportsVision?.let { put("supports_vision", it) }
+                                put("main_agent_only", m.mainAgentOnly)
                             }
                         }
                     }
@@ -1634,6 +1636,9 @@ private fun AdminAiTab(vm: MainViewModel) {
             }
             var supportsVision by remember(existing) {
                 mutableStateOf(existing?.isVisionCapable ?: false)
+            }
+            var mainAgentOnly by remember(existing) {
+                mutableStateOf(existing?.mainAgentOnly ?: false)
             }
 
             SheetTitle(
@@ -1681,12 +1686,20 @@ private fun AdminAiTab(vm: MainViewModel) {
             }
             Spacer(Modifier.height(10.dp))
             SettingRow(
-                i = 0, n = 1,
+                i = 0, n = 2,
                 icon = Sym.Image,
                 iconColor = if (supportsVision) cs.primary else cs.onSurfaceVariant,
                 title = "Supports Vision (Pictures)",
                 subtitle = if (supportsVision) "Users can attach photos & screenshots" else "Text & code files only",
                 trailing = { Switch(checked = supportsVision, onCheckedChange = { supportsVision = it }) },
+            )
+            SettingRow(
+                i = 1, n = 2,
+                icon = Sym.SmartToy,
+                iconColor = if (mainAgentOnly) cs.primary else cs.onSurfaceVariant,
+                title = "Main Agent Only",
+                subtitle = if (mainAgentOnly) "Swarm, subagents, and auxiliary agents disabled" else "Full agent capabilities (Swarm & subagents allowed)",
+                trailing = { Switch(checked = mainAgentOnly, onCheckedChange = { mainAgentOnly = it }) },
             )
             Spacer(Modifier.height(12.dp))
             CtaButton(
@@ -1707,6 +1720,7 @@ private fun AdminAiTab(vm: MainViewModel) {
                         paidOnly = minPlan == "paid" || minPlan == "ultra",
                         ultraOnly = minPlan == "ultra",
                         supportsVision = supportsVision,
+                        mainAgentOnly = mainAgentOnly,
                     )
                     val editIdx = editingModelIndex
                     if (editingChatModel) {

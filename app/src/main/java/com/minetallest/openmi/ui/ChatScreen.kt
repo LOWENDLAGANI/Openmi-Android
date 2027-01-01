@@ -1562,7 +1562,7 @@ fun ChatScreen(
                                                     when {
                                                         staged.isNotEmpty() -> "Add a message…"
                                                         isChatMode -> "Ask $companionName…"
-                                                        else -> "Ask Openmi or /swarm…"
+                                                        else -> if (vm.activeModelInfo()?.mainAgentOnly == true) "Ask Openmi…" else "Ask Openmi or /swarm…"
                                                     },
                                                     style = MaterialTheme.typography.bodyLarge,
                                                     color = cs.onSurfaceVariant.copy(alpha = 0.78f),

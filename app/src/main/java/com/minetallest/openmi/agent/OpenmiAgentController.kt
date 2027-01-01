@@ -457,14 +457,16 @@ class OpenmiAgentController(
         maxImagesInHistory: Int,
         swarmMode: Boolean = false,
         modelContextLimit: Int? = null,
+        mainAgentOnly: Boolean = false,
     ) {
         if (_isRunning.value) return
+        val effectiveSwarmMode = swarmMode && !mainAgentOnly
         ensureForegroundService()
         unseenBackgroundConvId = null
         _activeConversationId.value = convId
         _runningConversationId.value = convId
         _isRunning.value = true
-        _statusText.value = if (swarmMode) "Initializing Swarm…" else "Thinking…"
+        _statusText.value = if (effectiveSwarmMode) "Initializing Swarm…" else "Thinking…"
 
         lateinit var launchedJob: Job
         launchedJob = scope.launch {
@@ -478,8 +480,9 @@ class OpenmiAgentController(
                     reasoningEffort = reasoningEffort,
                     supportsVision = supportsVision,
                     maxImagesInHistory = maxImagesInHistory,
-                    swarmMode = swarmMode,
+                    swarmMode = effectiveSwarmMode,
                     modelContextLimit = modelContextLimit,
+                    mainAgentOnly = mainAgentOnly,
                 )
             } catch (e: CancellationException) {
                 wasCancelled = true
@@ -493,7 +496,7 @@ class OpenmiAgentController(
                 )
                 updateConversation(convId, persist = true) { c -> c.copy(messages = c.messages + errMsg) }
             } finally {
-                if (swarmMode) swarmController.finishSwarm(wasCancelled = wasCancelled)
+                if (effectiveSwarmMode) swarmController.finishSwarm(wasCancelled = wasCancelled)
                 liveViewController.onRunFinished()
                 if (agentJob === launchedJob) {
                     agentJob = null
@@ -784,14 +787,16 @@ class OpenmiAgentController(
         maxImagesInHistory: Int,
         swarmMode: Boolean = false,
         modelContextLimit: Int? = null,
+        mainAgentOnly: Boolean = false,
     ): String? {
+        val effectiveSwarm = swarmMode && !mainAgentOnly
         val currentConv = store.conversations.value.firstOrNull { it.id == convId } ?: return null
         val browserEnabled = store.settings.value.browserEnabled
         browserController?.onAgentRunStarted(store.settings.value.browserMaxActionsPerRun)
-        val leadName = if (swarmMode) "coordinator" else "openmi"
+        val leadName = if (effectiveSwarm) "coordinator" else "openmi"
         val leadColor = SwarmSpec.colorForIndex(0)
         liveViewController.onRunStarted(workspaceDir, agentName = leadName, colorArgb = leadColor)
-        if (swarmMode) {
+        if (effectiveSwarm) {
             swarmController.startSwarm(
                 title = currentConv.title.ifBlank { "Agent Swarm" },
                 modelId = modelId,
@@ -801,10 +806,10 @@ class OpenmiAgentController(
         val wireMessages = mutableListOf<JsonObject>()
         val settings = store.settings.value
         val sysPrompt = SystemPrompt.joinSections(
-            SystemPrompt.buildCore(workspaceDir, paths, settings),
-            SystemPrompt.buildProjectContext(workspaceDir, paths),
+            SystemPrompt.buildCore(workspaceDir, paths, settings, mainAgentOnly = mainAgentOnly),
+            SystemPrompt.buildProjectContext(workspaceDir, paths, mainAgentOnly = mainAgentOnly),
             BrowserTool.SYSTEM_PROMPT_HINT.takeIf { browserEnabled },
-            SwarmSpec.coordinatorSystemPrompt().takeIf { swarmMode },
+            SwarmSpec.coordinatorSystemPrompt().takeIf { effectiveSwarm },
             SafetyPolicy.PLAN_MODE_SYSTEM_PROMPT.takeIf { settings.planMode },
         )
         wireMessages += buildJsonObject {
@@ -889,14 +894,14 @@ class OpenmiAgentController(
         }
 
         val coordinatorExtraTools = buildList {
-            if (swarmMode) addAll(SwarmSpec.coordinatorToolSchemas())
+            if (effectiveSwarm) addAll(SwarmSpec.coordinatorToolSchemas())
             if (browserEnabled) add(BrowserTool.toolSchema())
             mcpManager?.discoveredToolSpecs()?.forEach { add(it.toOpenAiToolJson()) }
         }
-        val parallelSet = if (swarmMode) {
-            READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
-        } else {
-            READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent")
+        val parallelSet = when {
+            mainAgentOnly -> READ_ONLY_PARALLEL_TOOLS
+            effectiveSwarm -> READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent", SwarmSpec.TOOL_SPAWN_WORKER)
+            else -> READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent")
         }
 
         var lastRequestPromptChars: Int? = null
@@ -951,7 +956,21 @@ class OpenmiAgentController(
                 )
             },
             executeTool = { tc, onLive ->
-                when (SwarmSpec.canonicalToolName(tc.toolName)) {
+                val canonicalTool = SwarmSpec.canonicalToolName(tc.toolName)
+                val isBlockedSubOrSwarm = mainAgentOnly && (
+                    canonicalTool == "spawn_agent" ||
+                        canonicalTool == SwarmSpec.TOOL_SET_TITLE ||
+                        canonicalTool == SwarmSpec.TOOL_POST_BOARD ||
+                        canonicalTool == SwarmSpec.TOOL_READ_BOARD ||
+                        canonicalTool == SwarmSpec.TOOL_STATUS ||
+                        canonicalTool == SwarmSpec.TOOL_SPAWN_WORKER
+                    )
+                if (isBlockedSubOrSwarm) {
+                    ToolExecutionOutput(
+                        "Error: Swarm and subagents are disabled for this model (Main Agent only). Complete the task directly as the main agent.",
+                        exitCode = 1,
+                    )
+                } else when (canonicalTool) {
                     "spawn_agent" -> {
                         runExploreSubAgent(convId, tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
@@ -1221,7 +1240,12 @@ class OpenmiAgentController(
         try {
             val isPlanMode = store.settings.value.planMode
             val mainCfg = RunConfig(
-                allowedTools = if (isPlanMode) SafetyPolicy.READ_ONLY_TOOLS.toList() else null,
+                allowedTools = when {
+                    isPlanMode && mainAgentOnly -> SafetyPolicy.MAIN_AGENT_ONLY_READ_ONLY_TOOLS.toList()
+                    isPlanMode -> SafetyPolicy.READ_ONLY_TOOLS.toList()
+                    mainAgentOnly -> SafetyPolicy.MAIN_AGENT_ONLY_TOOLS.toList()
+                    else -> null
+                },
                 toolResultCap = 16_000,
                 maxHistoryChars = 220_000,
                 modelContextLimit = modelContextLimit,

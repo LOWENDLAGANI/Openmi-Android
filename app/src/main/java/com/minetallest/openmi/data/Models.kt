@@ -159,6 +159,7 @@ data class ModelInfo(
     @SerialName("supports_vision") val supportsVision: Boolean? = null,
     @SerialName("requires_data_consent") val requiresDataConsent: Boolean = false,
     @SerialName("data_consent_accepted") val dataConsentAccepted: Boolean = false,
+    @SerialName("main_agent_only") val mainAgentOnly: Boolean = false,
 ) {
     val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: label.ifBlank { id }
     val selectionKey: String
@@ -649,6 +650,7 @@ data class AdminModelEntry(
     @SerialName("paid_only") val paidOnly: Boolean = false,
     @SerialName("ultra_only") val ultraOnly: Boolean = false,
     @SerialName("supports_vision") val supportsVision: Boolean? = null,
+    @SerialName("main_agent_only") val mainAgentOnly: Boolean = false,
 ) {
     val isVisionCapable: Boolean
         get() = isVisionModel(

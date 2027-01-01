@@ -58,7 +58,12 @@ object SystemPrompt {
 
     private const val SNAPSHOT_HEADER = "## Workspace Snapshot (data, taken at start of this turn)"
 
-    fun buildCore(workspaceDir: File, paths: OpenmiPaths, settings: AppSettings): String {
+    fun buildCore(
+        workspaceDir: File,
+        paths: OpenmiPaths,
+        settings: AppSettings,
+        mainAgentOnly: Boolean = false,
+    ): String {
         val effectiveMode = SafetyMode.fromWire(settings.safetyMode, settings.autoApproveCommands)
         val mode = paths.activeShellMode
         val shellType = when (mode) {
@@ -89,7 +94,14 @@ object SystemPrompt {
             append("\n")
             append(ENVIRONMENT_RULES)
             append("\n\n")
-            append(SubAgents.MAIN_AGENT_HINT)
+            if (mainAgentOnly) {
+                append(
+                    "## Agent Mode\n" +
+                        "- Main Agent Only: Swarm, Subagents (`spawn_agent`), and custom helper agents are disabled for this model. Handle the entire task directly as the main agent using your core tools.",
+                )
+            } else {
+                append(SubAgents.MAIN_AGENT_HINT)
+            }
             append("\n\n")
             appendLine(SNAPSHOT_HEADER)
             if (repoSnapshot.isNotBlank()) {
@@ -98,10 +110,10 @@ object SystemPrompt {
         }
     }
 
-    fun buildProjectContext(workspaceDir: File, paths: OpenmiPaths): String {
+    fun buildProjectContext(workspaceDir: File, paths: OpenmiPaths, mainAgentOnly: Boolean = false): String {
         val memory = paths.memoryFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
         val projectRules = ProjectRulesLoader.load(workspaceDir)
-        val customAgents = CustomAgentLoader.loadProjectAgents(workspaceDir)
+        val customAgents = if (mainAgentOnly) emptyList() else CustomAgentLoader.loadProjectAgents(workspaceDir)
         return buildString {
             if (projectRules != null) {
                 appendLine("## Project Rules (${projectRules.fileName})")

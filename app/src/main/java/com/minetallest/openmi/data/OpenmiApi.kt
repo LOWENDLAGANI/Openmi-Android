@@ -504,11 +504,30 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         } else {
             JsonArray(emptyList())
         }
+        val policySets = fetchModelAgentPolicies(accessToken)
         ModelsCatalogResult(
-            models = arr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() },
-            chatModels = chatArr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() },
+            models = arr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() }
+                .map { m -> if (!m.mainAgentOnly && m.id in policySets.first) m.copy(mainAgentOnly = true) else m },
+            chatModels = chatArr.mapNotNull { runCatching { json.decodeFromJsonElement(ModelInfo.serializer(), it) }.getOrNull() }
+                .map { m -> if (!m.mainAgentOnly && m.id in policySets.second) m.copy(mainAgentOnly = true) else m },
         )
     }
+
+    private fun fetchModelAgentPolicies(accessToken: String): Pair<Set<String>, Set<String>> = runCatching {
+        val req = authedRequest("$baseUrl/rest/v1/rpc/get_model_agent_policies", accessToken)
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        val obj = executeJson(req).jsonObject
+        val modelsSet = obj["main_agent_only_models"]?.jsonArray
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.toSet()
+            .orEmpty()
+        val chatSet = obj["main_agent_only_chat_models"]?.jsonArray
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.toSet()
+            .orEmpty()
+        modelsSet to chatSet
+    }.getOrDefault(emptySet<String>() to emptySet())
 
     suspend fun fetchModels(accessToken: String): List<ModelInfo> = fetchModelsCatalog(accessToken).models
 
@@ -1700,6 +1719,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                         put("paid_only", m.paidOnly || m.ultraOnly)
                         put("ultra_only", m.ultraOnly)
                         m.supportsVision?.let { put("supports_vision", it) }
+                        put("main_agent_only", m.mainAgentOnly)
                     }
                 }
             }
@@ -1718,6 +1738,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                         put("paid_only", m.paidOnly || m.ultraOnly)
                         put("ultra_only", m.ultraOnly)
                         m.supportsVision?.let { put("supports_vision", it) }
+                        put("main_agent_only", m.mainAgentOnly)
                     }
                 }
             }
