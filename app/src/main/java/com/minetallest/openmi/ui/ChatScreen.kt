@@ -64,6 +64,7 @@ import com.minetallest.openmi.data.COMPANION_VIBES
 import com.minetallest.openmi.data.ChatAttachment
 import com.minetallest.openmi.data.ChatMessage
 import com.minetallest.openmi.data.DEFAULT_COMPANION_VIBE
+import com.minetallest.openmi.data.QueueWaitInfo
 import com.minetallest.openmi.data.ToolExecutionItem
 import com.minetallest.openmi.data.formatFileSize
 import com.minetallest.openmi.data.formatTokenBalance
@@ -2657,7 +2658,19 @@ private fun ChatMessageBubble(
                 }
             }
 
-            if (msg.queueNote.isNotBlank()) {
+            val activeQueueWait = msg.queueWait
+            if (activeQueueWait != null) {
+                val planName = vm?.credits?.plan.orEmpty()
+                val isFreePlan = planName.isBlank() || planName.equals("free", ignoreCase = true)
+                QueueWaitCard(
+                    info = activeQueueWait,
+                    isFreePlan = isFreePlan,
+                    onUpgrade = {
+                        vm?.haptic(H.LIGHT)
+                        vm?.overlay = OverlayScreen.PLANS
+                    },
+                )
+            } else if (msg.queueNote.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = cs.primaryContainer.copy(alpha = 0.65f),
@@ -3135,3 +3148,167 @@ private fun ToolRunCard(tool: ToolExecutionItem) {
         }
     }
 }
+
+private const val QUEUE_UPGRADE_PROMPT_THRESHOLD_SEC = 10L
+
+private fun formatQueueDuration(totalSeconds: Long): String {
+    val secs = totalSeconds.coerceAtLeast(0L)
+    val mins = secs / 60L
+    val rem = secs % 60L
+    return when {
+        mins > 0L && rem > 0L -> "${mins}m ${rem}s"
+        mins > 0L -> "${mins}m"
+        else -> "${rem}s"
+    }
+}
+
+@Composable
+private fun QueueWaitCard(
+    info: QueueWaitInfo,
+    isFreePlan: Boolean,
+    onUpgrade: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var nowMs by remember(info.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(info.startedAtMs, info.nextRetryAtMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
+
+    val remainingSec = ((info.nextRetryAtMs - nowMs) + 500L).coerceAtLeast(0L) / 1000L
+    val elapsedSec = ((nowMs - info.startedAtMs).coerceAtLeast(0L)) / 1000L
+    val showUpgradePrompt = isFreePlan && elapsedSec >= QUEUE_UPGRADE_PROMPT_THRESHOLD_SEC
+
+    val posBadge = if (info.isEstimatedPosition) "Est. #${info.position}" else "#${info.position}"
+    val reasonText = info.reason.ifBlank { "In queue" }
+    val countdownText = if (remainingSec > 0L) {
+        "Next retry in ${formatQueueDuration(remainingSec)}"
+    } else {
+        "Connecting to provider…"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.primaryContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = cs.primary,
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "In Queue",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onPrimaryContainer,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = cs.primary.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = posBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = cs.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (info.attempt > 1) {
+                            Text(
+                                text = "· Try #${info.attempt}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onPrimaryContainer.copy(alpha = 0.72f),
+                            )
+                        }
+                    }
+                    Text(
+                        text = buildString {
+                            append(reasonText)
+                            append(" · ")
+                            append(countdownText)
+                            if (elapsedSec >= 5L) {
+                                append(" · Waited ")
+                                append(formatQueueDuration(elapsedSec))
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onPrimaryContainer.copy(alpha = 0.85f),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showUpgradePrompt,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.surface.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Sym.Bolt,
+                            contentDescription = null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = "Waiting on Free tier queue",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = "Upgrade for priority queue & faster models.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onUpgrade,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Text(
+                                text = "Upgrade",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

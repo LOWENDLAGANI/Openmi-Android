@@ -47,7 +47,16 @@ interface AgentHooks {
     fun onThinking(text: String) {}
     fun onText(text: String) {}
     fun onFailover(message: String) {}
-    fun onQueueStatus(status: String, position: Int, estimatedWaitSec: Int, tier: String, pool: String) {}
+    fun onQueueStatus(
+        status: String,
+        position: Int,
+        estimatedWaitSec: Int,
+        tier: String,
+        pool: String,
+        reason: String = "",
+        attempt: Int = 0,
+        isEstimatedPosition: Boolean = false,
+    ) {}
     fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {}
     fun onToolLive(callId: String, chunk: String) {}
     fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {}
@@ -111,8 +120,26 @@ class OpenmiAgentRunner(
                     }
                     is ChatStreamEvent.TextDelta -> { text.append(ev.text); hooks.onText(ev.text) }
                     is ChatStreamEvent.Failover -> hooks.onFailover(ev.message)
-                    is ChatStreamEvent.QueueStatus -> hooks.onQueueStatus(ev.status, ev.position, ev.estimatedWaitSec, ev.tier, ev.pool)
-                    is ChatStreamEvent.QueueHandoff -> hooks.onQueueStatus("waiting", ev.position, ev.estimatedWaitSec, ev.tier, ev.pool)
+                    is ChatStreamEvent.QueueStatus -> hooks.onQueueStatus(
+                        status = ev.status,
+                        position = ev.position,
+                        estimatedWaitSec = ev.estimatedWaitSec,
+                        tier = ev.tier,
+                        pool = ev.pool,
+                        reason = ev.reason,
+                        attempt = ev.attempt,
+                        isEstimatedPosition = ev.isEstimatedPosition,
+                    )
+                    is ChatStreamEvent.QueueHandoff -> hooks.onQueueStatus(
+                        status = "waiting",
+                        position = ev.position,
+                        estimatedWaitSec = ev.estimatedWaitSec,
+                        tier = ev.tier,
+                        pool = ev.pool,
+                        reason = "In queue",
+                        attempt = 0,
+                        isEstimatedPosition = false,
+                    )
                     is ChatStreamEvent.ToolCall -> calls += ev
                     is ChatStreamEvent.Error -> {
                         error = ev.message
@@ -414,7 +441,7 @@ class OpenmiAgentRunner(
     }
 
     companion object {
-        private const val MAX_CONTINUATIONS = 3
+        private const val MAX_CONTINUATIONS = 8
         private const val MAX_EMPTY_RETRIES = 2
         const val LOOP_DETECTION_THRESHOLD = 3
 

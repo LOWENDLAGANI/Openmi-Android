@@ -385,6 +385,19 @@ data class ChatSegment(
     val toolCallId: String = "",
 )
 
+/** Live, non-persisted queue / provider-wait status displayed while waiting for a model response. */
+data class QueueWaitInfo(
+    val position: Int = 1,
+    val estimatedWaitSec: Int = 5,
+    val tier: String = "free",
+    val pool: String = "",
+    val reason: String = "",
+    val attempt: Int = 1,
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val nextRetryAtMs: Long = System.currentTimeMillis() + 5_000L,
+    val isEstimatedPosition: Boolean = false,
+)
+
 @Serializable
 data class ChatMessage(
     val id: String,
@@ -393,6 +406,7 @@ data class ChatMessage(
     val thinking: String = "",
     val failoverNote: String = "",
     val queueNote: String = "",
+    @kotlinx.serialization.Transient val queueWait: QueueWaitInfo? = null,
     val contextNote: String = "",
     val compactedMessageCount: Int = 0,
     val compactedTokensSaved: Int = 0,
@@ -419,7 +433,7 @@ data class ChatMessage(
                 text = delta,
             )
         }
-        return copy(thinking = nextThinking, segments = nextSegments, queueNote = "")
+        return copy(thinking = nextThinking, segments = nextSegments, queueNote = "", queueWait = null)
     }
 
     /** Appends a streamed text delta to the chronological timeline and aggregate content text. */
@@ -436,7 +450,7 @@ data class ChatMessage(
                 text = delta,
             )
         }
-        return copy(content = nextContent, segments = nextSegments, queueNote = "")
+        return copy(content = nextContent, segments = nextSegments, queueNote = "", queueWait = null)
     }
 
     /** Records a newly started tool call in both `tools` and the chronological `segments` timeline. */
@@ -452,7 +466,7 @@ data class ChatMessage(
                 toolCallId = item.callId,
             )
         }
-        return copy(tools = nextTools, segments = nextSegments)
+        return copy(tools = nextTools, segments = nextSegments, queueNote = "", queueWait = null)
     }
 
     /** Adds paragraph spacing to aggregate `content` between consecutive turns while keeping segments clean. */
@@ -505,6 +519,9 @@ sealed interface ChatStreamEvent {
         val tier: String,
         val pool: String,
         val ticketId: String = "",
+        val reason: String = "",
+        val attempt: Int = 0,
+        val isEstimatedPosition: Boolean = false,
     ) : ChatStreamEvent
     data class QueueHandoff(
         val ticketId: String,

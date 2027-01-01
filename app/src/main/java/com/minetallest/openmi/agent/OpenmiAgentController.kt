@@ -12,6 +12,7 @@ import com.minetallest.openmi.data.ChatConversation
 import com.minetallest.openmi.data.ChatMessage
 import com.minetallest.openmi.data.ChatStreamEvent
 import com.minetallest.openmi.data.OpenmiApi
+import com.minetallest.openmi.data.QueueWaitInfo
 import com.minetallest.openmi.data.SettingsStore
 import com.minetallest.openmi.data.TodoItem
 import com.minetallest.openmi.data.ToolExecutionItem
@@ -662,6 +663,8 @@ class OpenmiAgentController(
                 extraTools = emptyList(),
                 temperature = CHAT_MODE_TEMPERATURE,
                 mode = CHAT_MODE_CHAT,
+                persistentRetry = true,
+                accessTokenProvider = { validAccessToken() },
                 onEvent = { ev ->
                     when (ev) {
                         is ChatStreamEvent.ThinkingDelta -> {
@@ -676,17 +679,57 @@ class OpenmiAgentController(
                             // Do not expose underlying AI model/provider failovers in Personal Chat Mode.
                         }
                         is ChatStreamEvent.QueueStatus -> {
-                            val label = if (ev.position > 0) "Queued #${ev.position} (~${ev.estimatedWaitSec}s)" else "Waiting…"
-                            _statusText.value = label
-                            updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                                m.copy(queueNote = label)
+                            if (ev.status == "waiting") {
+                                val pos = ev.position.coerceAtLeast(1)
+                                val waitSec = ev.estimatedWaitSec.coerceAtLeast(1)
+                                val nowMs = System.currentTimeMillis()
+                                val posPrefix = if (ev.isEstimatedPosition) "Est. Queue #$pos" else "Queue #$pos"
+                                val label = "$posPrefix · ~${waitSec}s"
+                                _statusText.value = label
+                                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                    m.copy(
+                                        queueNote = label,
+                                        queueWait = QueueWaitInfo(
+                                            position = pos,
+                                            estimatedWaitSec = waitSec,
+                                            tier = ev.tier,
+                                            pool = ev.pool,
+                                            reason = ev.reason.ifBlank { "In queue" },
+                                            attempt = ev.attempt,
+                                            startedAtMs = m.queueWait?.startedAtMs ?: nowMs,
+                                            nextRetryAtMs = nowMs + waitSec * 1000L,
+                                            isEstimatedPosition = ev.isEstimatedPosition,
+                                        ),
+                                    )
+                                }
+                            } else {
+                                _statusText.value = "Thinking…"
+                                updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                                    m.copy(queueNote = "", queueWait = null)
+                                }
                             }
                         }
                         is ChatStreamEvent.QueueHandoff -> {
-                            val label = "Queued #${ev.position} (~${ev.estimatedWaitSec}s)"
+                            val pos = ev.position.coerceAtLeast(1)
+                            val waitSec = ev.estimatedWaitSec.coerceAtLeast(1)
+                            val nowMs = System.currentTimeMillis()
+                            val label = "Queue #$pos · ~${waitSec}s"
                             _statusText.value = label
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
-                                m.copy(queueNote = label)
+                                m.copy(
+                                    queueNote = label,
+                                    queueWait = QueueWaitInfo(
+                                        position = pos,
+                                        estimatedWaitSec = waitSec,
+                                        tier = ev.tier,
+                                        pool = ev.pool,
+                                        reason = "In queue",
+                                        attempt = 0,
+                                        startedAtMs = m.queueWait?.startedAtMs ?: nowMs,
+                                        nextRetryAtMs = nowMs + waitSec * 1000L,
+                                        isEstimatedPosition = false,
+                                    ),
+                                )
                             }
                         }
                         is ChatStreamEvent.Done -> {
@@ -711,6 +754,7 @@ class OpenmiAgentController(
             m.copy(
                 isStreaming = false,
                 queueNote = "",
+                queueWait = null,
                 error = streamError ?: m.error,
             )
         }
@@ -901,6 +945,8 @@ class OpenmiAgentController(
                     reasoningEffort = reasoningEffort,
                     allowedTools = allowed,
                     extraTools = coordinatorExtraTools,
+                    persistentRetry = true,
+                    accessTokenProvider = { validAccessToken() },
                     onEvent = onEvent,
                 )
             },
@@ -1006,27 +1052,64 @@ class OpenmiAgentController(
                 updateAssistantMessage(convId, assistantMsgId, persist = true) { m -> m.copy(failoverNote = message) }
             }
 
-            override fun onQueueStatus(status: String, position: Int, estimatedWaitSec: Int, tier: String, pool: String) {
+            override fun onQueueStatus(
+                status: String,
+                position: Int,
+                estimatedWaitSec: Int,
+                tier: String,
+                pool: String,
+                reason: String,
+                attempt: Int,
+                isEstimatedPosition: Boolean,
+            ) {
                 if (status == "waiting") {
+                    val pos = position.coerceAtLeast(1)
+                    val waitSec = estimatedWaitSec.coerceAtLeast(1)
+                    val nowMs = System.currentTimeMillis()
+                    val posPrefix = if (isEstimatedPosition) "Est. Queue #$pos" else "Queue #$pos"
+                    val resolvedReason = reason.ifBlank {
+                        when {
+                            tier.equals("cooldown", ignoreCase = true) -> "Provider rate limit"
+                            tier.equals("retrying", ignoreCase = true) -> "Provider busy"
+                            else -> "In queue"
+                        }
+                    }
                     val note = when {
                         tier.equals("cooldown", ignoreCase = true) ->
-                            "Rate limit cooldown · auto-retrying in ~${estimatedWaitSec}s…"
+                            "$posPrefix · $resolvedReason · retrying in ~${waitSec}s…"
                         tier.equals("retrying", ignoreCase = true) ->
-                            "Slow provider · auto-retrying ($position/3) in ~${estimatedWaitSec}s…"
+                            "$posPrefix · $resolvedReason · retrying in ~${waitSec}s…"
                         else -> {
                             val tierLabel = when (tier.lowercase()) {
                                 "ultra" -> "Ultra"
                                 "paid" -> "Paid"
                                 else -> "Free"
                             }
-                            "Queued (#$position) · Est. ~${estimatedWaitSec}s · Priority: $tierLabel"
+                            "$posPrefix · Est. ~${waitSec}s · Priority: $tierLabel"
                         }
                     }
                     _statusText.value = note
-                    updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(queueNote = note) }
+                    updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                        m.copy(
+                            queueNote = note,
+                            queueWait = QueueWaitInfo(
+                                position = pos,
+                                estimatedWaitSec = waitSec,
+                                tier = tier,
+                                pool = pool,
+                                reason = resolvedReason,
+                                attempt = attempt,
+                                startedAtMs = m.queueWait?.startedAtMs ?: nowMs,
+                                nextRetryAtMs = nowMs + waitSec * 1000L,
+                                isEstimatedPosition = isEstimatedPosition,
+                            ),
+                        )
+                    }
                 } else {
                     _statusText.value = "Thinking…"
-                    updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.copy(queueNote = "") }
+                    updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
+                        m.copy(queueNote = "", queueWait = null)
+                    }
                 }
             }
 
@@ -1174,6 +1257,8 @@ class OpenmiAgentController(
             updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
                 m.copy(
                     isStreaming = false,
+                    queueNote = "",
+                    queueWait = null,
                     tools = m.tools.map { t -> if (t.isRunning) t.copy(isRunning = false, exitCode = -1) else t },
                 )
             }
@@ -1213,6 +1298,8 @@ class OpenmiAgentController(
                     reasoningEffort = reasoningEffort,
                     allowedTools = allowed,
                     extraTools = workerExtraTools,
+                    persistentRetry = true,
+                    accessTokenProvider = { validAccessToken() },
                     onEvent = onEvent,
                 )
             },
@@ -1318,6 +1405,29 @@ class OpenmiAgentController(
                 liveViewController.onToolFinished("${member.name}:${call.callId}", output.resultText, output.exitCode)
             }
 
+            override fun onQueueStatus(
+                status: String,
+                position: Int,
+                estimatedWaitSec: Int,
+                tier: String,
+                pool: String,
+                reason: String,
+                attempt: Int,
+                isEstimatedPosition: Boolean,
+            ) {
+                if (status == "waiting") {
+                    val pos = position.coerceAtLeast(1)
+                    val waitSec = estimatedWaitSec.coerceAtLeast(1)
+                    val label = if (isEstimatedPosition) "Est. Queue #$pos (~${waitSec}s)" else "Queue #$pos (~${waitSec}s)"
+                    swarmController.updateMember(
+                        name = member.name,
+                        status = SwarmMemberStatus.WORKING,
+                        currentAction = label,
+                    )
+                    onProgress("[@${member.name}] ⏳ $label")
+                }
+            }
+
             override fun onTurnUsage(done: ChatStreamEvent.Done) {
                 _turnUsageEvents.tryEmit(done)
             }
@@ -1388,6 +1498,8 @@ class OpenmiAgentController(
                     reasoningEffort = reasoningEffort,
                     allowedTools = allowed,
                     extraTools = childExtraTools,
+                    persistentRetry = true,
+                    accessTokenProvider = { validAccessToken() },
                     onEvent = onEvent,
                 )
             },
@@ -1444,6 +1556,24 @@ class OpenmiAgentController(
             finalizeOnFailure = true,
         )
         val progressHooks = object : AgentHooks {
+            override fun onQueueStatus(
+                status: String,
+                position: Int,
+                estimatedWaitSec: Int,
+                tier: String,
+                pool: String,
+                reason: String,
+                attempt: Int,
+                isEstimatedPosition: Boolean,
+            ) {
+                if (status == "waiting") {
+                    val pos = position.coerceAtLeast(1)
+                    val waitSec = estimatedWaitSec.coerceAtLeast(1)
+                    val label = if (isEstimatedPosition) "Est. Queue #$pos (~${waitSec}s)" else "Queue #$pos (~${waitSec}s)"
+                    onProgress("⏳ $label")
+                }
+            }
+
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
                 liveViewController.onToolStarted("$subAgentName:${call.callId}", subAgentName, SwarmRole.RESEARCHER, subAgentColor, call.toolName, summary, preview)
                 onProgress("→ $summary ${preview.take(100)}")

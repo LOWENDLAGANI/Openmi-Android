@@ -1084,34 +1084,6 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         }
     }
 
-    private fun isTransientSseError(code: String, message: String): Boolean {
-        val normCode = code.trim().lowercase()
-        if (normCode in setOf(
-                "502",
-                "503",
-                "504",
-                "upstream_error",
-                "upstream_timeout",
-                "upstream_unreachable",
-                "stream_truncated",
-                "stream_error",
-                "overloaded",
-            )
-        ) {
-            return true
-        }
-        val lowerMsg = message.lowercase()
-        return lowerMsg.contains("timed out") ||
-            lowerMsg.contains("timeout") ||
-            lowerMsg.contains("stalled") ||
-            lowerMsg.contains("closed the stream") ||
-            lowerMsg.contains("edge time limit") ||
-            lowerMsg.contains("temporarily unavailable") ||
-            lowerMsg.contains("overloaded") ||
-            lowerMsg.contains("bad gateway") ||
-            lowerMsg.contains("retry your request")
-    }
-
     suspend fun streamChat(
         accessToken: String,
         model: String,
@@ -1121,6 +1093,8 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         extraTools: List<JsonObject> = emptyList(),
         temperature: Double? = null,
         mode: String? = null,
+        persistentRetry: Boolean = false,
+        accessTokenProvider: (suspend () -> String)? = null,
         onEvent: suspend (ChatStreamEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val payload = buildChatPayload(
@@ -1136,12 +1110,14 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         var handoffCount = 0
         var rateLimitAttempt = 0
         var transientAttempt = 0
+        var lastServerPosition: Int? = null
         val maxHandoffs = 24
         val maxRateLimitRetries = 4
         val maxTransientRetries = 3
 
         while (currentCoroutineContext().isActive) {
-            val reqBuilder = authedRequest("$baseUrl/functions/v1/chat", accessToken)
+            val activeToken = accessTokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: accessToken
+            val reqBuilder = authedRequest("$baseUrl/functions/v1/chat", activeToken)
                 .safeHeader(SafeHttpHeaders.ACCEPT, "text/event-stream")
             queueTicket?.takeIf { it.isNotBlank() }?.let { ticket ->
                 reqBuilder.safeHeader(SafeHttpHeaders.X_OPENMI_QUEUE_TICKET, ticket)
@@ -1171,44 +1147,70 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                             ?: (errObj?.get("message") as? JsonPrimitive)?.contentOrNull
                             ?: errText.take(300).ifBlank { "Request failed (${resp.code})" }
                         notifyIfVersionBlocked(resp.code, code, errObj, msg)
-                        val isTransient429 = resp.code == 429 && code in setOf(
-                            "rate_limited_burst",
-                            "rate_limited_rpm",
-                            "rate_limited_tpm",
-                            "concurrency_limit",
-                            "rate_limited_ip",
-                            "global_rate_limited",
-                            "queue_full",
-                        )
-                        if (isTransient429 && rateLimitAttempt < maxRateLimitRetries) {
+
+                        val serverPos = extractQueuePosition(errObj)
+                        if (serverPos != null) lastServerPosition = serverPos
+
+                        val isRateLimited = isRetryableRateLimit(resp.code, code, msg)
+                        val canRetryRateLimit = isRateLimited && (persistentRetry || rateLimitAttempt < maxRateLimitRetries)
+                        if (canRetryRateLimit) {
                             rateLimitAttempt++
-                            val retryHdr = resp.header(SafeHttpHeaders.RETRY_AFTER)?.trim()?.toLongOrNull()
-                            val retryBody = errObj?.get("retry_after")?.jsonPrimitive?.longOrNull
-                            val maxWait = if (code == "rate_limited_tpm") 65L else 20L
-                            val waitSecs = (retryHdr ?: retryBody ?: (3L * rateLimitAttempt)).coerceIn(1L, maxWait)
+                            val explicitWait = parseRetryAfterSeconds(
+                                headerValue = resp.header(SafeHttpHeaders.RETRY_AFTER),
+                                bodyObj = errObj,
+                                message = msg,
+                            )
+                            val waitSecs = computeRetryWaitSeconds(
+                                explicitSec = explicitWait,
+                                attempt = rateLimitAttempt,
+                                isRateLimit = true,
+                                persistent = persistentRetry,
+                            )
+                            val pos = serverPos ?: estimateQueuePosition(lastServerPosition, waitSecs, rateLimitAttempt)
                             resumeAfterSecs = waitSecs
                             onEvent(
                                 ChatStreamEvent.QueueStatus(
                                     status = "waiting",
-                                    position = 1,
+                                    position = pos,
                                     estimatedWaitSec = waitSecs.toInt(),
                                     tier = "cooldown",
                                     pool = code,
+                                    reason = if (code == "queue_full") "Queue full" else "Provider rate limit",
+                                    attempt = rateLimitAttempt,
+                                    isEstimatedPosition = serverPos == null,
                                 ),
                             )
                             return@use
                         }
-                        if (resp.code in 502..504 && transientAttempt < maxTransientRetries) {
+
+                        val isTransientHttp = isRetryableTransientHttp(resp.code) &&
+                            !isPermanentQuotaOrAuthError(resp.code, code, msg)
+                        val canRetryTransient = isTransientHttp && (persistentRetry || transientAttempt < maxTransientRetries)
+                        if (canRetryTransient) {
                             transientAttempt++
-                            val waitSecs = (2L * transientAttempt).coerceAtMost(8L)
+                            val explicitWait = parseRetryAfterSeconds(
+                                headerValue = resp.header(SafeHttpHeaders.RETRY_AFTER),
+                                bodyObj = errObj,
+                                message = msg,
+                            )
+                            val waitSecs = computeRetryWaitSeconds(
+                                explicitSec = explicitWait,
+                                attempt = transientAttempt,
+                                isRateLimit = false,
+                                persistent = persistentRetry,
+                            )
+                            val pos = serverPos ?: estimateQueuePosition(lastServerPosition, waitSecs, transientAttempt)
                             resumeAfterSecs = waitSecs
                             onEvent(
                                 ChatStreamEvent.QueueStatus(
                                     status = "waiting",
-                                    position = transientAttempt,
+                                    position = pos,
                                     estimatedWaitSec = waitSecs.toInt(),
                                     tier = "retrying",
                                     pool = code,
+                                    reason = if (resp.code == 408 || resp.code == 504 || resp.code == 524) "Provider timed out" else "Provider busy",
+                                    attempt = transientAttempt,
+                                    isEstimatedPosition = serverPos == null,
                                 ),
                             )
                             return@use
@@ -1228,16 +1230,20 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                         when (event) {
                             is ChatStreamEvent.QueueStatus -> {
                                 if (event.ticketId.isNotBlank()) queueTicket = event.ticketId
+                                if (event.position > 0 && !event.isEstimatedPosition) {
+                                    lastServerPosition = event.position
+                                }
                                 onEvent(event)
                             }
                             is ChatStreamEvent.QueueHandoff -> {
                                 if (event.ticketId.isNotBlank()) queueTicket = event.ticketId
+                                if (event.position > 0) lastServerPosition = event.position
                                 onEvent(event)
-                                if (handoffCount >= maxHandoffs) {
+                                if (!persistentRetry && handoffCount >= maxHandoffs) {
                                     throw ApiException(429, "queue_timeout", "Queue wait timed out during high traffic. Please try again.")
                                 }
                                 handoffCount++
-                                resumeAfterSecs = event.retryAfter.coerceIn(1L, 5L)
+                                resumeAfterSecs = event.retryAfter.coerceIn(1L, if (persistentRetry) 30L else 5L)
                                 break
                             }
                             is ChatStreamEvent.TextDelta -> {
@@ -1254,21 +1260,42 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                                 break
                             }
                             is ChatStreamEvent.Error -> {
-                                if (!emittedText &&
+                                val isRateLimitedSse = isRetryableRateLimit(0, event.code, event.message)
+                                val isTransientSse = isTransientSseError(event.code, event.message)
+                                val canRetrySse = !emittedText &&
                                     !emittedToolCall &&
-                                    transientAttempt < maxTransientRetries &&
-                                    isTransientSseError(event.code, event.message)
-                                ) {
-                                    transientAttempt++
-                                    val waitSecs = (2L * transientAttempt).coerceAtMost(8L)
+                                    (isRateLimitedSse || isTransientSse) &&
+                                    (persistentRetry || (if (isRateLimitedSse) rateLimitAttempt < maxRateLimitRetries else transientAttempt < maxTransientRetries))
+                                if (canRetrySse) {
+                                    val attempt = if (isRateLimitedSse) ++rateLimitAttempt else ++transientAttempt
+                                    val explicitWait = parseRetryAfterSeconds(null, null, event.message)
+                                    val waitSecs = computeRetryWaitSeconds(
+                                        explicitSec = explicitWait,
+                                        attempt = attempt,
+                                        isRateLimit = isRateLimitedSse,
+                                        persistent = persistentRetry,
+                                    )
+                                    val pos = estimateQueuePosition(lastServerPosition, waitSecs, attempt)
                                     resumeAfterSecs = waitSecs
                                     onEvent(
                                         ChatStreamEvent.QueueStatus(
                                             status = "waiting",
-                                            position = transientAttempt,
+                                            position = pos,
                                             estimatedWaitSec = waitSecs.toInt(),
-                                            tier = "retrying",
+                                            tier = if (isRateLimitedSse) "cooldown" else "retrying",
                                             pool = event.code,
+                                            reason = if (isRateLimitedSse) "Provider rate limit" else "Provider busy / timed out",
+                                            attempt = attempt,
+                                            isEstimatedPosition = true,
+                                        ),
+                                    )
+                                    break
+                                }
+                                if ((emittedText || emittedToolCall) && (isRateLimitedSse || isTransientSse)) {
+                                    sawDone = true
+                                    onEvent(
+                                        ChatStreamEvent.Done(
+                                            finishReason = if (emittedToolCall) "tool_calls" else "interrupted",
                                         ),
                                     )
                                     break
@@ -1289,17 +1316,27 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 } else if (emittedText) {
                     sawDone = true
                     onEvent(ChatStreamEvent.Done(finishReason = "interrupted"))
-                } else if (transientAttempt < maxTransientRetries) {
+                } else if (persistentRetry || transientAttempt < maxTransientRetries) {
                     transientAttempt++
-                    val waitSecs = (2L * transientAttempt).coerceAtMost(8L)
+                    val waitSecs = computeRetryWaitSeconds(
+                        explicitSec = null,
+                        attempt = transientAttempt,
+                        isRateLimit = false,
+                        persistent = persistentRetry,
+                    )
+                    val pos = estimateQueuePosition(lastServerPosition, waitSecs, transientAttempt)
+                    val isTimeout = e is java.net.SocketTimeoutException
                     resumeAfterSecs = waitSecs
                     onEvent(
                         ChatStreamEvent.QueueStatus(
                             status = "waiting",
-                            position = transientAttempt,
+                            position = pos,
                             estimatedWaitSec = waitSecs.toInt(),
                             tier = "retrying",
-                            pool = "network_retry",
+                            pool = if (isTimeout) "socket_timeout" else "network_retry",
+                            reason = if (isTimeout) "Provider timed out" else "Reconnecting",
+                            attempt = transientAttempt,
+                            isEstimatedPosition = true,
                         ),
                     )
                 } else {
@@ -1322,16 +1359,25 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                     emittedText -> {
                         onEvent(ChatStreamEvent.Done(finishReason = "interrupted"))
                     }
-                    transientAttempt < maxTransientRetries -> {
+                    persistentRetry || transientAttempt < maxTransientRetries -> {
                         transientAttempt++
-                        val waitSecs = (2L * transientAttempt).coerceAtMost(8L)
+                        val waitSecs = computeRetryWaitSeconds(
+                            explicitSec = null,
+                            attempt = transientAttempt,
+                            isRateLimit = false,
+                            persistent = persistentRetry,
+                        )
+                        val pos = estimateQueuePosition(lastServerPosition, waitSecs, transientAttempt)
                         onEvent(
                             ChatStreamEvent.QueueStatus(
                                 status = "waiting",
-                                position = transientAttempt,
+                                position = pos,
                                 estimatedWaitSec = waitSecs.toInt(),
                                 tier = "retrying",
                                 pool = "stream_truncated",
+                                reason = "Stream closed early",
+                                attempt = transientAttempt,
+                                isEstimatedPosition = true,
                             ),
                         )
                         delay(waitSecs * 1000L)
@@ -1897,6 +1943,245 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         internal const val PKCE_TTL_MS: Long = 15 * 60 * 1000L
         internal const val NEW_USER_SIGNUP_WINDOW_MS: Long = 15 * 60 * 1000L
         private const val BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+        private val PERMANENT_QUOTA_OR_AUTH_CODES = setOf(
+            "insufficient_quota",
+            "insufficient_credits",
+            "out_of_credits",
+            "quota_exceeded",
+            "quota_exhausted",
+            "daily_limit",
+            "monthly_limit",
+            "starter_quota_exhausted",
+            "paid_only",
+            "ultra_only",
+            "plan_required",
+            "payment_required",
+            "upgrade_required",
+            "unauthorized",
+            "invalid_token",
+            "session_expired",
+            "forbidden",
+            "account_banned",
+            "account_suspended",
+            "version_outdated",
+            "update_required",
+            "context_length_exceeded",
+            "invalid_request",
+            "invalid_request_error",
+            "bad_request",
+            "model_not_found",
+        )
+
+        private val PERMANENT_QUOTA_OR_AUTH_REGEX = Regex(
+            """\b(insufficient\s*(quota|credits?|balance|coins?|tokens?|funds?)|out\s+of\s+(quota|credits?)|not\s+enough\s*(credits?|coins?|quota|balance)|starter[_\s-]?quota|daily\s*(token\s*)?limit|monthly\s*limit|paid[_\s-]?only|ultra[_\s-]?only|upgrade\s+required|plan\s+required|payment\s+required|pass\s+expired|subscription\s+expired|unauthorized|forbidden|invalid\s+api\s+key|invalid\s+token|account\s+(banned|suspended)|context\s+length\s+exceeded|maximum\s+context\s+length)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val RATE_LIMIT_CODES = setOf(
+            "429",
+            "http_429",
+            "rate_limited",
+            "rate_limit",
+            "rate_limit_exceeded",
+            "rate_limited_burst",
+            "rate_limited_rpm",
+            "rate_limited_tpm",
+            "rate_limited_ip",
+            "global_rate_limited",
+            "upstream_rate_limited",
+            "provider_rate_limited",
+            "concurrency_limit",
+            "too_many_requests",
+            "queue_full",
+            "queue_timeout",
+            "cooldown",
+        )
+
+        private val RATE_LIMIT_REGEX = Regex(
+            """\b(rate[_\s-]?limit(?:ed|ing)?|too\s+many\s+requests|requests?\s+per\s+(min|minute|sec|second|hour)|tokens?\s+per\s+(min|minute)|concurrency[_\s-]?limit|queue[_\s-]?(full|timeout|wait)|slow\s+down|try\s+again\s+in|please\s+wait|retry\s+after|cooldown|throttl(?:ed|ing)|http\s*429)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val TRANSIENT_SSE_CODES = setOf(
+            "408",
+            "425",
+            "500",
+            "502",
+            "503",
+            "504",
+            "520",
+            "521",
+            "522",
+            "523",
+            "524",
+            "upstream_error",
+            "upstream_timeout",
+            "upstream_unreachable",
+            "provider_busy",
+            "provider_timeout",
+            "stream_truncated",
+            "stream_error",
+            "overloaded",
+            "overloaded_error",
+            "service_unavailable",
+            "gateway_timeout",
+            "bad_gateway",
+            "capacity_exceeded",
+            "high_traffic",
+        )
+
+        private val WAIT_MIN_SEC_REGEX = Regex(
+            """(\d+)\s*(?:m|min|mins|minute|minutes)\s*(?:and\s+)?(\d+)\s*(?:s|sec|secs|second|seconds)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val WAIT_SINGLE_UNIT_REGEX = Regex(
+            """(?:in|after|wait|for)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun isPermanentQuotaOrAuthError(statusCode: Int, code: String, message: String): Boolean {
+            if (statusCode in setOf(400, 401, 402, 403, 404, 413, 422, 426)) return true
+            val normCode = code.trim().lowercase()
+            if (normCode in PERMANENT_QUOTA_OR_AUTH_CODES) return true
+            return PERMANENT_QUOTA_OR_AUTH_REGEX.containsMatchIn(message)
+        }
+
+        internal fun isRetryableRateLimit(statusCode: Int, code: String, message: String): Boolean {
+            if (isPermanentQuotaOrAuthError(statusCode, code, message)) return false
+            if (statusCode == 429) return true
+            val normCode = code.trim().lowercase()
+            if (normCode in RATE_LIMIT_CODES) return true
+            return RATE_LIMIT_REGEX.containsMatchIn(message)
+        }
+
+        internal fun isRetryableTransientHttp(statusCode: Int): Boolean {
+            return statusCode == 408 || statusCode == 425 || statusCode in 500..504 || statusCode in 520..529
+        }
+
+        internal fun isTransientSseError(code: String, message: String): Boolean {
+            if (isPermanentQuotaOrAuthError(0, code, message)) return false
+            val normCode = code.trim().lowercase()
+            if (normCode in TRANSIENT_SSE_CODES || normCode in RATE_LIMIT_CODES) return true
+            val lowerMsg = message.lowercase()
+            return lowerMsg.contains("timed out") ||
+                lowerMsg.contains("timeout") ||
+                lowerMsg.contains("stalled") ||
+                lowerMsg.contains("closed the stream") ||
+                lowerMsg.contains("edge time limit") ||
+                lowerMsg.contains("temporarily unavailable") ||
+                lowerMsg.contains("temporarily overloaded") ||
+                lowerMsg.contains("overloaded") ||
+                lowerMsg.contains("bad gateway") ||
+                lowerMsg.contains("service unavailable") ||
+                lowerMsg.contains("high traffic") ||
+                lowerMsg.contains("high demand") ||
+                lowerMsg.contains("at capacity") ||
+                lowerMsg.contains("connection reset") ||
+                lowerMsg.contains("upstream") ||
+                lowerMsg.contains("retry your request") ||
+                RATE_LIMIT_REGEX.containsMatchIn(message)
+        }
+
+        internal fun extractQueuePosition(bodyObj: JsonObject?): Int? {
+            if (bodyObj == null) return null
+            val detail = bodyObj["error"] as? JsonObject
+            val candidates = listOfNotNull(
+                bodyObj["position"],
+                bodyObj["queue_position"],
+                detail?.get("position"),
+                detail?.get("queue_position"),
+            )
+            for (elem in candidates) {
+                val n = (elem as? JsonPrimitive)?.intOrNull
+                if (n != null && n > 0) return n
+            }
+            return null
+        }
+
+        internal fun parseRetryAfterSeconds(headerValue: String?, bodyObj: JsonObject?, message: String): Long? {
+            val fromHeader = headerValue?.trim()?.toDoubleOrNull()?.let { kotlin.math.ceil(it).toLong() }
+            if (fromHeader != null && fromHeader > 0L) return fromHeader
+
+            if (bodyObj != null) {
+                val detail = bodyObj["error"] as? JsonObject
+                val secKeys = listOf("retry_after", "retry_after_sec", "estimated_wait_sec", "wait_seconds")
+                for (key in secKeys) {
+                    val v = ((bodyObj[key] ?: detail?.get(key)) as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    if (v != null && v > 0.0) return kotlin.math.ceil(v).toLong()
+                }
+                val msVal = ((bodyObj["retry_after_ms"] ?: detail?.get("retry_after_ms")) as? JsonPrimitive)
+                    ?.contentOrNull?.toDoubleOrNull()
+                if (msVal != null && msVal > 0.0) return kotlin.math.ceil(msVal / 1000.0).toLong().coerceAtLeast(1L)
+            }
+
+            WAIT_MIN_SEC_REGEX.find(message)?.let { m ->
+                val mins = m.groupValues[1].toLongOrNull() ?: 0L
+                val secs = m.groupValues[2].toLongOrNull() ?: 0L
+                val total = mins * 60L + secs
+                if (total > 0L) return total
+            }
+            WAIT_SINGLE_UNIT_REGEX.find(message)?.let { m ->
+                val amount = m.groupValues[1].toDoubleOrNull() ?: return@let
+                val unit = m.groupValues[2].lowercase()
+                val secs = when {
+                    unit.startsWith("ms") || unit.startsWith("milli") -> kotlin.math.ceil(amount / 1000.0).toLong()
+                    unit.startsWith("m") -> kotlin.math.ceil(amount * 60.0).toLong()
+                    else -> kotlin.math.ceil(amount).toLong()
+                }
+                if (secs > 0L) return secs
+            }
+            return null
+        }
+
+        internal fun computeRetryWaitSeconds(
+            explicitSec: Long?,
+            attempt: Int,
+            isRateLimit: Boolean,
+            persistent: Boolean,
+        ): Long {
+            val maxExplicit = if (persistent) 180L else if (isRateLimit) 65L else 20L
+            if (explicitSec != null && explicitSec > 0L) {
+                return explicitSec.coerceIn(1L, maxExplicit)
+            }
+            val safeAttempt = attempt.coerceAtLeast(1)
+            return if (isRateLimit) {
+                when (safeAttempt) {
+                    1 -> 4L
+                    2 -> 8L
+                    3 -> 15L
+                    4 -> 25L
+                    5 -> 35L
+                    6 -> 45L
+                    else -> if (persistent) 60L else 20L
+                }
+            } else {
+                when (safeAttempt) {
+                    1 -> 3L
+                    2 -> 6L
+                    3 -> 10L
+                    4 -> 15L
+                    5 -> 20L
+                    else -> if (persistent) 30L else 8L
+                }
+            }
+        }
+
+        internal fun estimateQueuePosition(lastServerPosition: Int?, waitSecs: Long, attempt: Int): Int {
+            val safeAttempt = attempt.coerceAtLeast(1)
+            if (lastServerPosition != null && lastServerPosition > 0) {
+                return (lastServerPosition - (safeAttempt - 1)).coerceAtLeast(1)
+            }
+            val base = when {
+                waitSecs >= 60L -> 6
+                waitSecs >= 40L -> 5
+                waitSecs >= 25L -> 4
+                waitSecs >= 15L -> 3
+                waitSecs >= 8L -> 2
+                else -> 1
+            }
+            return (base - ((safeAttempt - 1) / 2)).coerceAtLeast(1)
+        }
 
         private val NON_BUG_ERROR_PATTERNS = listOf(
             Regex("""\b(quota\s*(exhausted|exceeded|depleted|reached|limit|used|denied)|out of quota|no quota|insufficient\s*(quota|credits?|balance|coins?|tokens?|funds?)|not enough\s*(credits?|coins?|quota|balance)|daily\s*(token\s*)?limit|monthly\s*limit|usage\s*limit|token\s*limit|starter[_\s-]?quota|claim[_\s-]?starter|free\s*tier|paid[_\s-]?only|ultra[_\s-]?only|upgrade\s*(required|to\s+|your\s+plan)|plan\s*(required|limit)|pass\s*expired|subscription\s*expired|payment\s*required|http\s*402)\b""", RegexOption.IGNORE_CASE),
