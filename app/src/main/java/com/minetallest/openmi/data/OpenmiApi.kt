@@ -723,10 +723,6 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         baseUrlStr: String,
         providerApiKey: String,
         models: List<String>,
-        isFreeApi: Boolean = false,
-        freeApiPriority: Int? = null,
-        freeApiModel: String? = null,
-        freeApiContextWindow: Int? = null,
     ): UserProviderInfo = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("name", name)
@@ -734,13 +730,6 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             put("base_url", baseUrlStr)
             put("api_key", providerApiKey)
             putJsonArray("models") { models.forEach { add(it) } }
-            if (isFreeApi) {
-                put("is_free_api", true)
-                put("free_api_enabled", true)
-                freeApiPriority?.let { put("free_api_priority", it) }
-                freeApiModel?.let { put("free_api_model", it) }
-                freeApiContextWindow?.let { put("free_api_context_window", it) }
-            }
         }.toString()
         val req = authedRequest("$baseUrl/functions/v1/providers", accessToken)
             .post(body.toRequestBody(jsonMedia))
@@ -748,26 +737,6 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         val obj = executeJson(req).jsonObject
         val prov = obj["provider"] ?: obj
         parseUserProvider(prov) ?: UserProviderInfo(name = name, preset = preset, baseUrl = baseUrlStr, models = models)
-    }
-
-    suspend fun patchProvider(
-        accessToken: String,
-        payload: JsonObject,
-    ) = withContext(Dispatchers.IO) {
-        val req = authedRequest("$baseUrl/functions/v1/providers", accessToken)
-            .patch(payload.toString().toRequestBody(jsonMedia))
-            .build()
-        executeJson(req)
-    }
-
-    suspend fun reorderFreeApiProviders(
-        accessToken: String,
-        orderedIds: List<String>,
-    ) = withContext(Dispatchers.IO) {
-        val body = buildJsonObject {
-            putJsonArray("reorder_free_api") { orderedIds.forEach { add(it) } }
-        }
-        patchProvider(accessToken, body)
     }
 
     suspend fun deleteProvider(accessToken: String, providerId: String) = withContext(Dispatchers.IO) {

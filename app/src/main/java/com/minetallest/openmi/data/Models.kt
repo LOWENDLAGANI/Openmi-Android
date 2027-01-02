@@ -301,25 +301,6 @@ data class UserProviderInfo(
 )
 
 @Serializable
-data class FreeApiPreset(
-    val id: String,
-    val label: String,
-    @SerialName("base_url") val baseUrl: String,
-    @SerialName("default_model") val defaultModel: String,
-    @SerialName("context_window") val contextWindow: Int = 32768,
-    @SerialName("key_url") val keyUrl: String = "",
-    val hint: String = "",
-)
-
-val DEFAULT_FREE_API_PRESETS = listOf(
-    FreeApiPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash", 1_000_000, "https://aistudio.google.com/apikey", "Free tier via Google AI Studio (1M ctx)"),
-    FreeApiPreset("groq", "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", 32_768, "https://console.groq.com/keys", "Ultra-fast free tier (GPT-OSS 120B)"),
-    FreeApiPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free", 128_000, "https://openrouter.ai/keys", "Free community models router"),
-    FreeApiPreset("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "gpt-oss-120b", 65_536, "https://cloud.cerebras.ai", "High-speed free inference tier (GPT-OSS 120B)"),
-    FreeApiPreset("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "gpt-oss-120b", 16_384, "https://cloud.sambanova.ai/apis", "Free developer tier (GPT-OSS 120B)"),
-)
-
-@Serializable
 data class Announcement(
     val id: String,
     val title: String,
