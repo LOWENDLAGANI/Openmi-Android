@@ -147,6 +147,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openBrowserSheet() {
         haptic(H.LIGHT)
         showBrowserSheet = true
+        trackFeatureOncePerSession("browser_sheet")
     }
 
     fun closeBrowserSession() {
@@ -176,6 +177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showSwarmSheet = false
         syncLiveViewForActiveWorkspace()
         overlay = OverlayScreen.LIVE_VIEW
+        trackFeatureOncePerSession("live_view")
     }
 
     fun postSwarmUserNote(note: String) {
@@ -315,17 +317,102 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val analyticsSessionId = UUID.randomUUID().toString().replace("-", "").take(16)
     private val analyticsDeviceType: String =
         if (getApplication<Application>().resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "mobile"
+    private var analyticsHeartbeatJob: Job? = null
+    private var foregroundStartedAtMs: Long = System.currentTimeMillis()
+    private var sessionMessagesSent: Int = 0
+    private val sessionFeaturesTracked = mutableSetOf<String>()
+
+    private data class ActiveRunTelemetry(
+        val startedAtMs: Long,
+        val modelId: String,
+        val modelTier: String,
+        val modelSource: String,
+        val byokProvider: String?,
+        var steps: Int = 0,
+        var tokens: Int = 0,
+    )
+    private var activeRunTelemetry: ActiveRunTelemetry? = null
+
+    private data class ModelTrackingMeta(
+        val modelTier: String,
+        val modelSource: String,
+        val byokProvider: String?,
+    )
+
+    private fun resolveByokProviderSlug(activeInfo: ModelInfo?, modelId: String): String? {
+        val rawProvider = activeInfo?.providerName?.trim().orEmpty()
+        val matched = userProviders.firstOrNull { p ->
+            (rawProvider.isNotBlank() && p.name.equals(rawProvider, ignoreCase = true)) ||
+                p.models.any { m -> modelId.endsWith(m, ignoreCase = true) } ||
+                (p.freeApiModel != null && modelId.endsWith(p.freeApiModel, ignoreCase = true))
+        }
+        val candidate = matched?.preset?.takeIf { it.isNotBlank() }
+            ?: rawProvider.takeIf { it.isNotBlank() }
+            ?: return "custom"
+        return candidate.lowercase()
+    }
+
+    private fun resolveModelTrackingMeta(activeInfo: ModelInfo?, modelId: String): ModelTrackingMeta {
+        val normId = modelId.trim().lowercase()
+        val label = activeInfo?.shownName?.lowercase().orEmpty()
+        val isFreeApi = normId == "free-api" ||
+            normId.startsWith("free-api:") ||
+            label.contains("free api")
+        if (isFreeApi) {
+            val prov = userProviders.firstOrNull { it.isFreeApi && it.freeApiEnabled }?.preset
+                ?: activeInfo?.providerName
+                ?: "custom"
+            return ModelTrackingMeta("free_api", "free_api", prov.lowercase())
+        }
+        if (activeInfo?.isByok == true || normId.startsWith("byok:")) {
+            return ModelTrackingMeta("byok", "byok", resolveByokProviderSlug(activeInfo, modelId))
+        }
+        if (activeInfo?.ultraOnly == true) {
+            return ModelTrackingMeta("ultra", "cloud", null)
+        }
+        if (activeInfo?.paidOnly == true) {
+            return ModelTrackingMeta("paid", "cloud", null)
+        }
+        return ModelTrackingMeta("free_pool", "cloud", null)
+    }
+
+    private fun classifyTurnError(error: String?): Pair<String, String?> {
+        val msg = error?.lowercase().orEmpty()
+        if (msg.isBlank()) return "success" to null
+        return when {
+            msg.contains("starter") && (msg.contains("exhaust") || msg.contains("quota") || msg.contains("limit")) ->
+                "quota_hit" to "starter_exhausted"
+            msg.contains("ultra_only") || msg.contains("ultra only") ->
+                "quota_hit" to "ultra_only"
+            msg.contains("paid_only") || msg.contains("paid only") || msg.contains("upgrade required") ->
+                "quota_hit" to "paid_only"
+            msg.contains("quota") || msg.contains("insufficient") || msg.contains("out of credits") || msg.contains("402") ->
+                "quota_hit" to "quota_exhausted"
+            msg.contains("rate limit") || msg.contains("rate_limit") || msg.contains("429") || msg.contains("too many requests") || msg.contains("queue") ->
+                "rate_limited" to "rate_limited"
+            else -> "error" to null
+        }
+    }
 
     fun trackAnalytics(
         event: String,
         modelId: String? = null,
         modelTier: String? = null,
+        modelSource: String? = null,
+        byokProvider: String? = null,
         feature: String? = null,
+        outcome: String? = null,
+        durationMs: Long? = null,
+        tokensTotal: Int? = null,
+        stepsCount: Int? = null,
+        isStreaming: Boolean? = null,
+        currentView: String? = null,
         props: Map<String, String> = emptyMap(),
     ) {
         if (!settings.value.telemetryEnabled) return
         val visitorId = store.getOrCreateVisitorId()
         val token = session.value.accessToken.takeIf { it.isNotBlank() }
+        val resolvedView = currentView ?: currentTab.name.lowercase()
         viewModelScope.launch {
             api.trackEvent(
                 event = event,
@@ -335,8 +422,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 deviceType = analyticsDeviceType,
                 modelId = modelId,
                 modelTier = modelTier,
+                modelSource = modelSource,
+                byokProvider = byokProvider,
                 feature = feature,
+                outcome = outcome,
+                durationMs = durationMs,
+                tokensTotal = tokensTotal,
+                stepsCount = stepsCount,
+                isStreaming = isStreaming,
+                currentView = resolvedView,
                 props = props,
+            )
+        }
+    }
+
+    fun trackFeatureOncePerSession(feature: String, props: Map<String, String> = emptyMap()) {
+        val key = feature.trim().lowercase()
+        if (key.isBlank() || !sessionFeaturesTracked.add(key)) return
+        trackAnalytics("feature_used", feature = key, props = props)
+    }
+
+    fun selectMainTab(tab: MainTab) {
+        currentTab = tab
+        when (tab) {
+            MainTab.TERMINAL -> trackFeatureOncePerSession("terminal_termux")
+            MainTab.WORKSPACE -> trackFeatureOncePerSession("workspace_files")
+            else -> Unit
+        }
+    }
+
+    private fun sendPresenceHeartbeat() {
+        val activeInfo = activeModelInfo()
+        val modelId = activeInfo?.id?.takeIf { it.isNotBlank() }
+            ?: settings.value.selectedModel.takeIf { it.isNotBlank() }
+        val meta = if (modelId != null) resolveModelTrackingMeta(activeInfo, modelId) else null
+        trackAnalytics(
+            event = "heartbeat",
+            modelId = modelId,
+            modelTier = meta?.modelTier,
+            modelSource = if (isAgentRunning || modelId != null) meta?.modelSource ?: "idle" else "idle",
+            byokProvider = meta?.byokProvider,
+            isStreaming = isAgentRunning,
+            currentView = if (overlay != OverlayScreen.NONE) overlay.name.lowercase() else currentTab.name.lowercase(),
+        )
+    }
+
+    private fun startPresenceHeartbeat() {
+        analyticsHeartbeatJob?.cancel()
+        foregroundStartedAtMs = System.currentTimeMillis()
+        sendPresenceHeartbeat()
+        analyticsHeartbeatJob = viewModelScope.launch {
+            while (true) {
+                delay(75_000L)
+                sendPresenceHeartbeat()
+            }
+        }
+    }
+
+    private fun stopPresenceHeartbeat() {
+        analyticsHeartbeatJob?.cancel()
+        analyticsHeartbeatJob = null
+        val durationMs = (System.currentTimeMillis() - foregroundStartedAtMs).coerceAtLeast(0L)
+        if (durationMs >= 2_000L) {
+            trackAnalytics(
+                event = "session_end",
+                durationMs = durationMs,
+                stepsCount = sessionMessagesSent,
+                isStreaming = false,
             )
         }
     }
@@ -390,6 +542,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             agentController.runFinishedEvents.collect { ev ->
+                val runTel = activeRunTelemetry
+                activeRunTelemetry = null
+                if (runTel != null) {
+                    val durationMs = (System.currentTimeMillis() - runTel.startedAtMs).coerceAtLeast(0L)
+                    val (outcome, quotaReason) = if (ev.wasCancelled) {
+                        "cancelled" to null
+                    } else {
+                        classifyTurnError(ev.error)
+                    }
+                    trackAnalytics(
+                        event = "turn_completed",
+                        modelId = runTel.modelId,
+                        modelTier = runTel.modelTier,
+                        modelSource = runTel.modelSource,
+                        byokProvider = runTel.byokProvider,
+                        outcome = outcome,
+                        durationMs = durationMs,
+                        tokensTotal = runTel.tokens.takeIf { it > 0 },
+                        stepsCount = runTel.steps.coerceAtLeast(1),
+                        isStreaming = false,
+                    )
+                    if (outcome == "quota_hit" && quotaReason != null) {
+                        trackAnalytics(
+                            event = "quota_hit",
+                            modelId = runTel.modelId,
+                            modelTier = runTel.modelTier,
+                            modelSource = runTel.modelSource,
+                            byokProvider = runTel.byokProvider,
+                            outcome = quotaReason,
+                            isStreaming = false,
+                        )
+                    }
+                }
                 agentController.consumePendingAccountRefresh()
                 if (ev.wasCancelled) {
                     // Give the server's abort handler a moment to commit partial turn usage before fetching credits.
@@ -678,6 +863,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         customUrl: String? = null,
         installDevPack: Boolean = true,
     ) {
+        trackAnalytics("onboarding_step", feature = "linux_setup_started")
         viewModelScope.launch {
             val res = bootstrap.installBootstrap(
                 customUrl = customUrl,
@@ -685,6 +871,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 shellEngine = shellEngine,
             )
             res.onSuccess {
+                trackAnalytics("onboarding_step", feature = "linux_setup_done", outcome = "success")
                 store.updateSettings {
                     it.copy(
                         linuxSetupCompleted = paths.isNativeTermuxInstalled,
@@ -704,6 +891,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     svc.createSession(cwd = activeWorkspaceDir(ensureExists = true).absolutePath)
                 }
             }.onFailure { err ->
+                trackAnalytics("onboarding_step", feature = "linux_setup_failed", outcome = "error")
                 haptic(H.ERROR)
                 showErrorToast(err.message ?: "Termux setup failed", "Termux setup")
             }
@@ -755,6 +943,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.signInWithPassword(email, password) }
                 .onSuccess { s ->
                     store.saveSession(s)
+                    trackAnalytics("login_done", props = mapOf("method" to "email"))
                     refreshAccountData()
                     consumePostAuthDestination()
                 }
@@ -770,12 +959,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             authError = "Enter a valid email and password (min 6 characters)."
             return
         }
+        trackAnalytics("signup_start", props = mapOf("method" to "email"))
         viewModelScope.launch {
             authBusy = true
             authError = null
             authNotice = null
             api.signUpWithPassword(email, password)
                 .onSuccess { s ->
+                    trackAnalytics("signup_done", props = mapOf("method" to "email"))
                     if (s != null && s.isSignedIn) {
                         store.saveSession(s)
                         refreshAccountData()
@@ -815,7 +1006,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var lastOAuthProvider: String = ""
+
     fun oauthUrl(provider: String): String {
+        val normProvider = provider.trim().lowercase()
+        lastOAuthProvider = normProvider
+        trackAnalytics("signup_start", props = mapOf("method" to normProvider))
         val started = api.buildOAuthAuthorizeUrl(provider)
         store.savePendingOAuth(started.pendingPkce)
         return started.authorizeUrl
@@ -841,6 +1037,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 refreshToken = s.refreshToken.ifBlank { existingRefresh },
                             ),
                         )
+                        if (!wasSignedIn) {
+                            val oauthMethod = lastOAuthProvider.ifBlank {
+                                s.identities.firstOrNull {
+                                    it.provider.isNotBlank() && !it.provider.equals("email", ignoreCase = true)
+                                }?.provider?.lowercase() ?: "oauth"
+                            }
+                            lastOAuthProvider = ""
+                            trackAnalytics("login_done", props = mapOf("method" to oauthMethod))
+                        }
                         refreshAccountData()
                         haptic(H.SUCCESS)
                         if (wasSignedIn) {
@@ -1445,6 +1650,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val modelList = modelCsv.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
                 api.createProvider(token, name, preset, baseUrl, key, modelList)
             }.onSuccess {
+                trackAnalytics(
+                    event = "byok_configured",
+                    modelSource = "byok",
+                    byokProvider = preset.ifBlank { "custom" }.lowercase(),
+                    outcome = "added",
+                )
                 showToast("Provider '${it.name}' saved")
                 refreshAccountData()
             }.onFailure { err ->
@@ -1454,11 +1665,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeUserByokProvider(id: String) {
+        val existing = userProviders.firstOrNull { it.id == id }
         viewModelScope.launch {
             runCatching {
                 val token = validAccessToken()
                 api.deleteProvider(token, id)
             }.onSuccess {
+                trackAnalytics(
+                    event = "byok_configured",
+                    modelSource = if (existing?.isFreeApi == true) "free_api" else "byok",
+                    byokProvider = existing?.preset?.ifBlank { "custom" }?.lowercase() ?: "custom",
+                    outcome = "deleted",
+                )
                 showToast("Provider removed")
                 refreshAccountData()
             }.onFailure { err ->
@@ -1492,6 +1710,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     freeApiContextWindow = contextWindow.coerceIn(4096, 10_000_000),
                 )
             }.onSuccess {
+                trackAnalytics(
+                    event = "byok_configured",
+                    modelId = modelId.trim(),
+                    modelSource = "free_api",
+                    byokProvider = preset.ifBlank { "custom" }.lowercase(),
+                    outcome = "added",
+                )
                 showToast("Added '${it.name}' to Free API! Pick 'Free API (Auto)' in Models.")
                 refreshAccountData()
             }.onFailure { err ->
@@ -1501,6 +1726,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleFreeApiProvider(id: String, enabled: Boolean) {
+        val existing = userProviders.firstOrNull { it.id == id }
         viewModelScope.launch {
             runCatching {
                 val token = validAccessToken()
@@ -1509,6 +1735,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     put("free_api_enabled", enabled)
                 })
             }.onSuccess {
+                trackAnalytics(
+                    event = "byok_configured",
+                    modelSource = "free_api",
+                    byokProvider = existing?.preset?.ifBlank { "custom" }?.lowercase() ?: "custom",
+                    outcome = if (enabled) "enabled" else "disabled",
+                )
                 refreshAccountData()
             }.onFailure { err ->
                 showErrorToast(err.message ?: "Failed to update provider", "provider settings")
@@ -1530,6 +1762,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (!m.isNullOrBlank()) put("free_api_model", m)
                 })
             }.onSuccess {
+                trackAnalytics(
+                    event = "byok_configured",
+                    modelSource = "free_api",
+                    byokProvider = p.preset.ifBlank { "custom" }.lowercase(),
+                    outcome = "enabled",
+                )
                 showToast("Added '${p.name}' to Free API chain")
                 refreshAccountData()
             }.onFailure { err ->
@@ -1539,6 +1777,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeProviderFromFreeApi(id: String) {
+        val existing = userProviders.firstOrNull { it.id == id }
         viewModelScope.launch {
             runCatching {
                 val token = validAccessToken()
@@ -1547,6 +1786,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     put("is_free_api", false)
                 })
             }.onSuccess {
+                trackAnalytics(
+                    event = "byok_configured",
+                    modelSource = "free_api",
+                    byokProvider = existing?.preset?.ifBlank { "custom" }?.lowercase() ?: "custom",
+                    outcome = "disabled",
+                )
                 showToast("Removed from Free API chain")
                 refreshAccountData()
             }.onFailure { err ->
@@ -1685,6 +1930,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         agentController.onAppForegrounded()
         remoteController.setAppForeground(true)
         bootstrap.resumeBackgroundDevPackIfNeeded()
+        startPresenceHeartbeat()
         val id = agentController.activeConversationId.value
         if (id.isNotBlank()) activeConversationId = id
         if (agentController.consumePendingAccountRefresh() && session.value.isSignedIn) {
@@ -1695,11 +1941,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppBackgrounded() {
         agentController.onAppBackgrounded()
         remoteController.setAppForeground(false)
+        stopPresenceHeartbeat()
     }
 
     fun handlePairDeepLink(rawUri: String) {
         pendingPairDeepLink = rawUri
         showRemoteSheet = true
+        trackFeatureOncePerSession("remote_control")
     }
 
     fun openConversationFromNotification(convId: String) {
@@ -2517,22 +2765,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val supportsVision = isActiveModelVisionCapable()
         val maxImagesInHistory = if (credits.isPaid || credits.isUltra || activeInfo?.isByok == true) 10 else 5
 
-        val modelTier = when {
-            activeInfo?.isByok == true -> "byok"
-            activeInfo?.ultraOnly == true || activeInfo?.paidOnly == true -> "paid"
-            else -> "free_pool"
-        }
+        val modelMeta = resolveModelTrackingMeta(activeInfo, modelId)
         val isFirstMessage = conversations.value.sumOf { c -> c.messages.count { it.role == "user" } } <= 1
+        sessionMessagesSent += 1
+        activeRunTelemetry = ActiveRunTelemetry(
+            startedAtMs = System.currentTimeMillis(),
+            modelId = modelId,
+            modelTier = modelMeta.modelTier,
+            modelSource = modelMeta.modelSource,
+            byokProvider = modelMeta.byokProvider,
+        )
         if (isFirstMessage) {
-            trackAnalytics("first_message_sent", modelId = modelId, modelTier = modelTier)
+            trackAnalytics(
+                event = "first_message_sent",
+                modelId = modelId,
+                modelTier = modelMeta.modelTier,
+                modelSource = modelMeta.modelSource,
+                byokProvider = modelMeta.byokProvider,
+            )
         }
-        trackAnalytics("model_used", modelId = modelId, modelTier = modelTier)
-        when {
-            chatMode -> trackAnalytics("feature_used", feature = "chat_mode")
-            effectiveSwarm -> trackAnalytics("feature_used", feature = "swarm")
-            staged.isNotEmpty() -> trackAnalytics("feature_used", feature = "attachments")
-            settings.value.planMode -> trackAnalytics("feature_used", feature = "plan_mode")
-        }
+        trackAnalytics(
+            event = "model_used",
+            modelId = modelId,
+            modelTier = modelMeta.modelTier,
+            modelSource = modelMeta.modelSource,
+            byokProvider = modelMeta.byokProvider,
+            isStreaming = true,
+        )
+        if (chatMode) trackAnalytics("feature_used", feature = "chat_mode")
+        if (effectiveSwarm) trackAnalytics("feature_used", feature = "swarm")
+        if (staged.isNotEmpty()) trackAnalytics("feature_used", feature = "attachments")
+        if (settings.value.planMode) trackAnalytics("feature_used", feature = "plan_mode")
 
         isAgentRunning = true
         if (chatMode) {
@@ -2562,6 +2825,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyTurnUsage(done: ChatStreamEvent.Done) {
+        activeRunTelemetry?.let { tel ->
+            tel.steps += 1
+            val stepTokens = (done.promptTokens ?: 0) + (done.completionTokens ?: 0)
+            if (stepTokens > 0) tel.tokens += stepTokens
+        }
         if (done.promptTokens != null && done.requestPromptChars != null) {
             val convId = activeConversationId.ifBlank { activeConversation().id }
             if (convId.isNotBlank()) {

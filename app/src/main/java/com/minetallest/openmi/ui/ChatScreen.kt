@@ -535,6 +535,7 @@ fun ChatScreen(
                                 vm.haptic(H.LIGHT)
                                 scope.launch { drawerState.close() }
                                 vm.awaitingCheckoutReturn = true
+                                vm.trackAnalytics("quota_action", feature = "refill_click")
                                 android.openUrl("https://www.openmi.space/refill?from=android")
                             },
                             shape = Pill,
@@ -2667,6 +2668,7 @@ private fun ChatMessageBubble(
                     isFreePlan = isFreePlan,
                     onUpgrade = {
                         vm?.haptic(H.LIGHT)
+                        vm?.trackAnalytics("quota_action", feature = "upgrade_click", props = mapOf("source" to "queue_wait"))
                         vm?.overlay = OverlayScreen.PLANS
                     },
                 )

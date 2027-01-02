@@ -565,7 +565,7 @@ private fun MainShell(
                         val selected = vm.currentTab == d.tab
                         NavigationRailItem(
                             selected = selected,
-                            onClick = { vm.haptic(H.SELECTION); vm.currentTab = d.tab },
+                            onClick = { vm.haptic(H.SELECTION); vm.selectMainTab(d.tab) },
                             icon = {
                                 BadgedNavIcon(
                                     dest = d,
@@ -642,7 +642,7 @@ private fun MainShell(
                         terminalCount = sessions.size,
                         onSelect = {
                             vm.haptic(H.SELECTION)
-                            vm.currentTab = it
+                            vm.selectMainTab(it)
                             vm.navShown = true
                         },
                         modifier = Modifier.align(Alignment.BottomCenter),

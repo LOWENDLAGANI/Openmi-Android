@@ -311,6 +311,7 @@ fun PlansScreen(
                             onClick = {
                                 vm.haptic(H.LIGHT)
                                 vm.awaitingCheckoutReturn = true
+                                vm.trackAnalytics("quota_action", feature = "refill_click")
                                 onLaunchCustomTab("https://www.openmi.space/refill?from=android")
                             },
                             shape = Pill,

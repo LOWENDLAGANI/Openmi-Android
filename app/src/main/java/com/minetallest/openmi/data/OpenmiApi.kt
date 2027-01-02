@@ -104,7 +104,15 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         deviceType: String = "mobile",
         modelId: String? = null,
         modelTier: String? = null,
+        modelSource: String? = null,
+        byokProvider: String? = null,
         feature: String? = null,
+        outcome: String? = null,
+        durationMs: Long? = null,
+        tokensTotal: Int? = null,
+        stepsCount: Int? = null,
+        isStreaming: Boolean? = null,
+        currentView: String? = null,
         props: Map<String, String> = emptyMap(),
     ) = withContext(Dispatchers.IO) {
         val settings = settingsProvider()
@@ -118,7 +126,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             val region = java.util.TimeZone.getDefault().id.orEmpty().take(64)
             val body = buildJsonObject {
                 put("event", event.trim().lowercase())
-                put("path", "/android")
+                put("path", currentView?.takeIf { it.isNotBlank() }?.let { "/android/${it.trim().lowercase().removePrefix("/")}" } ?: "/android")
                 put("session_id", sessionId.take(64))
                 put("visitor_id", visitorId.take(64))
                 put("platform", "android")
@@ -131,7 +139,15 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 if (region.isNotBlank()) put("region", region)
                 if (!modelId.isNullOrBlank()) put("model_id", modelId.take(128))
                 if (!modelTier.isNullOrBlank()) put("model_tier", modelTier.take(32))
+                if (!modelSource.isNullOrBlank()) put("model_source", modelSource.take(32))
+                if (!byokProvider.isNullOrBlank()) put("byok_provider", byokProvider.take(64))
                 if (!feature.isNullOrBlank()) put("feature", feature.take(64))
+                if (!outcome.isNullOrBlank()) put("outcome", outcome.take(64))
+                if (durationMs != null && durationMs >= 0L) put("duration_ms", durationMs.coerceAtMost(86_400_000L))
+                if (tokensTotal != null && tokensTotal >= 0) put("tokens_total", tokensTotal.coerceAtMost(50_000_000))
+                if (stepsCount != null && stepsCount >= 0) put("steps_count", stepsCount.coerceAtMost(10_000))
+                if (isStreaming != null) put("is_streaming", isStreaming)
+                if (!currentView.isNullOrBlank()) put("current_view", currentView.take(128))
                 put("props", buildJsonObject {
                     put("android_sdk", android.os.Build.VERSION.SDK_INT)
                     props.forEach { (k, v) -> put(k.take(64), v.take(256)) }
