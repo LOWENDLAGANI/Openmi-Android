@@ -31,8 +31,8 @@ class WhatsNewCatalogTest {
 
     @Test
     fun `releaseForVersion matches bundled releases and falls back cleanly for newer versions`() {
-        val v211 = WhatsNewCatalog.releaseForVersion("v2.1.1-test")
-        assertEquals("2.1.1-test", v211.version)
+        val v211 = WhatsNewCatalog.releaseForVersion("v2.1.1")
+        assertEquals("2.1.1", v211.version)
         assertTrue(v211.items.isNotEmpty())
 
         val v204 = WhatsNewCatalog.releaseForVersion("v2.0.4")
@@ -50,9 +50,9 @@ class WhatsNewCatalogTest {
 
     @Test
     fun `earlierReleases excludes the active release`() {
-        val earlier = WhatsNewCatalog.earlierReleases("2.1.1-test")
+        val earlier = WhatsNewCatalog.earlierReleases("2.1.1")
         assertTrue(earlier.isNotEmpty())
-        assertTrue(earlier.none { WhatsNewCatalog.normalizeVersion(it.version) == "2.1.1-test" })
+        assertTrue(earlier.none { WhatsNewCatalog.normalizeVersion(it.version) == "2.1.1" })
         assertTrue(earlier.any { WhatsNewCatalog.normalizeVersion(it.version) == "2.0.4" })
     }
 

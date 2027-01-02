@@ -28,7 +28,7 @@ object WhatsNewCatalog {
 
     val releases: List<WhatsNewRelease> = listOf(
         WhatsNewRelease(
-            version = "2.1.1-test",
+            version = "2.1.1",
             title = "Direct Local BYOK, Persistent Shell & Activity Columns",
             subtitle = "On-device provider calls with 200+ models.dev providers, collapsible AI step columns, persistent shell sessions, and worker subagents.",
             items = listOf(
