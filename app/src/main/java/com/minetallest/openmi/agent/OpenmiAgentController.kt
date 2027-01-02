@@ -11,6 +11,8 @@ import com.minetallest.openmi.data.ChatAttachmentStore
 import com.minetallest.openmi.data.ChatConversation
 import com.minetallest.openmi.data.ChatMessage
 import com.minetallest.openmi.data.ChatStreamEvent
+import com.minetallest.openmi.data.DirectLlmClient
+import com.minetallest.openmi.data.ModelsDevCatalog
 import com.minetallest.openmi.data.OpenmiApi
 import com.minetallest.openmi.data.QueueWaitInfo
 import com.minetallest.openmi.data.SettingsStore
@@ -149,6 +151,66 @@ class OpenmiAgentController(
     private val commandApprovalMutex = Mutex()
     private val userQuestionMutex = Mutex()
     private val tokenRefreshMutex = Mutex()
+    private val directLlmClient = DirectLlmClient()
+
+    private fun modelsDevCacheFile(): File = File(paths.homeDir, ".openmi/models-dev-cache.json")
+
+    fun isLocalByokModel(modelId: String): Boolean = store.findLocalByokForModel(modelId) != null
+
+    private fun resolveEffectiveContextLimit(modelId: String, explicitLimit: Int?): Int {
+        if (explicitLimit != null && explicitLimit > 0) return explicitLimit
+        val localMatch = store.findLocalByokForModel(modelId)
+        if (localMatch != null) {
+            val (prov, resolvedModel) = localMatch
+            prov.modelContextWindows[resolvedModel]?.takeIf { it > 0 }?.let { return it }
+            ModelsDevCatalog.resolveContextWindow(resolvedModel, modelsDevCacheFile())?.let { return it }
+        }
+        return ModelsDevCatalog.resolveContextWindow(modelId, modelsDevCacheFile())
+            ?: ChatCompactionAndExport.FALLBACK_CONTEXT_LIMIT
+    }
+
+    private suspend fun optionalAccessToken(): String = runCatching { validAccessToken() }.getOrDefault("")
+
+    private suspend fun streamModel(
+        modelId: String,
+        messages: List<JsonObject>,
+        reasoningEffort: String = "auto",
+        allowedTools: List<String>? = null,
+        extraTools: List<JsonObject> = emptyList(),
+        temperature: Double? = null,
+        mode: String? = null,
+        persistentRetry: Boolean = true,
+        onEvent: suspend (ChatStreamEvent) -> Unit,
+    ) {
+        val localMatch = store.findLocalByokForModel(modelId)
+        if (localMatch != null) {
+            val (provider, resolvedModel) = localMatch
+            directLlmClient.streamChat(
+                provider = provider,
+                model = resolvedModel,
+                messages = messages,
+                reasoningEffort = reasoningEffort,
+                allowedTools = allowedTools,
+                extraTools = extraTools,
+                temperature = temperature,
+                onEvent = onEvent,
+            )
+            return
+        }
+        api.streamChat(
+            accessToken = validAccessToken(),
+            model = modelId,
+            messages = messages,
+            reasoningEffort = reasoningEffort,
+            allowedTools = allowedTools,
+            extraTools = extraTools,
+            temperature = temperature,
+            mode = mode,
+            persistentRetry = persistentRetry,
+            accessTokenProvider = { validAccessToken() },
+            onEvent = onEvent,
+        )
+    }
 
     fun consumePendingAccountRefresh(): Boolean {
         val pending = hasPendingAccountRefresh
@@ -460,7 +522,9 @@ class OpenmiAgentController(
         mainAgentOnly: Boolean = false,
     ) {
         if (_isRunning.value) return
-        val effectiveSwarmMode = swarmMode && !mainAgentOnly
+        val effectiveMainAgentOnly = mainAgentOnly && !isLocalByokModel(modelId)
+        val effectiveSwarmMode = swarmMode && !effectiveMainAgentOnly
+        val resolvedContextLimit = resolveEffectiveContextLimit(modelId, modelContextLimit)
         ensureForegroundService()
         unseenBackgroundConvId = null
         _activeConversationId.value = convId
@@ -481,8 +545,8 @@ class OpenmiAgentController(
                     supportsVision = supportsVision,
                     maxImagesInHistory = maxImagesInHistory,
                     swarmMode = effectiveSwarmMode,
-                    modelContextLimit = modelContextLimit,
-                    mainAgentOnly = mainAgentOnly,
+                    modelContextLimit = resolvedContextLimit,
+                    mainAgentOnly = effectiveMainAgentOnly,
                 )
             } catch (e: CancellationException) {
                 wasCancelled = true
@@ -657,9 +721,8 @@ class OpenmiAgentController(
 
         var streamError: String? = null
         try {
-            api.streamChat(
-                accessToken = validAccessToken(),
-                model = modelId,
+            streamModel(
+                modelId = modelId,
                 messages = wireMessages,
                 reasoningEffort = "auto",
                 allowedTools = emptyList(),
@@ -667,7 +730,6 @@ class OpenmiAgentController(
                 temperature = CHAT_MODE_TEMPERATURE,
                 mode = CHAT_MODE_CHAT,
                 persistentRetry = true,
-                accessTokenProvider = { validAccessToken() },
                 onEvent = { ev ->
                     when (ev) {
                         is ChatStreamEvent.ThinkingDelta -> {
@@ -904,6 +966,10 @@ class OpenmiAgentController(
             else -> READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent")
         }
 
+        val resolvedContextLimit = resolveEffectiveContextLimit(modelId, modelContextLimit)
+        val scaledToolResultCap = (resolvedContextLimit * 0.15 * 3.5).toInt().coerceIn(24_000, 48_000)
+        val scaledMaxHistoryChars = (resolvedContextLimit * 0.72 * 3.5).toInt().coerceIn(64_000, 1_500_000)
+
         var lastRequestPromptChars: Int? = null
         val llmSummarizer: suspend (List<JsonObject>) -> String? = { older ->
             val transcript = ChatCompactionAndExport.formatWireForSummary(older)
@@ -920,13 +986,13 @@ class OpenmiAgentController(
             val out = StringBuilder()
             var summaryError: String? = null
             runCatching {
-                api.streamChat(
-                    accessToken = validAccessToken(),
-                    model = modelId,
+                streamModel(
+                    modelId = modelId,
                     messages = summaryMessages,
                     reasoningEffort = "auto",
                     allowedTools = emptyList(),
                     extraTools = emptyList(),
+                    persistentRetry = false,
                     onEvent = { ev ->
                         when (ev) {
                             is ChatStreamEvent.TextDelta -> out.append(ev.text)
@@ -943,15 +1009,13 @@ class OpenmiAgentController(
                 lastRequestPromptChars = ChatCompactionAndExport.activeChars(
                     store.conversations.value.firstOrNull { it.id == convId }?.messages.orEmpty(),
                 )
-                api.streamChat(
-                    accessToken = validAccessToken(),
-                    model = modelId,
+                streamModel(
+                    modelId = modelId,
                     messages = msgs,
                     reasoningEffort = reasoningEffort,
                     allowedTools = allowed,
                     extraTools = coordinatorExtraTools,
                     persistentRetry = true,
-                    accessTokenProvider = { validAccessToken() },
                     onEvent = onEvent,
                 )
             },
@@ -972,7 +1036,15 @@ class OpenmiAgentController(
                     )
                 } else when (canonicalTool) {
                     "spawn_agent" -> {
-                        runExploreSubAgent(convId, tc.arguments, workspaceDir, modelId, reasoningEffort) { line ->
+                        runExploreSubAgent(
+                            convId = convId,
+                            args = tc.arguments,
+                            workspaceDir = workspaceDir,
+                            modelId = modelId,
+                            reasoningEffort = reasoningEffort,
+                            depth = 0,
+                            modelContextLimit = resolvedContextLimit,
+                        ) { line ->
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
                                 m.copy(
                                     tools = m.tools.map { t ->
@@ -1016,6 +1088,7 @@ class OpenmiAgentController(
                             workspaceDir = workspaceDir,
                             modelId = modelId,
                             reasoningEffort = reasoningEffort,
+                            modelContextLimit = resolvedContextLimit,
                         ) { line ->
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
                                 m.copy(
@@ -1036,7 +1109,7 @@ class OpenmiAgentController(
                             askUser = { question, options, allowCustom ->
                                 requestUserQuestion(convId, question, options, allowCustom)
                             },
-                            accessTokenProvider = { validAccessToken() },
+                            accessTokenProvider = { optionalAccessToken() },
                             liveView = liveViewController,
                             agentName = leadName,
                             agentRole = SwarmRole.COORDINATOR,
@@ -1048,16 +1121,16 @@ class OpenmiAgentController(
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
             parallelTools = parallelSet,
-            maxParallel = if (swarmMode) SwarmSpec.MAX_PARALLEL_WORKERS else SubAgents.MAX_PARALLEL,
+            maxParallel = if (effectiveSwarm) SwarmSpec.effectiveMaxParallelWorkers() else SubAgents.MAX_PARALLEL,
             activeTodosProvider = { formatActiveTodosForPrompt() },
             summarizeHistory = llmSummarizer,
         )
         val liveBufs = mutableMapOf<String, StringBuilder>()
         val hooks = object : AgentHooks {
             override fun onThinking(text: String) {
-                if (_statusText.value != "Thinking…") _statusText.value = if (swarmMode) "Swarm coordinating…" else "Thinking…"
+                if (_statusText.value != "Thinking…") _statusText.value = if (effectiveSwarm) "Swarm coordinating…" else "Thinking…"
                 liveViewController.onThinking(leadName, SwarmRole.COORDINATOR, leadColor, text)
-                if (swarmMode) swarmController.updateMember("coordinator", currentAction = "Coordinating…")
+                if (effectiveSwarm) swarmController.updateMember("coordinator", currentAction = "Coordinating…")
                 updateAssistantMessage(convId, assistantMsgId, persist = false) { m -> m.withThinkingDelta(text) }
             }
 
@@ -1135,7 +1208,7 @@ class OpenmiAgentController(
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
                 _statusText.value = "Running $summary…"
                 liveViewController.onToolStarted(call.callId, leadName, SwarmRole.COORDINATOR, leadColor, call.toolName, summary, preview)
-                if (swarmMode) {
+                if (effectiveSwarm) {
                     val activePath = call.arguments["path"]?.jsonPrimitive?.contentOrNull
                     swarmController.updateMember(
                         name = "coordinator",
@@ -1146,6 +1219,7 @@ class OpenmiAgentController(
                 }
                 val cmdTimeoutSec = if (call.toolName == "run_command") {
                     val reqMs = call.arguments["timeout_ms"]?.jsonPrimitive?.longOrNull
+                        ?: (store.settings.value.commandTimeoutSec.coerceIn(5, 600) * 1000L)
                     (OpenmiShellEngine.resolveCommandTimeoutMs(reqMs) / 1000L).toInt()
                 } else 0
                 val item = ToolExecutionItem(
@@ -1172,7 +1246,7 @@ class OpenmiAgentController(
             override fun onToolDone(call: ChatStreamEvent.ToolCall, output: ToolExecutionOutput, durationMs: Long) {
                 output.updatedTodos?.let { _activeTodos.value = it }
                 liveViewController.onToolFinished(call.callId, output.resultText, output.exitCode)
-                _statusText.value = if (swarmMode) "Swarm coordinating…" else "Thinking…"
+                _statusText.value = if (effectiveSwarm) "Swarm coordinating…" else "Thinking…"
                 updateAssistantMessage(convId, assistantMsgId, persist = true) { m ->
                     m.copy(
                         tools = m.tools.map { t ->
@@ -1213,7 +1287,7 @@ class OpenmiAgentController(
                         if (conv.id != convId) conv else {
                             val res = ChatCompactionAndExport.compactForContext(
                                 messages = conv.messages,
-                                contextLimit = modelContextLimit,
+                                contextLimit = resolvedContextLimit,
                                 summaryOverride = summary,
                                 autoCompacted = true,
                                 force = true,
@@ -1242,13 +1316,13 @@ class OpenmiAgentController(
             val mainCfg = RunConfig(
                 allowedTools = when {
                     isPlanMode && mainAgentOnly -> SafetyPolicy.MAIN_AGENT_ONLY_READ_ONLY_TOOLS.toList()
-                    isPlanMode -> SafetyPolicy.READ_ONLY_TOOLS.toList()
+                    isPlanMode -> SafetyPolicy.PLAN_MODE_ALLOWED_TOOLS.toList()
                     mainAgentOnly -> SafetyPolicy.MAIN_AGENT_ONLY_TOOLS.toList()
                     else -> null
                 },
-                toolResultCap = 16_000,
-                maxHistoryChars = 220_000,
-                modelContextLimit = modelContextLimit,
+                toolResultCap = scaledToolResultCap,
+                maxHistoryChars = scaledMaxHistoryChars,
+                modelContextLimit = resolvedContextLimit,
                 initialPromptTokens = currentConv.lastPromptTokens,
                 initialPromptChars = currentConv.lastPromptChars,
             )
@@ -1296,6 +1370,7 @@ class OpenmiAgentController(
         workspaceDir: File,
         modelId: String,
         reasoningEffort: String,
+        modelContextLimit: Int? = null,
         onProgress: (String) -> Unit,
     ): ToolExecutionOutput {
         val rawName = args["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -1312,18 +1387,17 @@ class OpenmiAgentController(
         )
         val allowedTools = if (role == SwarmRole.RESEARCHER) SwarmSpec.RESEARCHER_TOOLS else SwarmSpec.WORKER_TOOLS
         val workerExtraTools = SwarmSpec.workerToolSchemas()
+        val resolvedWorkerLimit = resolveEffectiveContextLimit(modelId, modelContextLimit)
 
         val child = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
-                api.streamChat(
-                    accessToken = validAccessToken(),
-                    model = modelId,
+                streamModel(
+                    modelId = modelId,
                     messages = msgs,
                     reasoningEffort = reasoningEffort,
                     allowedTools = allowed,
                     extraTools = workerExtraTools,
                     persistentRetry = true,
-                    accessTokenProvider = { validAccessToken() },
                     onEvent = onEvent,
                 )
             },
@@ -1354,7 +1428,7 @@ class OpenmiAgentController(
                             workspaceDir = workspaceDir,
                             onLiveOutput = onLive,
                             confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
-                            accessTokenProvider = { validAccessToken() },
+                            accessTokenProvider = { optionalAccessToken() },
                             liveView = liveViewController,
                             agentName = member.name,
                             agentRole = role,
@@ -1393,6 +1467,7 @@ class OpenmiAgentController(
             allowedTools = allowedTools,
             toolResultCap = SwarmSpec.MAX_WORKER_TOOL_RESULT_CHARS,
             maxHistoryChars = SwarmSpec.MAX_WORKER_HISTORY_CHARS,
+            modelContextLimit = resolvedWorkerLimit,
             finalizeOnFailure = true,
         )
         val hooks = object : AgentHooks {
@@ -1497,60 +1572,103 @@ class OpenmiAgentController(
         workspaceDir: File,
         modelId: String,
         reasoningEffort: String,
+        depth: Int = 0,
+        modelContextLimit: Int? = null,
         onProgress: (String) -> Unit,
     ): ToolExecutionOutput {
+        val subSettings = store.settings.value
+        if (!subSettings.subAgentsEnabled) {
+            return ToolExecutionOutput("Error: Sub-agents are disabled in Openmi Settings.", exitCode = 1)
+        }
+        val effectiveMode = SafetyMode.fromWire(subSettings.safetyMode, subSettings.autoApproveCommands)
+        val projectSettings = SafetyPolicy.loadProjectSettings(workspaceDir)
+        val allowWorker = !subSettings.planMode &&
+            effectiveMode != SafetyMode.READ_ONLY &&
+            projectSettings.readOnly != true
         val customAgents = CustomAgentLoader.loadProjectAgents(workspaceDir)
         val customMap = customAgents.associateBy { it.name.lowercase() }
-        val req = SubAgents.parseSpawn(args, depth = 0, customAgentNames = customMap.keys)
+        val req = SubAgents.parseSpawn(
+            args = args,
+            depth = depth,
+            customAgentNames = customMap.keys,
+            allowWorker = allowWorker,
+            maxDepth = SubAgents.MAX_NESTED_DEPTH,
+        )
         val ok = when (req) {
             is SubAgents.SpawnRequest.Refused -> return ToolExecutionOutput(req.message, exitCode = 1)
             is SubAgents.SpawnRequest.Ok -> req
         }
         val customAgent = customMap[ok.type.lowercase()]
         val isResearcher = ok.type == "researcher"
-        val allowResearcherBrowser = isResearcher && store.settings.value.browserEnabled
-        val subAgentName = ok.type
-        val subAgentColor = SwarmSpec.colorForIndex(if (isResearcher) 5 else if (customAgent != null) 3 else 2)
+        val isWorker = ok.type == "worker"
+        val allowResearcherBrowser = isResearcher && subSettings.browserEnabled && !subSettings.planMode
+        val subAgentName = if (depth > 0) "${ok.type}#d$depth" else ok.type
+        val subAgentRole = if (isWorker) SwarmRole.WORKER else SwarmRole.RESEARCHER
+        val subAgentColor = SwarmSpec.colorForIndex(
+            when {
+                isWorker -> 1
+                isResearcher -> 5
+                customAgent != null -> 3
+                else -> 2
+            },
+        )
         val effectiveModel = customAgent?.model ?: modelId
+        val resolvedChildLimit = resolveEffectiveContextLimit(effectiveModel, modelContextLimit)
+        val canNest = depth + 1 < SubAgents.MAX_NESTED_DEPTH
         val childExtraTools = if (allowResearcherBrowser) listOf(BrowserTool.toolSchema()) else emptyList()
         val child = OpenmiAgentRunner(
             stream = { msgs, allowed, onEvent ->
-                api.streamChat(
-                    accessToken = validAccessToken(),
-                    model = effectiveModel,
+                streamModel(
+                    modelId = effectiveModel,
                     messages = msgs,
                     reasoningEffort = reasoningEffort,
                     allowedTools = allowed,
                     extraTools = childExtraTools,
                     persistentRetry = true,
-                    accessTokenProvider = { validAccessToken() },
                     onEvent = onEvent,
                 )
             },
             executeTool = { tc, onLive ->
-                toolExecutor.execute(
-                    toolName = tc.toolName,
-                    args = tc.arguments,
-                    workspaceDir = workspaceDir,
-                    onLiveOutput = onLive,
-                    confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
-                    accessTokenProvider = { validAccessToken() },
-                    liveView = liveViewController,
-                    agentName = subAgentName,
-                    agentRole = SwarmRole.RESEARCHER,
-                    agentColorArgb = subAgentColor,
-                    supportsVision = false,
-                )
+                if (SwarmSpec.canonicalToolName(tc.toolName) == "spawn_agent") {
+                    if (!canNest) {
+                        ToolExecutionOutput(SubAgents.NESTED_REFUSAL, exitCode = 1)
+                    } else {
+                        runExploreSubAgent(
+                            convId = convId,
+                            args = tc.arguments,
+                            workspaceDir = workspaceDir,
+                            modelId = effectiveModel,
+                            reasoningEffort = reasoningEffort,
+                            depth = depth + 1,
+                            modelContextLimit = resolvedChildLimit,
+                            onProgress = { line -> onProgress("  $line") },
+                        )
+                    }
+                } else {
+                    toolExecutor.execute(
+                        toolName = tc.toolName,
+                        args = tc.arguments,
+                        workspaceDir = workspaceDir,
+                        onLiveOutput = onLive,
+                        confirmCommand = { cmd, reason -> requestCommandApproval(convId, cmd, reason, workspaceDir) },
+                        accessTokenProvider = { optionalAccessToken() },
+                        liveView = liveViewController,
+                        agentName = subAgentName,
+                        agentRole = subAgentRole,
+                        agentColorArgb = subAgentColor,
+                        supportsVision = false,
+                    )
+                }
             },
             summarize = { n, a -> toolExecutor.summarizeCall(n, a) },
-            parallelTools = READ_ONLY_PARALLEL_TOOLS,
+            parallelTools = if (canNest) READ_ONLY_PARALLEL_TOOLS + setOf("spawn_agent") else READ_ONLY_PARALLEL_TOOLS,
         )
         val agentPrompt = when {
             customAgent != null -> customAgent.instructions
+            isWorker -> SubAgents.WORKER_SYSTEM_PROMPT
             isResearcher -> SubAgents.RESEARCHER_SYSTEM_PROMPT
             else -> SubAgents.EXPLORE_SYSTEM_PROMPT
         }
-        val subSettings = store.settings.value
         val subSystemPrompt = SystemPrompt.joinSections(
             SystemPrompt.buildCore(workspaceDir, paths, subSettings),
             SystemPrompt.buildProjectContext(workspaceDir, paths),
@@ -1568,15 +1686,22 @@ class OpenmiAgentController(
                 put("content", SubAgents.buildChildPrompt(ok.prompt, ok.context))
             },
         )
-        val allowed = when {
+        val baseAllowed = when {
             customAgent != null -> customAgent.allowedTools ?: SubAgents.EXPLORE_TOOLS
+            isWorker -> SubAgents.WORKER_TOOLS
             isResearcher -> if (allowResearcherBrowser) SubAgents.RESEARCHER_TOOLS else SubAgents.RESEARCHER_TOOLS.filter { it != BrowserTool.TOOL_NAME }
             else -> SubAgents.EXPLORE_TOOLS
+        }
+        val allowed = if (canNest && isWorker && "spawn_agent" !in baseAllowed) {
+            baseAllowed + "spawn_agent"
+        } else {
+            baseAllowed
         }
         val cfg = RunConfig(
             allowedTools = allowed,
             toolResultCap = SubAgents.MAX_TOOL_RESULT_CHARS,
             maxHistoryChars = SubAgents.MAX_HISTORY_CHARS,
+            modelContextLimit = resolvedChildLimit,
             finalizeOnFailure = true,
         )
         val progressHooks = object : AgentHooks {
@@ -1599,7 +1724,7 @@ class OpenmiAgentController(
             }
 
             override fun onToolStart(call: ChatStreamEvent.ToolCall, summary: String, preview: String) {
-                liveViewController.onToolStarted("$subAgentName:${call.callId}", subAgentName, SwarmRole.RESEARCHER, subAgentColor, call.toolName, summary, preview)
+                liveViewController.onToolStarted("$subAgentName:${call.callId}", subAgentName, subAgentRole, subAgentColor, call.toolName, summary, preview)
                 onProgress("→ $summary ${preview.take(100)}")
             }
 
@@ -1749,7 +1874,7 @@ class OpenmiAgentController(
             "list_dir",
             "web_fetch",
         )
-        const val RECENT_PRIOR_TOOL_BUDGET = 8_000
-        const val OLDER_PRIOR_TOOL_BUDGET = 1_500
+        const val RECENT_PRIOR_TOOL_BUDGET = 24_000
+        const val OLDER_PRIOR_TOOL_BUDGET = 6_000
     }
 }

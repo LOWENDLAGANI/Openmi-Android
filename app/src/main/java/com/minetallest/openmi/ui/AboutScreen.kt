@@ -295,7 +295,7 @@ private fun OpenmiHeroCoin(
                     Icon(OpenmiLogoVector, null, Modifier.size(34.dp), tint = cs.onTertiaryContainer)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "MIT\nv${BuildConfig.VERSION_NAME}",
+                        "GPL-3.0\nv${BuildConfig.VERSION_NAME}",
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.labelMediumEmphasized,
                         color = cs.onTertiaryContainer,

@@ -51,10 +51,60 @@ class SettingsStore(context: Context) {
     private val _pairedComputers = MutableStateFlow(loadPairedComputers())
     val pairedComputers: StateFlow<List<com.minetallest.openmi.remote.PairedComputer>> = _pairedComputers.asStateFlow()
 
+    private val _localByokProviders = MutableStateFlow(loadLocalByokProviders())
+    val localByokProviders: StateFlow<List<LocalByokProvider>> = _localByokProviders.asStateFlow()
+
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
         _settings.value = next
         prefs.edit().putString(KEY_SETTINGS, json.encodeToString(AppSettings.serializer(), next)).apply()
+    }
+
+    @Synchronized
+    fun saveLocalByokProviders(list: List<LocalByokProvider>) {
+        val capped = list.take(50)
+        _localByokProviders.value = capped
+        writeSecret(
+            KEY_LOCAL_BYOK_PROVIDERS,
+            json.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(LocalByokProvider.serializer()),
+                capped,
+            ),
+        )
+    }
+
+    @Synchronized
+    fun upsertLocalByokProvider(provider: LocalByokProvider) {
+        val next = listOf(provider) + _localByokProviders.value.filterNot { it.id == provider.id }
+        saveLocalByokProviders(next)
+    }
+
+    @Synchronized
+    fun removeLocalByokProvider(id: String) {
+        saveLocalByokProviders(_localByokProviders.value.filterNot { it.id == id })
+    }
+
+    fun findLocalByokForModel(modelId: String): Pair<LocalByokProvider, String>? {
+        val trimmed = modelId.trim()
+        if (trimmed.isEmpty()) return null
+        val enabled = _localByokProviders.value.filter { it.enabled && it.baseUrl.isNotBlank() }
+        // Exact prefix match `local:<providerId>:<model>` or `<providerId>/<model>`
+        if (trimmed.startsWith("local:")) {
+            val parts = trimmed.removePrefix("local:").split(":", limit = 2)
+            if (parts.size == 2) {
+                val prov = enabled.firstOrNull { it.id.equals(parts[0], ignoreCase = true) }
+                if (prov != null) return prov to parts[1]
+            }
+        }
+        for (prov in enabled) {
+            val exact = prov.models.firstOrNull { it.equals(trimmed, ignoreCase = true) }
+            if (exact != null) return prov to exact
+            if (trimmed.startsWith("${prov.id}/", ignoreCase = true)) {
+                val stripped = trimmed.substringAfter('/')
+                if (stripped.isNotBlank()) return prov to stripped
+            }
+        }
+        return null
     }
 
     @Synchronized
@@ -212,6 +262,16 @@ class SettingsStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    private fun loadLocalByokProviders(): List<LocalByokProvider> {
+        val encrypted = readSecret(KEY_LOCAL_BYOK_PROVIDERS) ?: return emptyList()
+        return runCatching {
+            json.decodeFromString(
+                kotlinx.serialization.builtins.ListSerializer(LocalByokProvider.serializer()),
+                encrypted,
+            )
+        }.getOrDefault(emptyList())
+    }
+
     // ==================== Android Keystore AES-256-GCM ====================
 
     private fun getOrCreateMasterKey(): SecretKey {
@@ -280,5 +340,6 @@ class SettingsStore(context: Context) {
         private const val KEY_PENDING_OAUTH = "pending_oauth_pkce_json"
         private const val KEY_VISITOR_ID = "analytics_visitor_id"
         private const val KEY_PAIRED_COMPUTERS = "paired_computers_json"
+        private const val KEY_LOCAL_BYOK_PROVIDERS = "local_byok_providers_json"
     }
 }

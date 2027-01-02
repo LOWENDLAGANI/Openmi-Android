@@ -53,7 +53,7 @@ object SystemPrompt {
         ## Environment Rules
         - This is Android. Don't assume root, systemd, Docker or standard paths like /bin/bash or /tmp. Check that a tool exists before relying on it, and use ${'$'}TMPDIR for temporary files.
         - File tools work only inside the workspace and Linux root. Use relative paths in the workspace. Don't use shell commands to get around this.
-        - run_command: set timeout_ms (2000-600000, default 30000) to match the expected runtime. Use run_in_background=true for servers and watchers. Android may kill background processes, so confirm a server is still running before relying on it.
+        - run_command: working directory (`cd`) and exported environment variables persist across commands in the same workspace. Set timeout_ms (2000-600000, default 60000) to match expected runtime. Long commands automatically move to background on timeout unless kill_on_timeout=true; inspect with read_task_output, list with list_tasks, or stop with stop_task. Android may still kill background processes when low on memory, so confirm a server is still running before relying on it.
     """.trimIndent()
 
     private const val SNAPSHOT_HEADER = "## Workspace Snapshot (data, taken at start of this turn)"
@@ -74,10 +74,12 @@ object SystemPrompt {
             ShellMode.NATIVE_TERMUX -> paths.prefixTmpDir
             ShellMode.ANDROID_SH -> paths.tmpDir
         }
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
         val repoSnapshot = buildRepoSnapshot(workspaceDir, paths)
         return buildString {
             append(CORE_INTRO)
             append("\n\n## Runtime Environment\n")
+            appendLine("- Date: $today")
             appendLine("- Host: Openmi Android (native Termux Linux)")
             appendLine("- Package: ${paths.appPackage}")
             appendLine("- Active Shell: $shellType")

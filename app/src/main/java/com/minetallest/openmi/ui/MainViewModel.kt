@@ -1841,11 +1841,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return list.indexOfFirst { it.id == id }
     }
 
+    val localByokProviders: StateFlow<List<LocalByokProvider>> = store.localByokProviders
+
+    private val _modelsDevProviders = MutableStateFlow<List<CatalogProviderSpec>>(emptyList())
+    val modelsDevProviders: StateFlow<List<CatalogProviderSpec>> = _modelsDevProviders.asStateFlow()
+
+    fun refreshModelsDevCatalog(forceRefresh: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cacheFile = File(paths.homeDir, ".openmi/models-dev-cache.json")
+            val providers = ModelsDevCatalog.getProviders(cacheFile, forceRefresh = forceRefresh)
+            if (providers.isNotEmpty()) {
+                _modelsDevProviders.value = providers
+            }
+        }
+    }
+
+    fun upsertLocalByokProvider(provider: LocalByokProvider) {
+        store.upsertLocalByokProvider(provider)
+    }
+
+    fun removeLocalByokProvider(id: String) {
+        store.removeLocalByokProvider(id)
+    }
+
+    private fun localByokModelInfos(): List<ModelInfo> {
+        val cacheFile = File(paths.homeDir, ".openmi/models-dev-cache.json")
+        return store.localByokProviders.value
+            .filter { it.enabled && it.baseUrl.isNotBlank() }
+            .flatMap { prov ->
+                prov.models.map { modelId ->
+                    val ctxWin = prov.modelContextWindows[modelId]
+                        ?: ModelsDevCatalog.resolveContextWindow(modelId, cacheFile)
+                        ?: 128_000
+                    ModelInfo(
+                        id = "local:${prov.id}:$modelId",
+                        label = modelId,
+                        contextWindow = ctxWin,
+                        creditCost = 0,
+                        paidOnly = false,
+                        ultraOnly = false,
+                        displayName = "$modelId (${prov.name} Local)",
+                        description = "Direct on-device BYOK via ${prov.name} (no Openmi Cloud middleman)",
+                        isByok = true,
+                        providerName = prov.name,
+                        mainAgentOnly = false,
+                    )
+                }
+            }
+    }
+
     val isChatMode: Boolean
         get() = normalizeChatMode(settings.value.activeChatMode) == CHAT_MODE_CHAT
 
-    fun availableModelsForCurrentMode(): List<ModelInfo> =
-        if (isChatMode) chatModels else models
+    fun availableModelsForCurrentMode(): List<ModelInfo> {
+        val base = if (isChatMode) chatModels else models
+        val local = localByokModelInfos()
+        return if (local.isEmpty()) base else local + base
+    }
 
     fun activeModelInfo(): ModelInfo? {
         val list = availableModelsForCurrentMode()
@@ -2258,8 +2310,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings {
             it.copy(
                 safetyMode = mode.wireName,
-                autoApproveCommands = mode == com.minetallest.openmi.agent.SafetyMode.TRUSTED ||
-                    mode == com.minetallest.openmi.agent.SafetyMode.FULL_ACCESS,
+                autoApproveCommands = mode == com.minetallest.openmi.agent.SafetyMode.FULL_ACCESS,
             )
         }
     }

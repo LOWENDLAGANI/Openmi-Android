@@ -27,7 +27,7 @@ Openmi Android gives Android developers and students a native Kotlin AI coding a
 
 ## What You Can Do in 5 Minutes
 
-1. **Pick a model** — start with 2M free starter tokens or plug in your own OpenAI, Anthropic, Gemini, Groq, OpenRouter, or DeepSeek API key.
+1. **Pick a model** — start with 2M free starter tokens via Openmi Cloud or connect directly on-device (local BYOK, no cloud middleman) to 200+ providers via `models.dev` (OpenAI, Anthropic, Gemini, Groq, OpenRouter, DeepSeek, Ollama, or custom endpoints).
 2. **Open or clone a repo** — run `git clone` in the built-in Linux terminal.
 3. **Ask Openmi to inspect or fix code** — review clean diffs on your phone screen, run tests, and commit.
 
@@ -38,7 +38,7 @@ Openmi Android gives Android developers and students a native Kotlin AI coding a
 | Surface | Repository / Link | License | Description |
 |---|---|---|---|
 | **Android App** *(this repo)* | [`LOWENDLAGANI/Openmi-Android`](https://github.com/LOWENDLAGANI/Openmi-Android) | GPL-3.0 | Native Kotlin Android coding agent with embedded Linux shell. |
-| **Desktop App (Windows)** | [`LOWENDLAGANI/Openmi-Desktop`](https://github.com/LOWENDLAGANI/Openmi-Desktop) | MIT | Native Tauri v2 coding studio for Windows 10/11. |
+| **Desktop App** | [`LOWENDLAGANI/Openmi-Desktop`](https://github.com/LOWENDLAGANI/Openmi-Desktop) | MIT | Cross-platform Electron coding studio (Windows, macOS, Linux). |
 | **Terminal CLI / TUI** | [`LOWENDLAGANI/Openmi-cli`](https://github.com/LOWENDLAGANI/Openmi-cli) | MIT | Fast Rust (`ratatui`) TUI & headless CI agent. |
 | **Web Sandbox & Docs** | [openmi.space/try](https://www.openmi.space/try) & [openmi.space/docs](https://www.openmi.space/docs) | GPL-3.0 | Zero-signup GitHub Repo Chat, downloads, changelog, and status. |
 

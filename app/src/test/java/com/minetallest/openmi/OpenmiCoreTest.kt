@@ -115,7 +115,7 @@ class OpenmiCoreTest {
 
     @Test
     fun `OpenmiShellEngine resolves AI-chosen command timeouts within safe bounds`() {
-        assertEquals(30_000L, OpenmiShellEngine.resolveCommandTimeoutMs(null))
+        assertEquals(OpenmiShellEngine.DEFAULT_COMMAND_TIMEOUT_MS, OpenmiShellEngine.resolveCommandTimeoutMs(null))
         assertEquals(10_000L, OpenmiShellEngine.resolveCommandTimeoutMs(10_000L))
         assertEquals(180_000L, OpenmiShellEngine.resolveCommandTimeoutMs(180_000L))
         assertEquals(OpenmiShellEngine.MIN_TIMEOUT_MS, OpenmiShellEngine.resolveCommandTimeoutMs(500L))

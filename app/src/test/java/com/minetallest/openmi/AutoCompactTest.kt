@@ -152,7 +152,10 @@ class AutoCompactTest {
         assertEquals(0, summaryCalls)
         assertTrue(res.prunedToolOutputs > 0)
         assertFalse(res.usedSummary)
-        assertEquals(ChatCompactionAndExport.PRUNED_TOOL_OUTPUT, res.newMessages.first().tools.first().output)
+        val prunedOut = res.newMessages.first().tools.first().output
+        assertTrue(ChatCompactionAndExport.isPrunedToolOutput(prunedOut))
+        assertTrue(prunedOut.contains("read_file"))
+        assertTrue(prunedOut.contains("main.kt"))
     }
 
     @Test
@@ -250,10 +253,9 @@ class AutoCompactTest {
         assertEquals(0, summaryCalls)
         assertTrue(res.prunedToolOutputs > 0)
         assertFalse(res.usedSummary)
-        assertEquals(
-            ChatCompactionAndExport.PRUNED_TOOL_OUTPUT,
-            res.messages[3]["content"]?.jsonPrimitive?.contentOrNull,
-        )
+        val prunedWire = res.messages[3]["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        assertTrue(ChatCompactionAndExport.isPrunedToolOutput(prunedWire))
+        assertTrue(prunedWire.contains("read_file"))
     }
 
     @Test

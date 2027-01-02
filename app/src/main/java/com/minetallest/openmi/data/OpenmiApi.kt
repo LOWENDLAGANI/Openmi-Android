@@ -1115,9 +1115,9 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
         var rateLimitAttempt = 0
         var transientAttempt = 0
         var lastServerPosition: Int? = null
-        val maxHandoffs = 24
-        val maxRateLimitRetries = 4
-        val maxTransientRetries = 3
+        val maxHandoffs = if (persistentRetry) 12 else 6
+        val maxRateLimitRetries = if (persistentRetry) 8 else 4
+        val maxTransientRetries = if (persistentRetry) 6 else 3
 
         while (currentCoroutineContext().isActive) {
             val activeToken = accessTokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: accessToken
@@ -1156,7 +1156,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                         if (serverPos != null) lastServerPosition = serverPos
 
                         val isRateLimited = isRetryableRateLimit(resp.code, code, msg)
-                        val canRetryRateLimit = isRateLimited && (persistentRetry || rateLimitAttempt < maxRateLimitRetries)
+                        val canRetryRateLimit = isRateLimited && rateLimitAttempt < maxRateLimitRetries
                         if (canRetryRateLimit) {
                             rateLimitAttempt++
                             val explicitWait = parseRetryAfterSeconds(
@@ -1189,7 +1189,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
 
                         val isTransientHttp = isRetryableTransientHttp(resp.code) &&
                             !isPermanentQuotaOrAuthError(resp.code, code, msg)
-                        val canRetryTransient = isTransientHttp && (persistentRetry || transientAttempt < maxTransientRetries)
+                        val canRetryTransient = isTransientHttp && transientAttempt < maxTransientRetries
                         if (canRetryTransient) {
                             transientAttempt++
                             val explicitWait = parseRetryAfterSeconds(
@@ -1243,11 +1243,11 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                                 if (event.ticketId.isNotBlank()) queueTicket = event.ticketId
                                 if (event.position > 0) lastServerPosition = event.position
                                 onEvent(event)
-                                if (!persistentRetry && handoffCount >= maxHandoffs) {
-                                    throw ApiException(429, "queue_timeout", "Queue wait timed out during high traffic. Please try again.")
+                                if (handoffCount >= maxHandoffs) {
+                                    throw ApiException(429, "queue_timeout", "Queue wait timed out after $maxHandoffs handoffs. Switch to a local BYOK provider or try again later.")
                                 }
                                 handoffCount++
-                                resumeAfterSecs = event.retryAfter.coerceIn(1L, if (persistentRetry) 30L else 5L)
+                                resumeAfterSecs = event.retryAfter.coerceIn(1L, if (persistentRetry) 15L else 5L)
                                 break
                             }
                             is ChatStreamEvent.TextDelta -> {
@@ -1269,7 +1269,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                                 val canRetrySse = !emittedText &&
                                     !emittedToolCall &&
                                     (isRateLimitedSse || isTransientSse) &&
-                                    (persistentRetry || (if (isRateLimitedSse) rateLimitAttempt < maxRateLimitRetries else transientAttempt < maxTransientRetries))
+                                    (if (isRateLimitedSse) rateLimitAttempt < maxRateLimitRetries else transientAttempt < maxTransientRetries)
                                 if (canRetrySse) {
                                     val attempt = if (isRateLimitedSse) ++rateLimitAttempt else ++transientAttempt
                                     val explicitWait = parseRetryAfterSeconds(null, null, event.message)
@@ -1320,7 +1320,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                 } else if (emittedText) {
                     sawDone = true
                     onEvent(ChatStreamEvent.Done(finishReason = "interrupted"))
-                } else if (persistentRetry || transientAttempt < maxTransientRetries) {
+                } else if (transientAttempt < maxTransientRetries) {
                     transientAttempt++
                     val waitSecs = computeRetryWaitSeconds(
                         explicitSec = null,
@@ -1363,7 +1363,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                     emittedText -> {
                         onEvent(ChatStreamEvent.Done(finishReason = "interrupted"))
                     }
-                    persistentRetry || transientAttempt < maxTransientRetries -> {
+                    transientAttempt < maxTransientRetries -> {
                         transientAttempt++
                         val waitSecs = computeRetryWaitSeconds(
                             explicitSec = null,

@@ -19,6 +19,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class ToolExecutionOutput(
@@ -32,11 +34,11 @@ data class ToolExecutionOutput(
 
 /**
  * Autonomous tool executor for Openmi's Android AI agent.
- * Implements all tools declared by the live Openmi-cli `/functions/v1/chat` Edge Function
- * (`run_command`, `read_task_output`, `read_file`, `write_file`, `edit_file`, `delete_file`,
- * `move_file`, `list_dir`, `grep`, `glob`, `todo_write`, `memory_write`, `web_search`, `web_fetch`,
- * `ask_user`, `browser`, plus `spawn_agent` (read-only explore/researcher, handled by OpenmiAgentController).
- * Executes workspace/Linux tools directly and prompts for user confirmation before risky shell commands.
+ * Implements all tools declared by Openmi's local & cloud tool catalogs
+ * (`run_command`, `read_task_output`, `stop_task`, `list_tasks`, `read_file`, `write_file`,
+ * `edit_file`, `delete_file`, `move_file`, `list_dir`, `grep`, `glob`, `todo_write`,
+ * `memory_write`, `web_search`, `web_fetch`, `ask_user`, `browser`, plus `spawn_agent`
+ * handled by OpenmiAgentController).
  */
 class OpenmiToolExecutor(
     private val paths: OpenmiPaths,
@@ -68,6 +70,8 @@ class OpenmiToolExecutor(
         return when (SwarmSpec.canonicalToolName(toolName)) {
             "run_command" -> "Run" to str("command")
             "read_task_output" -> "Task log" to str("task_id")
+            "stop_task" -> "Stop task" to str("task_id")
+            "list_tasks" -> "Tasks" to "background tasks"
             "read_file" -> "Read" to str("path")
             "write_file" -> "Write" to str("path")
             "edit_file" -> "Edit" to str("path")
@@ -115,16 +119,17 @@ class OpenmiToolExecutor(
     ): ToolExecutionOutput = withContext(Dispatchers.IO) {
         workspaceDir.mkdirs()
         runCatching {
+            val canonicalTool = SwarmSpec.canonicalToolName(toolName)
             val settings = settingsProvider()
             val effectiveMode = SafetyMode.fromWire(settings.safetyMode, settings.autoApproveCommands)
             val projectSettings = SafetyPolicy.loadProjectSettings(workspaceDir)
             val effectiveModeWithProject = if (projectSettings.readOnly == true) SafetyMode.READ_ONLY else effectiveMode
-            val riskyReason = if (toolName == "run_command") assessCommandRisk(args.str("command")) else null
+            val riskyReason = if (canonicalTool == "run_command") assessCommandRisk(args.str("command")) else null
 
             when (val decision = SafetyPolicy.evaluate(
                 mode = effectiveModeWithProject,
                 planMode = settings.planMode,
-                toolName = toolName,
+                toolName = canonicalTool,
                 args = args,
                 rules = projectSettings.permissions,
                 riskyCommandReason = riskyReason,
@@ -134,10 +139,10 @@ class OpenmiToolExecutor(
                 }
                 is SafetyDecision.Ask -> {
                     // run_command already runs its own confirmation prompt when risky; prompt here for other tools or ask rules
-                    if (toolName != "run_command" || riskyReason == null) {
+                    if (canonicalTool != "run_command" || riskyReason == null) {
                         if (confirmCommand != null) {
-                            val (_, detail) = summarizeCall(toolName, args)
-                            val approved = confirmCommand("$toolName $detail".trim(), decision.reason)
+                            val (_, detail) = summarizeCall(canonicalTool, args)
+                            val approved = confirmCommand("$canonicalTool $detail".trim(), decision.reason)
                             if (!approved) {
                                 return@withContext ToolExecutionOutput("Denied by user: ${decision.reason}", exitCode = 1)
                             }
@@ -150,7 +155,7 @@ class OpenmiToolExecutor(
             // PreToolUse hooks from .openmi/settings.json
             val preHooks = projectSettings.hooks.effectivePreToolUse()
             if (preHooks.isNotEmpty()) {
-                when (val outcome = HooksEngine.runPreToolHooks(preHooks, toolName, args, workspaceDir, ::runHookShellCommand)) {
+                when (val outcome = HooksEngine.runPreToolHooks(preHooks, canonicalTool, args, workspaceDir, ::runHookShellCommand)) {
                     is HookExecutionOutcome.Block -> {
                         return@withContext ToolExecutionOutput(outcome.reason, exitCode = 1)
                     }
@@ -159,61 +164,71 @@ class OpenmiToolExecutor(
             }
 
             val output = when {
-                toolName == "run_command" -> execRunCommand(
+                canonicalTool == "run_command" -> execRunCommand(
                     args = args,
                     workspaceDir = workspaceDir,
                     onLiveOutput = onLiveOutput,
-                    confirmCommand = confirmCommand,
+                    confirmCommand = if (effectiveModeWithProject == SafetyMode.FULL_ACCESS) null else confirmCommand,
+                    skipRiskPrompt = effectiveModeWithProject == SafetyMode.FULL_ACCESS,
+                    defaultTimeoutSec = settings.commandTimeoutSec,
                     liveView = liveView,
                     agentName = agentName,
                     agentRole = agentRole,
                     agentColorArgb = agentColorArgb,
                 )
-                toolName == "read_task_output" -> ToolExecutionOutput(shellEngine.readBackgroundTask(args.str("task_id")))
-                toolName == "read_file" -> execReadFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                toolName == "write_file" -> execWriteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                toolName == "edit_file" -> execEditFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                toolName == "delete_file" -> execDeleteFile(args, workspaceDir, confirmCommand, liveView, agentName, agentRole, agentColorArgb)
-                toolName == "move_file" -> execMoveFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
-                toolName == "list_dir" -> execListDir(args, workspaceDir)
-                toolName == "grep" -> execGrep(args, workspaceDir)
-                toolName == "glob" -> execGlob(args, workspaceDir)
-                toolName == "todo_write" -> execTodoWrite(args)
-                toolName == "memory_write" -> execMemoryWrite(args)
-                toolName == "web_search" -> execWebSearch(args, accessTokenProvider)
-                toolName == "web_fetch" -> execWebFetch(args)
-                toolName == BrowserTool.TOOL_NAME || toolName == BrowserTool.LEGACY_ALIAS ->
+                canonicalTool == "read_task_output" -> ToolExecutionOutput(
+                    shellEngine.readBackgroundTask(
+                        taskId = args.str("task_id"),
+                        offset = args["offset"]?.jsonPrimitive?.intOrNull,
+                        tailLines = args["tail_lines"]?.jsonPrimitive?.intOrNull,
+                    ),
+                )
+                canonicalTool == "stop_task" -> ToolExecutionOutput(shellEngine.stopBackgroundTask(args.str("task_id")))
+                canonicalTool == "list_tasks" -> ToolExecutionOutput(shellEngine.listBackgroundTasks())
+                canonicalTool == "read_file" -> execReadFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                canonicalTool == "write_file" -> execWriteFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                canonicalTool == "edit_file" -> execEditFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                canonicalTool == "delete_file" -> execDeleteFile(args, workspaceDir, confirmCommand, liveView, agentName, agentRole, agentColorArgb)
+                canonicalTool == "move_file" -> execMoveFile(args, workspaceDir, liveView, agentName, agentRole, agentColorArgb)
+                canonicalTool == "list_dir" -> execListDir(args, workspaceDir)
+                canonicalTool == "grep" -> execGrep(args, workspaceDir)
+                canonicalTool == "glob" -> execGlob(args, workspaceDir)
+                canonicalTool == "todo_write" -> execTodoWrite(args)
+                canonicalTool == "memory_write" -> execMemoryWrite(args)
+                canonicalTool == "web_search" -> execWebSearch(args, accessTokenProvider)
+                canonicalTool == "web_fetch" -> execWebFetch(args)
+                canonicalTool == BrowserTool.TOOL_NAME || canonicalTool == BrowserTool.LEGACY_ALIAS ->
                     execBrowser(args, workspaceDir, supportsVision, confirmCommand)
-                toolName == "ask_user" -> executeAskUser(args, onLiveOutput, askUser)
-                mcpManager != null && mcpManager.hasTool(toolName) -> {
-                    if (!mcpManager.isToolAllowed(toolName)) {
+                canonicalTool == "ask_user" -> executeAskUser(args, onLiveOutput, askUser)
+                mcpManager != null && mcpManager.hasTool(canonicalTool) -> {
+                    if (!mcpManager.isToolAllowed(canonicalTool)) {
                         if (confirmCommand == null) {
-                            ToolExecutionOutput("MCP tool `$toolName` requires user approval.", exitCode = 1)
+                            ToolExecutionOutput("MCP tool `$canonicalTool` requires user approval.", exitCode = 1)
                         } else {
-                            val approved = confirmCommand(toolName, "Call external MCP tool `$toolName`")
+                            val approved = confirmCommand(canonicalTool, "Call external MCP tool `$canonicalTool`")
                             if (!approved) {
-                                ToolExecutionOutput("MCP tool `$toolName` denied by user.", exitCode = 1)
+                                ToolExecutionOutput("MCP tool `$canonicalTool` denied by user.", exitCode = 1)
                             } else {
-                                mcpManager.callTool(toolName, args).fold(
+                                mcpManager.callTool(canonicalTool, args).fold(
                                     onSuccess = { ToolExecutionOutput(it, exitCode = 0) },
                                     onFailure = { ToolExecutionOutput("MCP error: ${it.message}", exitCode = 1) },
                                 )
                             }
                         }
                     } else {
-                        mcpManager.callTool(toolName, args).fold(
+                        mcpManager.callTool(canonicalTool, args).fold(
                             onSuccess = { ToolExecutionOutput(it, exitCode = 0) },
                             onFailure = { ToolExecutionOutput("MCP error: ${it.message}", exitCode = 1) },
                         )
                     }
                 }
-                else -> ToolExecutionOutput("Tool '$toolName' is not supported in this build; use run_command instead.")
+                else -> ToolExecutionOutput("Error: Tool '$toolName' is not supported in this build; use run_command instead.", exitCode = 1)
             }
 
             // PostToolUse hooks from .openmi/settings.json
             val postHooks = projectSettings.hooks.effectivePostToolUse()
             if (postHooks.isNotEmpty() && output.exitCode == 0) {
-                val hookNote = HooksEngine.runPostToolHooks(postHooks, toolName, args, output.resultText, workspaceDir, ::runHookShellCommand)
+                val hookNote = HooksEngine.runPostToolHooks(postHooks, canonicalTool, args, output.resultText, workspaceDir, ::runHookShellCommand)
                 if (!hookNote.isNullOrBlank()) {
                     return@withContext output.copy(resultText = "${output.resultText}\n\n$hookNote")
                 }
@@ -287,6 +302,8 @@ class OpenmiToolExecutor(
         workspaceDir: File,
         onLiveOutput: (String) -> Unit,
         confirmCommand: (suspend (command: String, reason: String) -> Boolean)?,
+        skipRiskPrompt: Boolean = false,
+        defaultTimeoutSec: Int = 60,
         liveView: LiveViewController? = null,
         agentName: String = "coordinator",
         agentRole: SwarmRole = SwarmRole.COORDINATOR,
@@ -294,7 +311,7 @@ class OpenmiToolExecutor(
     ): ToolExecutionOutput {
         val command = args.str("command").trim()
         if (command.isBlank()) return ToolExecutionOutput("Error: command is required.", exitCode = 1)
-        val riskReason = assessCommandRisk(command)
+        val riskReason = if (skipRiskPrompt) null else assessCommandRisk(command)
         if (riskReason != null) {
             if (confirmCommand == null) {
                 return ToolExecutionOutput(
@@ -311,18 +328,28 @@ class OpenmiToolExecutor(
             }
         }
         val requestedMs = args["timeout_ms"]?.jsonPrimitive?.longOrNull
+            ?: (defaultTimeoutSec.coerceIn(5, 600) * 1000L)
         val effectiveTimeoutMs = OpenmiShellEngine.resolveCommandTimeoutMs(requestedMs)
         val inBg = args["run_in_background"]?.jsonPrimitive?.booleanOrNull == true
         if (inBg) {
             val bgMaxMs = maxOf(effectiveTimeoutMs, OpenmiShellEngine.DEFAULT_BG_TIMEOUT_MS)
                 .coerceAtMost(OpenmiShellEngine.MAX_TIMEOUT_MS)
             val taskId = shellEngine.startBackgroundCommand(command, workspaceDir, bgMaxMs)
-            val msg = "Started background command (timeout ${bgMaxMs / 1000}s).\ntask_id: $taskId\nUse read_task_output with task_id=\"$taskId\" to inspect logs."
+            val msg = "Started background command (timeout ${bgMaxMs / 1000}s).\ntask_id: $taskId\nUse read_task_output or stop_task with task_id=\"$taskId\"."
             onLiveOutput(msg)
             return ToolExecutionOutput(msg, exitCode = 0)
         }
+        val autoBgOnTimeout = args["kill_on_timeout"]?.jsonPrimitive?.booleanOrNull != true
         val beforeSnapshot = if (liveView != null) snapshotWorkspaceFiles(workspaceDir) else null
-        val res = shellEngine.runCommand(command, workspaceDir, effectiveTimeoutMs, onLiveOutput)
+        val res = shellEngine.runCommand(
+            command = command,
+            cwd = workspaceDir,
+            timeoutMs = effectiveTimeoutMs,
+            onOutputChunk = onLiveOutput,
+            sessionKey = workspaceDir.absolutePath,
+            ownerKey = agentName,
+            autoBackgroundOnTimeout = autoBgOnTimeout,
+        )
         if (liveView != null && beforeSnapshot != null) {
             reportShellFileChanges(
                 beforeSnapshot = beforeSnapshot,
@@ -334,9 +361,14 @@ class OpenmiToolExecutor(
             )
         }
         val out = buildString {
-            appendLine("exit_code: ${res.exitCode}")
-            if (res.timedOut) {
-                appendLine("timed_out: true (limit ${effectiveTimeoutMs / 1000}s)")
+            if (res.autoBackgrounded && res.taskId != null) {
+                appendLine("status: running_in_background")
+                appendLine("task_id: ${res.taskId}")
+            } else {
+                appendLine("exit_code: ${res.exitCode}")
+                if (res.timedOut) {
+                    appendLine("timed_out: true (limit ${effectiveTimeoutMs / 1000}s)")
+                }
             }
             if (res.output.isNotBlank()) append(res.output) else append("(no output)")
         }
@@ -354,13 +386,21 @@ class OpenmiToolExecutor(
         val file = resolvePath(workspaceDir, args.str("path"))
         if (!file.exists()) return ToolExecutionOutput("Error: File not found: ${file.path}", exitCode = 1)
         if (file.isDirectory) return ToolExecutionOutput("Error: Path is a directory: ${file.path}", exitCode = 1)
+        if (isLikelyBinary(file)) {
+            return ToolExecutionOutput(
+                "Binary file: ${file.name} (${file.length()} bytes). Use run_command (e.g. `file`, `hexdump`, or a script) to inspect binary files.",
+                exitCode = 0,
+            )
+        }
         val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
-        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 400).coerceIn(1, 1000)
+        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 1000).coerceIn(1, 2000)
         liveView?.onFileRead(agentName, agentRole, agentColorArgb, file, workspaceDir, offset)
 
-        val collected = ArrayList<String>(minOf(limit, 400))
+        val collected = ArrayList<String>(minOf(limit, 512))
         var lineNumber = 0
         var hasMore = false
+        var stoppedByBytes = false
+        var collectedBytes = 0
         val endLineExclusive = offset + limit
         val maxCountLines = endLineExclusive + 100_000
         var countCapped = false
@@ -368,9 +408,21 @@ class OpenmiToolExecutor(
         file.bufferedReader().useLines { seq ->
             for (line in seq) {
                 lineNumber++
-                if (lineNumber in offset until endLineExclusive) {
-                    collected += "$lineNumber: $line"
-                } else if (lineNumber >= endLineExclusive) {
+                if (!stoppedByBytes && lineNumber in offset until endLineExclusive) {
+                    val formatted = "$lineNumber: $line"
+                    val lineBytes = formatted.length + 1
+                    if (collected.isNotEmpty() && collectedBytes + lineBytes > MAX_READ_PAGE_CHARS) {
+                        stoppedByBytes = true
+                        hasMore = true
+                    } else {
+                        collected += if (formatted.length > MAX_READ_PAGE_CHARS) {
+                            formatted.take(MAX_READ_PAGE_CHARS) + " ...[line truncated]"
+                        } else {
+                            formatted
+                        }
+                        collectedBytes += lineBytes
+                    }
+                } else if (lineNumber >= endLineExclusive || stoppedByBytes) {
                     hasMore = true
                     if (lineNumber >= maxCountLines) {
                         countCapped = true
@@ -383,9 +435,10 @@ class OpenmiToolExecutor(
         val lastShown = if (collected.isEmpty()) offset - 1 else offset + collected.size - 1
         val rangeLabel = if (collected.isEmpty()) "0 lines of $totalLabel" else "lines $offset..$lastShown of $totalLabel"
         val header = "File: ${file.name} ($rangeLabel)"
-        val body = OpenmiShellEngine.capOutput(collected.joinToString("\n"))
+        val body = collected.joinToString("\n")
+        val reason = if (stoppedByBytes) "50 KB page limit" else "line $lastShown"
         val hint = if (hasMore) {
-            "\n... [Truncated at line $lastShown of $totalLabel — call read_file with offset=${lastShown + 1} to continue]"
+            "\n... [Truncated at $reason of $totalLabel lines — call read_file with offset=${lastShown + 1} to continue]"
         } else {
             ""
         }
@@ -402,11 +455,17 @@ class OpenmiToolExecutor(
     ): ToolExecutionOutput {
         val file = resolvePath(workspaceDir, args.str("path"))
         val content = args.str("content")
+        val append = args["append"]?.jsonPrimitive?.booleanOrNull == true
         val existed = file.exists() && file.isFile
-        val beforeText = if (existed) runCatching { file.readText() }.getOrNull() else null
+        val beforeText = if (existed && file.length() <= 512_000L) runCatching { file.readText() }.getOrNull() else null
         checkpointManager?.snapshotBeforeMutation(workspaceDir, file)
         file.parentFile?.mkdirs()
-        file.writeText(content)
+        if (append && existed) {
+            file.appendText(content)
+        } else {
+            file.writeText(content)
+        }
+        val afterText = if (append && beforeText != null) beforeText + content else content
         liveView?.onFileWriteOrEdit(
             agentName = agentName,
             role = agentRole,
@@ -414,10 +473,11 @@ class OpenmiToolExecutor(
             file = file,
             workspaceDir = workspaceDir,
             beforeText = beforeText,
-            afterText = content,
+            afterText = afterText,
             isNewFile = !existed,
         )
-        return ToolExecutionOutput("Wrote ${content.length} chars to ${file.relativeToOrSelf(workspaceDir).path}", exitCode = 0)
+        val verb = if (append && existed) "Appended" else "Wrote"
+        return ToolExecutionOutput("$verb ${content.length} chars to ${file.relativeToOrSelf(workspaceDir).path}", exitCode = 0)
     }
 
     private fun execEditFile(
@@ -430,11 +490,21 @@ class OpenmiToolExecutor(
     ): ToolExecutionOutput {
         val file = resolvePath(workspaceDir, args.str("path"))
         if (!file.exists()) return ToolExecutionOutput("Error: File not found: ${file.path}", exitCode = 1)
+        if (file.isDirectory) return ToolExecutionOutput("Error: Path is a directory: ${file.path}", exitCode = 1)
+        if (file.length() > MAX_EDIT_FILE_BYTES) {
+            return ToolExecutionOutput(
+                "Error: File exceeds ${MAX_EDIT_FILE_BYTES / (1024 * 1024)} MB edit limit (${file.length()} bytes).",
+                exitCode = 1,
+            )
+        }
         val oldStr = args.str("old_string")
         val newStr = args.str("new_string")
         val replaceAll = args["replace_all"]?.jsonPrimitive?.booleanOrNull == true
-        val content = file.readText()
         if (oldStr.isEmpty()) return ToolExecutionOutput("Error: old_string cannot be empty.", exitCode = 1)
+        if (oldStr == newStr) {
+            return ToolExecutionOutput("No changes made: old_string and new_string are identical.", exitCode = 0)
+        }
+        val content = file.readText()
 
         val result = applySmartEdit(content, oldStr, newStr, replaceAll)
         if (result.updated == null) {
@@ -521,13 +591,27 @@ class OpenmiToolExecutor(
         val from = resolvePath(workspaceDir, args.str("from"))
         val to = resolvePath(workspaceDir, args.str("to"))
         if (!from.exists()) return ToolExecutionOutput("Error: Source not found: ${from.path}", exitCode = 1)
+        val fromCanon = runCatching { from.canonicalFile }.getOrElse { from.absoluteFile }
+        val wsCanon = runCatching { workspaceDir.canonicalFile }.getOrElse { workspaceDir.absoluteFile }
+        val protectedRoots = listOf(wsCanon, paths.projectsDir, paths.homeDir, paths.prefixDir)
+            .map { root -> runCatching { root.canonicalFile }.getOrElse { root.absoluteFile } }
+        if (protectedRoots.any { root -> fromCanon.path == root.path || root.path.startsWith(fromCanon.path + File.separator) }) {
+            return ToolExecutionOutput("Error: Refusing to move protected workspace or system root: ${from.path}", exitCode = 1)
+        }
         checkpointManager?.snapshotBeforeMutation(workspaceDir, from)
         checkpointManager?.snapshotBeforeMutation(workspaceDir, to)
         to.parentFile?.mkdirs()
-        val ok = from.renameTo(to)
+        val ok = from.renameTo(to) || runCatching {
+            if (from.isDirectory) {
+                from.copyRecursively(to, overwrite = true) && from.deleteRecursively()
+            } else {
+                from.copyTo(to, overwrite = true)
+                from.delete()
+            }
+        }.getOrDefault(false)
         if (ok) {
             liveView?.onFileDeleted(agentName, agentRole, agentColorArgb, from, workspaceDir)
-            if (to.isFile) {
+            if (to.isFile && to.length() <= 512_000L) {
                 val text = runCatching { to.readText() }.getOrNull()
                 if (text != null) {
                     liveView?.onFileWriteOrEdit(agentName, agentRole, agentColorArgb, to, workspaceDir, null, text, isNewFile = true)
@@ -566,7 +650,7 @@ class OpenmiToolExecutor(
             ?: (args["case_sensitive"]?.jsonPrimitive?.booleanOrNull == false)
         val literalOnly = args["fixed_strings"]?.jsonPrimitive?.booleanOrNull == true ||
             args["literal"]?.jsonPrimitive?.booleanOrNull == true
-        val maxResults = (args["max_results"]?.jsonPrimitive?.intOrNull ?: 60).coerceIn(1, 200)
+        val maxResults = (args["max_results"]?.jsonPrimitive?.intOrNull ?: 100).coerceIn(1, 300)
         val contextLines = (args["context"]?.jsonPrimitive?.intOrNull
             ?: args["context_lines"]?.jsonPrimitive?.intOrNull
             ?: 0).coerceIn(0, 5)
@@ -594,23 +678,30 @@ class OpenmiToolExecutor(
         val matches = mutableListOf<String>()
         var totalMatches = 0
         var truncated = false
+        var scannedFiles = 0
         val countLimit = maxResults + 500
 
-        val files = if (root.isFile) {
-            listOf(root)
+        // Streaming bounded traversal: check includeRegex BEFORE opening file for binary sniff
+        val fileSequence: Sequence<File> = if (root.isFile) {
+            sequenceOf(root)
         } else {
             root.walkTopDown()
+                .maxDepth(MAX_WALK_DEPTH)
                 .onEnter { it.name !in DEFAULT_SKIP_DIRS }
-                .filter { it.isFile && it.length() < 2 * 1024 * 1024 && !isLikelyBinary(it) }
-                .sortedBy { it.relativeToOrSelf(workspaceDir).path.replace('\\', '/') }
-                .toList()
+                .filter { it.isFile && it.length() < 5 * 1024 * 1024 }
         }
 
-        for (file in files) {
+        for (file in fileSequence) {
             val relPath = file.relativeToOrSelf(workspaceDir).path.replace('\\', '/')
             if (includeRegex != null && !includeRegex.matches(relPath) && !includeRegex.matches(file.name)) {
                 continue
             }
+            if (scannedFiles >= MAX_FALLBACK_GREP_FILES) {
+                truncated = true
+                break
+            }
+            scannedFiles++
+            if (isLikelyBinary(file)) continue
             runCatching {
                 if (contextLines == 0) {
                     file.useLines { seq ->
@@ -618,7 +709,7 @@ class OpenmiToolExecutor(
                             if (matcher(line)) {
                                 totalMatches++
                                 if (matches.size < maxResults) {
-                                    matches.add("$relPath:${idx + 1}: ${line.take(240)}")
+                                    matches.add("$relPath:${idx + 1}: ${line.take(400)}")
                                 } else {
                                     truncated = true
                                     if (totalMatches >= countLimit) break
@@ -636,7 +727,7 @@ class OpenmiToolExecutor(
                                 val end = (idx + contextLines).coerceAtMost(allLines.lastIndex)
                                 val block = (start..end).joinToString("\n") { i ->
                                     val sep = if (i == idx) ":" else "-"
-                                    "$relPath$sep${i + 1}$sep ${allLines[i].take(240)}"
+                                    "$relPath$sep${i + 1}$sep ${allLines[i].take(400)}"
                                 }
                                 matches.add(block)
                             } else {
@@ -652,7 +743,7 @@ class OpenmiToolExecutor(
         if (matches.isEmpty()) return ToolExecutionOutput("No matches found.", exitCode = 0)
         val notice = if (truncated) {
             val totalLabel = if (totalMatches >= countLimit) "$totalMatches+" else "$totalMatches"
-            "\n... [Showing $maxResults of $totalLabel matches — narrow path/include]"
+            "\n... [Showing ${matches.size} of $totalLabel matches — narrow path/include]"
         } else {
             ""
         }
@@ -676,7 +767,7 @@ class OpenmiToolExecutor(
             "--no-heading",
             "--color=never",
             "--sort=path",
-            "--max-filesize=2M",
+            "--max-filesize=5M",
         )
         for (skip in DEFAULT_SKIP_DIRS) {
             cmd += "--glob"
@@ -715,7 +806,7 @@ class OpenmiToolExecutor(
                 if (line.isBlank()) continue
                 total++
                 if (lines.size < maxResults) {
-                    lines += line.take(260)
+                    lines += line.take(400)
                 } else {
                     truncated = true
                     if (total >= countLimit) break
@@ -758,24 +849,101 @@ class OpenmiToolExecutor(
         val root = resolvePath(workspaceDir, args.str("path").ifBlank { "." })
         if (!root.exists()) return ToolExecutionOutput("Error: Path not found: ${root.path}", exitCode = 1)
         val maxResults = (args["max_results"]?.jsonPrimitive?.intOrNull ?: 100).coerceIn(1, 300)
+
+        // Fast path: native ripgrep `--files` when available
+        val rgBin = paths.nativeRipgrepBin
+        if (rgBin != null && root.isDirectory) {
+            val rgResult = runRipgrepGlob(rgBin, pattern, root, maxResults)
+            if (rgResult != null) return rgResult
+        }
+
         val regex = globToRegex(pattern)
         val matchByName = !pattern.contains('/')
-        val allHits = root.walkTopDown()
-            .onEnter { it.name !in DEFAULT_SKIP_DIRS }
-            .filter { it.isFile }
-            .map { it.relativeToOrSelf(root).path.replace('\\', '/') }
-            .filter { rel -> regex.matches(rel) || (matchByName && regex.matches(File(rel).name)) }
-            .sorted()
-            .toList()
-        if (allHits.isEmpty()) return ToolExecutionOutput("No files matched '$pattern'.", exitCode = 0)
-        val shown = allHits.take(maxResults)
-        val notice = if (allHits.size > maxResults) {
-            "\n... [Showing $maxResults of ${allHits.size} matches — narrow path/pattern]"
+        val hits = mutableListOf<String>()
+        var totalHits = 0
+        var scanned = 0
+        val countCap = maxResults + 1000
+        for (file in root.walkTopDown().maxDepth(MAX_WALK_DEPTH).onEnter { it.name !in DEFAULT_SKIP_DIRS }) {
+            if (!file.isFile) continue
+            scanned++
+            if (scanned > MAX_FALLBACK_GLOB_FILES) break
+            val rel = file.relativeToOrSelf(root).path.replace('\\', '/')
+            if (regex.matches(rel) || (matchByName && regex.matches(file.name))) {
+                totalHits++
+                if (hits.size < maxResults) {
+                    hits += rel
+                } else if (totalHits >= countCap) {
+                    break
+                }
+            }
+        }
+        if (hits.isEmpty()) return ToolExecutionOutput("No files matched '$pattern'.", exitCode = 0)
+        hits.sort()
+        val notice = if (totalHits > maxResults || scanned > MAX_FALLBACK_GLOB_FILES) {
+            val totalLabel = if (totalHits >= countCap || scanned > MAX_FALLBACK_GLOB_FILES) "$totalHits+" else "$totalHits"
+            "\n... [Showing ${hits.size} of $totalLabel matches — narrow path/pattern]"
         } else {
             ""
         }
-        return ToolExecutionOutput(shown.joinToString("\n") + notice, exitCode = 0)
+        return ToolExecutionOutput(hits.joinToString("\n") + notice, exitCode = 0)
     }
+
+    private fun runRipgrepGlob(
+        rgBin: File,
+        pattern: String,
+        root: File,
+        maxResults: Int,
+    ): ToolExecutionOutput? = runCatching {
+        val cmd = mutableListOf(rgBin.absolutePath, "--files", "--sort=path")
+        for (skip in DEFAULT_SKIP_DIRS) {
+            cmd += "--glob"
+            cmd += "!$skip/**"
+        }
+        cmd += "--glob"
+        cmd += pattern
+        val proc = ProcessBuilder(cmd)
+            .directory(root)
+            .redirectErrorStream(true)
+            .apply {
+                val env = environment()
+                env.clear()
+                env.putAll(paths.buildNativeTermuxEnvMap())
+            }
+            .start()
+        val hits = mutableListOf<String>()
+        var total = 0
+        var truncated = false
+        val countCap = maxResults + 1000
+        proc.inputStream.bufferedReader().useLines { seq ->
+            for (raw in seq) {
+                val rel = raw.trim().removePrefix("./")
+                if (rel.isEmpty()) continue
+                total++
+                if (hits.size < maxResults) {
+                    hits += rel
+                } else {
+                    truncated = true
+                    if (total >= countCap) break
+                }
+            }
+        }
+        if (truncated) proc.destroyForcibly()
+        val finished = proc.waitFor(8, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            return@runCatching null
+        }
+        val code = proc.exitValue()
+        if (code == 2 && !truncated) return@runCatching null
+        if (hits.isEmpty()) return@runCatching ToolExecutionOutput("No files matched '$pattern'.", exitCode = 0)
+        val notice = if (truncated) {
+            val totalLabel = if (total >= countCap) "$total+" else "$total"
+            "\n... [Showing ${hits.size} of $totalLabel matches — narrow path/pattern]"
+        } else {
+            ""
+        }
+        ToolExecutionOutput(hits.joinToString("\n") + notice, exitCode = 0)
+    }.getOrNull()
 
     private fun execTodoWrite(args: JsonObject): ToolExecutionOutput {
         val arr = args["todos"]?.jsonArray ?: JsonArray(emptyList())
@@ -810,26 +978,89 @@ class OpenmiToolExecutor(
             is WebSearchArgsResult.Invalid -> return ToolExecutionOutput("Error: ${res.message}", exitCode = 1)
             is WebSearchArgsResult.Valid -> res.value
         }
-        val client = api ?: return ToolExecutionOutput(
-            "Error: web_search requires an active Openmi Cloud API client.",
-            exitCode = 1,
-        )
+        val client = api
         val token = accessTokenProvider?.invoke()?.trim().orEmpty()
-        if (token.isBlank()) {
-            return ToolExecutionOutput(
-                "Error: Sign in to your Openmi account to use web_search.",
-                exitCode = 1,
+        if (client != null && token.isNotBlank()) {
+            val cloudResult = runCatching {
+                client.webSearch(
+                    accessToken = token,
+                    query = parsed.query,
+                    maxResults = parsed.maxResults,
+                    domains = parsed.domains,
+                    recency = parsed.recency,
+                )
+            }.getOrNull()
+            if (cloudResult != null) {
+                return ToolExecutionOutput(formatWebSearchResults(parsed.query, cloudResult), exitCode = 0)
+            }
+        }
+        // Direct local DuckDuckGo HTML search fallback (works for local BYOK without Openmi Cloud sign-in)
+        val localResults = runLocalDuckDuckGoSearch(parsed)
+        return ToolExecutionOutput(formatWebSearchResults(parsed.query, localResults), exitCode = 0)
+    }
+
+    private fun runLocalDuckDuckGoSearch(parsed: ParsedWebSearchArgs): List<OpenmiApi.WebSearchResult> = runCatching {
+        val effectiveQuery = buildString {
+            append(parsed.query)
+            if (parsed.domains.isNotEmpty()) {
+                append(" ")
+                append(parsed.domains.take(4).joinToString(" OR ") { "site:$it" })
+            }
+        }
+        val encoded = URLEncoder.encode(effectiveQuery, "UTF-8")
+        val dfParam = when (parsed.recency) {
+            "day" -> "&df=d"
+            "week" -> "&df=w"
+            "month" -> "&df=m"
+            "year" -> "&df=y"
+            else -> ""
+        }
+        val url = "https://html.duckduckgo.com/html/?q=$encoded$dfParam"
+        val req = Request.Builder()
+            .url(url)
+            .safeHeader(SafeHttpHeaders.USER_AGENT, "Mozilla/5.0 (Linux; Android 14) Openmi/1.0")
+            .get()
+            .build()
+        val html = webFetchHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching emptyList()
+            resp.body.byteStream().use { stream ->
+                readStreamCapped(stream, 512 * 1024).toString(Charsets.UTF_8)
+            }
+        }
+        val linkRegex = Regex("""(?is)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>""")
+        val snippetRegex = Regex("""(?is)<(?:a|div)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div)>""")
+        val snippets = snippetRegex.findAll(html).map { stripHtml(it.groupValues[1]) }.toList()
+        val out = mutableListOf<OpenmiApi.WebSearchResult>()
+        linkRegex.findAll(html).forEachIndexed { idx, m ->
+            if (out.size >= parsed.maxResults) return@forEachIndexed
+            val rawHref = m.groupValues[1].replace("&amp;", "&")
+            val uddgMatch = Regex("""[?&]uddg=([^&]+)""").find(rawHref)
+            val resolvedUrl = if (uddgMatch != null) {
+                runCatching { URLDecoder.decode(uddgMatch.groupValues[1], "UTF-8") }.getOrDefault(rawHref)
+            } else {
+                rawHref
+            }
+            val title = stripHtml(m.groupValues[2])
+            if (title.isBlank() || resolvedUrl.isBlank()) return@forEachIndexed
+            out += OpenmiApi.WebSearchResult(
+                title = title,
+                url = resolvedUrl,
+                snippet = snippets.getOrNull(idx).orEmpty(),
+                published = null,
             )
         }
-        val results = client.webSearch(
-            accessToken = token,
-            query = parsed.query,
-            maxResults = parsed.maxResults,
-            domains = parsed.domains,
-            recency = parsed.recency,
-        )
-        return ToolExecutionOutput(formatWebSearchResults(parsed.query, results), exitCode = 0)
-    }
+        out
+    }.getOrDefault(emptyList())
+
+    private fun stripHtml(raw: String): String = raw
+        .replace(Regex("<[^>]+>"), " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace(Regex("\\s+"), " ")
+        .trim()
 
     private fun execWebFetch(args: JsonObject): ToolExecutionOutput {
         val url = args.str("url").trim()
@@ -897,6 +1128,11 @@ class OpenmiToolExecutor(
 
     companion object {
         const val MAX_WEB_FETCH_BYTES: Int = 2 * 1024 * 1024
+        const val MAX_READ_PAGE_CHARS: Int = 50 * 1024
+        const val MAX_EDIT_FILE_BYTES: Long = 10L * 1024 * 1024
+        const val MAX_WALK_DEPTH: Int = 20
+        const val MAX_FALLBACK_GREP_FILES: Int = 5_000
+        const val MAX_FALLBACK_GLOB_FILES: Int = 20_000
         const val MAX_LIST_DIR_ENTRIES: Int = 250
         const val WEB_SEARCH_DEFAULT_MAX_RESULTS: Int = 5
         const val WEB_SEARCH_MAX_RESULTS: Int = 10
@@ -1328,14 +1564,15 @@ class OpenmiToolExecutor(
                 }
             }
 
-            // 3. Trailing-whitespace-tolerant line-by-line match (only when unique)
-            if (!replaceAll) {
+            // 3. Trailing-whitespace-tolerant line-by-line match (supports unique match or replaceAll)
+            run {
                 val contentLines = normContent.split('\n')
                 val oldLines = normOld.split('\n')
                 val trimmedOld = oldLines.map { it.trimEnd() }
                 val candidateStarts = mutableListOf<Int>()
                 val maxStart = contentLines.size - trimmedOld.size
-                for (start in 0..maxStart) {
+                var start = 0
+                while (start <= maxStart) {
                     var ok = true
                     for (j in trimmedOld.indices) {
                         if (contentLines[start + j].trimEnd() != trimmedOld[j]) {
@@ -1343,23 +1580,33 @@ class OpenmiToolExecutor(
                             break
                         }
                     }
-                    if (ok) candidateStarts += start
+                    if (ok) {
+                        candidateStarts += start
+                        start += if (replaceAll) oldLines.size.coerceAtLeast(1) else 1
+                    } else {
+                        start++
+                    }
                 }
-                if (candidateStarts.size == 1) {
-                    val start = candidateStarts[0]
-                    val rebuilt = buildList {
-                        addAll(contentLines.subList(0, start))
-                        addAll(normNew.split('\n'))
-                        addAll(contentLines.subList(start + oldLines.size, contentLines.size))
-                    }.joinToString("\n")
-                    val finalText = if (usesCrlf) rebuilt.replace("\n", "\r\n") else rebuilt
-                    return SmartEditResult(finalText, replacements = 1, mode = "whitespace-tolerant unique match")
-                }
-                if (candidateStarts.size > 1) {
+                if (candidateStarts.size > 1 && !replaceAll) {
                     return SmartEditResult(
                         null,
-                        error = "old_string matched ${candidateStarts.size} times ignoring trailing whitespace; provide more context.",
+                        error = "old_string matched ${candidateStarts.size} times ignoring trailing whitespace; provide more context or set replace_all=true.",
                     )
+                }
+                if (candidateStarts.isNotEmpty()) {
+                    val newLines = normNew.split('\n')
+                    val rebuilt = buildList {
+                        var cursor = 0
+                        for (matchStart in candidateStarts) {
+                            addAll(contentLines.subList(cursor, matchStart))
+                            addAll(newLines)
+                            cursor = matchStart + oldLines.size
+                        }
+                        addAll(contentLines.subList(cursor, contentLines.size))
+                    }.joinToString("\n")
+                    val finalText = if (usesCrlf) rebuilt.replace("\n", "\r\n") else rebuilt
+                    val modeLabel = if (candidateStarts.size == 1) "whitespace-tolerant unique match" else "whitespace-tolerant replace-all"
+                    return SmartEditResult(finalText, replacements = candidateStarts.size, mode = modeLabel)
                 }
             }
 

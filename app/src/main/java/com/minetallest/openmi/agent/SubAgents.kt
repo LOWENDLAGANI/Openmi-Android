@@ -7,17 +7,35 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-/** Read-only `explore` and `researcher` sub-agent definitions (mirrors Openmi-cli). `worker` is refused on Android. */
+/** Sub-agent definitions (`explore`, `researcher`, and authorized `worker`) with bounded nesting. */
 object SubAgents {
     val EXPLORE_TOOLS = listOf("read_file", "list_dir", "grep", "glob", "web_fetch", "web_search")
     val RESEARCHER_TOOLS = listOf("web_search", "web_fetch", "mcp__openmi__browser", "read_file", "grep", "glob")
-    const val MAX_SUMMARY_CHARS = 16_000
+    val WORKER_TOOLS = listOf(
+        "read_file",
+        "write_file",
+        "edit_file",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "grep",
+        "glob",
+        "run_command",
+        "read_task_output",
+        "stop_task",
+        "list_tasks",
+        "web_fetch",
+        "web_search",
+    )
+    const val MAX_SUMMARY_CHARS = 24_000
     /** Max sub-agents running concurrently within one turn. */
     const val MAX_PARALLEL = 5
+    /** Max nesting depth for sub-agents (allows 1 level of nested delegation, blocks deeper recursion). */
+    const val MAX_NESTED_DEPTH = 2
     /** Per tool-result cap inside a child's history. */
-    const val MAX_TOOL_RESULT_CHARS = 8_000
+    const val MAX_TOOL_RESULT_CHARS = 16_000
     /** Total child history budget (chars) before old tool outputs are elided. */
-    const val MAX_HISTORY_CHARS = 120_000
+    const val MAX_HISTORY_CHARS = 180_000
 
     const val EXPLORE_SYSTEM_PROMPT =
         "You are a read-only codebase researcher. Answer the question you were given, using the provided context.\n" +
@@ -32,17 +50,21 @@ object SubAgents {
             "- Don't send secrets or private code in searches.\n" +
             "- Report the answer first, with a source for each key claim. Flag conflicts and anything unconfirmed."
 
+    const val WORKER_SYSTEM_PROMPT =
+        "You are an authorized coding sub-agent. Complete the assigned subtask directly inside the workspace.\n" +
+            "- Read files before editing, keep changes minimal and clean, and verify with tests or builds.\n" +
+            "- Report exact files changed, verification results, and any remaining issues."
+
     val MAIN_AGENT_HINT =
         "## Sub-agents\n" +
-            "- spawn_agent offers read-only `explore` (codebase research) and `researcher` (web and docs, with cited summary). Up to $MAX_PARALLEL run in parallel.\n" +
-            "- Use them for broad or independent research. Do small lookups yourself.\n" +
-            "- Give each a specific question and pass known facts in `context`. Only its final summary returns, so check important claims before acting on them."
+            "- spawn_agent offers `explore` (read-only codebase research), `researcher` (web and docs), and `worker` (authorized coding/editing when not in Read-Only or Plan mode). Up to $MAX_PARALLEL run in parallel.\n" +
+            "- Use them for broad research or independent subtasks. Do small lookups yourself.\n" +
+            "- Give each a specific task and pass known facts in `context`."
 
-    const val NESTED_REFUSAL = "nested spawn_agent calls are not permitted"
+    const val NESTED_REFUSAL = "maximum sub-agent nesting depth ($MAX_NESTED_DEPTH) reached"
     const val WORKER_REFUSAL =
-        "Only explore and researcher (read-only) sub-agents are available on Openmi Android. " +
-            "Do the edits yourself with the normal tools."
-    const val DISABLED_REFUSAL = "Sub-agents are disabled in Openmi settings. Do the research yourself with the normal tools."
+        "Worker sub-agents require editing permissions (not available in Read-only or Plan mode)."
+    const val DISABLED_REFUSAL = "Sub-agents are disabled in Openmi settings. Do the work yourself with the normal tools."
     const val NO_OUTPUT = "(sub-agent completed with no text output)"
     const val FINALIZE_PROMPT =
         "Your tool budget is exhausted. Do NOT call any more tools. Using only what you have already " +
@@ -56,13 +78,21 @@ object SubAgents {
         data class Refused(val message: String) : SpawnRequest()
     }
 
-    fun parseSpawn(args: JsonObject, depth: Int, customAgentNames: Set<String> = emptySet()): SpawnRequest {
-        if (depth >= 1) return SpawnRequest.Refused(NESTED_REFUSAL)
+    fun parseSpawn(
+        args: JsonObject,
+        depth: Int,
+        customAgentNames: Set<String> = emptySet(),
+        allowWorker: Boolean = true,
+        maxDepth: Int = MAX_NESTED_DEPTH,
+    ): SpawnRequest {
+        if (depth >= maxDepth) return SpawnRequest.Refused(NESTED_REFUSAL)
         val prompt = args["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (prompt.isBlank()) return SpawnRequest.Refused("Error: prompt is required for spawn_agent.")
         val type = args["subagent_type"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.ifBlank { null } ?: "explore"
-        if (type != "explore" && type != "researcher" && type !in customAgentNames) {
-            return SpawnRequest.Refused(WORKER_REFUSAL)
+        if (type == "worker") {
+            if (!allowWorker) return SpawnRequest.Refused(WORKER_REFUSAL)
+        } else if (type != "explore" && type != "researcher" && type !in customAgentNames) {
+            return SpawnRequest.Refused("Unknown sub-agent type '$type'. Use 'explore', 'researcher', 'worker', or a custom project agent.")
         }
         val context = args["context"]?.let { (it as? JsonPrimitive)?.contentOrNull }?.trim().orEmpty()
         return SpawnRequest.Ok(prompt, context, type)

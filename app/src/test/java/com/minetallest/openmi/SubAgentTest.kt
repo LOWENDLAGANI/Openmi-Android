@@ -19,11 +19,16 @@ class SubAgentTest {
         assertEquals(SubAgents.SpawnRequest.Ok("x"), SubAgents.parseSpawn(args("prompt" to "x"), 0))
     }
 
-    @Test fun worker_and_nested_refused() {
-        val w = SubAgents.parseSpawn(args("prompt" to "x", "subagent_type" to "worker"), 0)
-        assertEquals(SubAgents.WORKER_REFUSAL, (w as SubAgents.SpawnRequest.Refused).message)
-        val n = SubAgents.parseSpawn(args("prompt" to "x"), 1)
-        assertEquals(SubAgents.NESTED_REFUSAL, (n as SubAgents.SpawnRequest.Refused).message)
+    @Test fun worker_and_nested_depth_bounds() {
+        val wBlocked = SubAgents.parseSpawn(args("prompt" to "x", "subagent_type" to "worker"), 0, allowWorker = false)
+        assertEquals(SubAgents.WORKER_REFUSAL, (wBlocked as SubAgents.SpawnRequest.Refused).message)
+        val wAllowed = SubAgents.parseSpawn(args("prompt" to "x", "subagent_type" to "worker"), 0, allowWorker = true)
+        assertEquals(SubAgents.SpawnRequest.Ok("x", "", "worker"), wAllowed)
+        // Bounded nesting allows depth 1 (< MAX_NESTED_DEPTH=2) and refuses depth >= MAX_NESTED_DEPTH
+        val nestedOk = SubAgents.parseSpawn(args("prompt" to "x"), 1)
+        assertEquals(SubAgents.SpawnRequest.Ok("x", "", "explore"), nestedOk)
+        val nestedRefused = SubAgents.parseSpawn(args("prompt" to "x"), SubAgents.MAX_NESTED_DEPTH)
+        assertEquals(SubAgents.NESTED_REFUSAL, (nestedRefused as SubAgents.SpawnRequest.Refused).message)
     }
 
     @Test fun summary_format_and_truncate() {

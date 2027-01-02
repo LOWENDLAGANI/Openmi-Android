@@ -128,9 +128,26 @@ object SwarmSpec {
     }
 
     const val MAX_PARALLEL_WORKERS = 6
-    const val MAX_WORKER_SUMMARY_CHARS = 16_000
-    const val MAX_WORKER_TOOL_RESULT_CHARS = 10_000
-    const val MAX_WORKER_HISTORY_CHARS = 140_000
+    const val MAX_WORKER_SUMMARY_CHARS = 24_000
+    const val MAX_WORKER_TOOL_RESULT_CHARS = 24_000
+    const val MAX_WORKER_HISTORY_CHARS = 200_000
+
+    /**
+     * Device-aware parallel worker cap so Swarm does not OOM or thermally throttle
+     * low-RAM / low-core phones while scaling up to [MAX_PARALLEL_WORKERS] on flagship devices.
+     */
+    fun effectiveMaxParallelWorkers(): Int {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
+        val cpuCap = (cores / 2).coerceIn(2, MAX_PARALLEL_WORKERS)
+        val memCap = when {
+            maxHeapMb < 256L -> 2
+            maxHeapMb < 512L -> 3
+            maxHeapMb < 1024L -> 4
+            else -> MAX_PARALLEL_WORKERS
+        }
+        return minOf(cpuCap, memCap).coerceIn(2, MAX_PARALLEL_WORKERS)
+    }
 
     val WORKER_TOOLS = listOf(
         "read_file",
@@ -143,6 +160,8 @@ object SwarmSpec {
         "glob",
         "run_command",
         "read_task_output",
+        "stop_task",
+        "list_tasks",
         "web_fetch",
         "web_search",
     )

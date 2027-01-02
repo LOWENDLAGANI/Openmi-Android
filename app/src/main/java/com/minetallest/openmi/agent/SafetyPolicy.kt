@@ -85,9 +85,12 @@ object SafetyPolicy {
         "ask_user",
         "todo_write",
         "read_task_output",
+        "list_tasks",
         "spawn_agent",
         "mcp__openmi__browser",
     )
+
+    val PLAN_MODE_ALLOWED_TOOLS = READ_ONLY_TOOLS - "mcp__openmi__browser"
 
     val MUTATING_TOOLS = setOf(
         "write_file",
@@ -95,6 +98,7 @@ object SafetyPolicy {
         "delete_file",
         "move_file",
         "run_command",
+        "stop_task",
     )
 
     val MAIN_AGENT_ONLY_READ_ONLY_TOOLS = READ_ONLY_TOOLS - "spawn_agent"
@@ -105,7 +109,7 @@ object SafetyPolicy {
         "## PLAN MODE ACTIVE (read-only)\n" +
             "This overrides every section above.\n" +
             "- Allowed: read_file, list_dir, grep, glob, and spawn_agent with `explore` or `researcher`.\n" +
-            "- Not allowed: editing files, run_command, the browser, spawn_worker or custom agents.\n" +
+            "- Not allowed: editing files, run_command, the browser, worker sub-agents, or custom mutating agents.\n" +
             "- Return a step-by-step plan with exact file paths, changes, risks and how to verify. Then wait for approval."
 
     fun loadProjectSettings(workspaceDir: File): ProjectSettingsFile {
@@ -124,9 +128,17 @@ object SafetyPolicy {
         rules: ProjectPermissionRules,
         riskyCommandReason: String? = null,
     ): SafetyDecision {
-        // 1. Plan mode or Read-only strictly blocks mutating tools
-        if (planMode && toolName !in READ_ONLY_TOOLS) {
-            return SafetyDecision.Deny("Blocked by Plan Mode (read-only). Approve the plan or disable Plan Mode to edit.")
+        // 1. Plan mode or Read-only strictly blocks mutating tools (and browser/worker in Plan mode)
+        if (planMode) {
+            if (toolName !in PLAN_MODE_ALLOWED_TOOLS) {
+                return SafetyDecision.Deny("Blocked by Plan Mode (read-only). Approve the plan or disable Plan Mode to use `$toolName`.")
+            }
+            if (toolName == "spawn_agent") {
+                val subType = args["subagent_type"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                if (subType.isNotEmpty() && subType != "explore" && subType != "researcher") {
+                    return SafetyDecision.Deny("Blocked by Plan Mode: only `explore` and `researcher` sub-agents are allowed in Plan Mode.")
+                }
+            }
         }
         if (mode == SafetyMode.READ_ONLY && toolName !in READ_ONLY_TOOLS) {
             return SafetyDecision.Deny("Blocked by Read-only safety mode.")

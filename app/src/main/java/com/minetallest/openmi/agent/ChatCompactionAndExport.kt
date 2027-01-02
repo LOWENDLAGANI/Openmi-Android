@@ -89,6 +89,45 @@ object ChatCompactionAndExport {
 
     fun estimateTokens(chars: Int): Int = (chars.coerceAtLeast(0) / CHARS_PER_TOKEN).toInt()
 
+    /**
+     * Code-aware token estimator: dense code/JSON/logs average ~2.65 chars/token due to
+     * punctuation, braces, and short identifiers, whereas natural-language prose averages ~3.5.
+     */
+    fun estimateTextTokensDouble(text: String): Double {
+        if (text.isEmpty()) return 0.0
+        val len = text.length
+        val step = (len / 2048).coerceAtLeast(1)
+        var sampled = 0
+        var codeChars = 0
+        var i = 0
+        while (i < len) {
+            val c = text[i]
+            sampled++
+            if (c == '{' || c == '}' || c == '(' || c == ')' || c == '[' || c == ']' ||
+                c == ';' || c == '=' || c == ':' || c == '<' || c == '>' || c == '/' ||
+                c == '\\' || c == '"' || c == '\'' || c == '\n' || c in '0'..'9'
+            ) {
+                codeChars++
+            }
+            i += step
+        }
+        val codeRatio = if (sampled > 0) codeChars.toDouble() / sampled.toDouble() else 0.0
+        val charsPerToken = when {
+            codeRatio >= 0.22 -> 2.65
+            codeRatio >= 0.12 -> 3.0
+            else -> CHARS_PER_TOKEN
+        }
+        return len / charsPerToken
+    }
+
+    fun estimateTextTokens(text: String): Int = estimateTextTokensDouble(text).toInt()
+
+    fun messageTokensDouble(message: ChatMessage): Double =
+        estimateTextTokensDouble(message.content) +
+            message.tools.sumOf { estimateTextTokensDouble(it.inputPreview) + estimateTextTokensDouble(it.output) }
+
+    fun messageTokens(message: ChatMessage): Int = messageTokensDouble(message).toInt()
+
     fun messageChars(message: ChatMessage): Int =
         message.content.length + message.tools.sumOf { it.inputPreview.length + it.output.length }
 
@@ -104,8 +143,8 @@ object ChatCompactionAndExport {
 
     /**
      * Current context size = real `usage.prompt_tokens` from the last completed request plus a
-     * character-based estimate for messages appended since that request. Falls back to a pure
-     * character estimate when no provider usage has been recorded yet.
+     * code-aware estimate for messages appended since that request. Falls back to a full
+     * code-aware estimate when no provider usage has been recorded yet.
      */
     fun estimateContextTokens(
         messages: List<ChatMessage>,
@@ -113,8 +152,8 @@ object ChatCompactionAndExport {
         lastPromptChars: Int? = null,
     ): Int {
         val active = activeMessages(messages)
+        if (lastPromptTokens == null) return active.sumOf { messageTokensDouble(it) }.toInt()
         val activeChars = totalChars(active)
-        if (lastPromptTokens == null) return estimateTokens(activeChars)
         val baselineChars = (lastPromptChars ?: 0).coerceAtLeast(0)
         val newChars = (activeChars - baselineChars).coerceAtLeast(0)
         return lastPromptTokens + estimateTokens(newChars)
@@ -132,12 +171,19 @@ object ChatCompactionAndExport {
 
     fun bufferTokens(contextLimit: Int?): Int {
         val limit = normalizeContextLimit(contextLimit)
-        return maxOf((limit * BUFFER_FRACTION).toInt(), MIN_BUFFER_TOKENS)
+        val minBuf = if (limit <= 32_000) (limit * 0.20).toInt().coerceAtLeast(4_000) else MIN_BUFFER_TOKENS
+        return maxOf((limit * BUFFER_FRACTION).toInt(), minBuf)
     }
 
     fun compactionThreshold(contextLimit: Int?): Int {
         val limit = normalizeContextLimit(contextLimit)
         return (limit - bufferTokens(limit)).coerceAtLeast(0)
+    }
+
+    fun recentTailCharsForLimit(contextLimit: Int?): Int {
+        val limit = normalizeContextLimit(contextLimit)
+        val scaled = (limit * 0.12 * CHARS_PER_TOKEN).toInt()
+        return scaled.coerceIn(24_000, 140_000)
     }
 
     fun shouldAutoCompact(
@@ -162,10 +208,11 @@ object ChatCompactionAndExport {
 
     /**
      * Returns the index where the protected recent tail starts. Walks backward from the newest
-     * message until ~15k tokens (~52.5k chars) are accumulated, with a 4-message minimum floor.
+     * message until the context-scaled tail char budget is accumulated, with a 4-message minimum floor.
      */
-    fun findRecentTailStart(messages: List<ChatMessage>): Int {
+    fun findRecentTailStart(messages: List<ChatMessage>, contextLimit: Int? = null): Int {
         if (messages.isEmpty()) return 0
+        val tailBudget = if (contextLimit != null) recentTailCharsForLimit(contextLimit) else RECENT_TAIL_CHARS
         var idx = messages.size
         var chars = 0
         var count = 0
@@ -173,7 +220,7 @@ object ChatCompactionAndExport {
             chars += messageChars(messages[idx - 1])
             count++
             idx--
-            if (count >= MIN_RECENT_MESSAGES && chars >= RECENT_TAIL_CHARS) break
+            if (count >= MIN_RECENT_MESSAGES && chars >= tailBudget) break
         }
         return alignMessageCutPoint(messages, idx)
     }
@@ -206,7 +253,32 @@ object ChatCompactionAndExport {
         return raw
     }
 
-    /** Prunes bulky tool outputs in all messages before [tailStart]. */
+    fun isPrunedToolOutput(text: String): Boolean =
+        text == PRUNED_TOOL_OUTPUT || text.startsWith("[Old tool output pruned")
+
+    fun buildPrunedToolPlaceholder(
+        toolName: String,
+        inputPreview: String,
+        originalContent: String,
+    ): String {
+        val cleanName = toolName.trim().ifBlank { "tool" }
+        val cleanTarget = inputPreview.replace('\n', ' ').trim().take(80)
+        val firstLine = originalContent.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?.take(90)
+            .orEmpty()
+        return buildString {
+            append("[Old tool output pruned — ")
+            append(cleanName)
+            if (cleanTarget.isNotEmpty()) append(" ($cleanTarget)")
+            append(", ${originalContent.length} chars")
+            if (firstLine.isNotEmpty()) append(" | preview: $firstLine")
+            append(" — re-read if needed]")
+        }
+    }
+
+    /** Prunes bulky tool outputs in all messages before [tailStart] while preserving tool metadata. */
     fun pruneOldToolOutputs(messages: List<ChatMessage>, tailStart: Int): PruneResult {
         var pruned = 0
         var saved = 0
@@ -215,13 +287,14 @@ object ChatCompactionAndExport {
             var anyChanged = false
             val nextTools = msg.tools.map { tool ->
                 val current = tool.output
-                if (current.length > MIN_TOOL_OUTPUT_PRUNE_CHARS && current != PRUNED_TOOL_OUTPUT) {
-                    val delta = current.length - PRUNED_TOOL_OUTPUT.length
+                if (current.length > MIN_TOOL_OUTPUT_PRUNE_CHARS && !isPrunedToolOutput(current)) {
+                    val replacement = buildPrunedToolPlaceholder(tool.toolName, tool.inputPreview, current)
+                    val delta = current.length - replacement.length
                     if (delta > 0) {
                         pruned++
                         saved += delta
                         anyChanged = true
-                        tool.copy(output = PRUNED_TOOL_OUTPUT)
+                        tool.copy(output = replacement)
                     } else tool
                 } else tool
             }
@@ -263,7 +336,7 @@ object ChatCompactionAndExport {
         if (!force && !forceStage2 && tokensBefore < threshold) return null
         if (active.isEmpty()) return null
 
-        var tailStart = findRecentTailStart(active)
+        var tailStart = findRecentTailStart(active, contextLimit)
         if (tailStart <= 0 && (forceStage2 || force) && active.size > 1) {
             // Overflow/manual fallback: keep the recent floor when possible, otherwise fold
             // everything into the checkpoint.
@@ -481,9 +554,29 @@ object ChatCompactionAndExport {
         return contentChars + toolCallsChars
     }
 
+    fun wireMessageTokens(message: JsonObject): Int {
+        val contentTokens = when (val content = message["content"]) {
+            is JsonPrimitive -> estimateTextTokens(if (content.isString) content.content else content.toString())
+            is JsonArray -> content.sumOf { element ->
+                when (element) {
+                    is JsonPrimitive -> estimateTextTokens(element.content)
+                    else -> estimateTextTokens(element.toString())
+                }
+            }
+            else -> 0
+        }
+        val toolCallsTokens = (message["tool_calls"] as? JsonArray)?.sumOf { call ->
+            val fn = (call as? JsonObject)?.get("function") as? JsonObject
+            val args = (fn?.get("arguments") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val name = (fn?.get("name") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            estimateTextTokens(args) + estimateTextTokens(name)
+        } ?: 0
+        return contentTokens + toolCallsTokens
+    }
+
     fun wireTotalChars(messages: List<JsonObject>): Int = messages.sumOf { wireMessageChars(it) }
 
-    fun estimateWireTokens(messages: List<JsonObject>): Int = estimateTokens(wireTotalChars(messages))
+    fun estimateWireTokens(messages: List<JsonObject>): Int = messages.sumOf { wireMessageTokens(it) }
 
     fun wireRole(message: JsonObject): String = (message["role"] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
@@ -521,8 +614,9 @@ object ChatCompactionAndExport {
         }
     }
 
-    fun findWireRecentTailStart(messages: List<JsonObject>): Int {
+    fun findWireRecentTailStart(messages: List<JsonObject>, contextLimit: Int? = null): Int {
         if (messages.isEmpty()) return 0
+        val tailBudget = if (contextLimit != null) recentTailCharsForLimit(contextLimit) else RECENT_TAIL_CHARS
         val firstNonSystem = firstNonSystemIndex(messages)
         var idx = messages.size
         var chars = 0
@@ -531,7 +625,7 @@ object ChatCompactionAndExport {
             chars += wireMessageChars(messages[idx - 1])
             count++
             idx--
-            if (count >= MIN_RECENT_MESSAGES && chars >= RECENT_TAIL_CHARS) break
+            if (count >= MIN_RECENT_MESSAGES && chars >= tailBudget) break
         }
         return alignWireCutPoint(messages, idx)
     }
@@ -542,13 +636,15 @@ object ChatCompactionAndExport {
         val out = messages.mapIndexed { idx, message ->
             if (idx >= tailStart || wireRole(message) != "tool") return@mapIndexed message
             val content = (message["content"] as? JsonPrimitive)?.contentOrNull
-            if (content != null && content.length > MIN_TOOL_OUTPUT_PRUNE_CHARS && content != PRUNED_TOOL_OUTPUT) {
-                val delta = content.length - PRUNED_TOOL_OUTPUT.length
+            if (content != null && content.length > MIN_TOOL_OUTPUT_PRUNE_CHARS && !isPrunedToolOutput(content)) {
+                val toolName = (message["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val replacement = buildPrunedToolPlaceholder(toolName, "", content)
+                val delta = content.length - replacement.length
                 if (delta > 0) {
                     pruned++
                     saved += delta
                     val next = message.toMutableMap()
-                    next["content"] = JsonPrimitive(PRUNED_TOOL_OUTPUT)
+                    next["content"] = JsonPrimitive(replacement)
                     return@mapIndexed JsonObject(next)
                 }
             }
@@ -576,7 +672,7 @@ object ChatCompactionAndExport {
         val tokensBefore = if (lastPromptTokens != null) {
             lastPromptTokens + estimateTokens((totalBefore - (lastPromptChars ?: 0)).coerceAtLeast(0))
         } else {
-            estimateTokens(totalBefore)
+            estimateWireTokens(messages)
         }
         val threshold = compactionThreshold(contextLimit)
         val firstNonSystem = firstNonSystemIndex(messages)
@@ -593,7 +689,7 @@ object ChatCompactionAndExport {
             )
         }
 
-        var tailStart = findWireRecentTailStart(messages)
+        var tailStart = findWireRecentTailStart(messages, contextLimit)
         if (tailStart <= firstNonSystem && forceSummary && firstNonSystem < messages.size) {
             // Overflow retry fallback: no clean boundary leaves an older prefix, so fold all
             // non-system context into the checkpoint and let the retried request proceed.
