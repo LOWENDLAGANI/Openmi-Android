@@ -2702,35 +2702,31 @@ private fun ChatMessageBubble(
                 }
             }
 
-            // Chronological flow: thinking blocks, tool calls, and text interleaved in exact order
-            if (msg.segments.isNotEmpty()) {
-                val toolById = remember(msg.tools) { msg.tools.associateBy { it.callId } }
-                val renderedToolIds = remember(msg.segments) {
-                    msg.segments.mapNotNullTo(mutableSetOf()) {
-                        if (it.kind == ChatMessage.SEGMENT_TOOL) it.toolCallId else null
-                    }
-                }
-                msg.segments.forEachIndexed { idx, seg ->
-                    val segKey = "${msg.id}:${seg.id.ifBlank { idx.toString() }}"
-                    when (seg.kind) {
-                        ChatMessage.SEGMENT_THINKING -> {
-                            if (!hideThinking && seg.text.isNotBlank()) {
-                                ThinkingCard(
-                                    segmentKey = segKey,
-                                    thinking = seg.text,
+            // Chronological flow: consecutive thinking/tool steps combine into expandable columns split by AI text
+            val timelineBlocks = remember(
+                msg.id,
+                msg.segments,
+                msg.tools,
+                msg.thinking,
+                msg.content,
+                msg.isStreaming,
+                hideThinking,
+            ) {
+                buildLocalTimelineBlocks(msg = msg, hideThinking = hideThinking)
+            }
+            if (timelineBlocks.isNotEmpty()) {
+                timelineBlocks.forEach { block ->
+                    key(block.key) {
+                        when (block) {
+                            is AssistantTimelineBlock.ActivityGroup -> {
+                                ActivityGroupView(
+                                    group = block,
                                     fontScale = fontScale,
                                 )
                             }
-                        }
-                        ChatMessage.SEGMENT_TOOL -> {
-                            toolById[seg.toolCallId]?.let { tool ->
-                                ToolRunCard(tool)
-                            }
-                        }
-                        ChatMessage.SEGMENT_TEXT -> {
-                            if (seg.text.isNotBlank()) {
+                            is AssistantTimelineBlock.Text -> {
                                 RichMarkdownContent(
-                                    content = seg.text.trim(),
+                                    content = block.text,
                                     onRunInTerminal = onRunInTerminal,
                                     modifier = Modifier.padding(horizontal = 2.dp),
                                 )
@@ -2738,43 +2734,14 @@ private fun ChatMessageBubble(
                         }
                     }
                 }
-                // Defensive fallback for any tool not referenced in segments
-                msg.tools.forEach { tool ->
-                    if (tool.callId !in renderedToolIds) {
-                        ToolRunCard(tool)
-                    }
-                }
                 if (msg.isStreaming && msg.tools.none { it.isRunning } && msg.segments.lastOrNull()?.kind == ChatMessage.SEGMENT_TOOL) {
                     Box(Modifier.padding(vertical = 4.dp)) {
                         WaitingIndicator()
                     }
                 }
-            } else {
-                // Legacy fallback for messages saved before inline segments existed
-                if (!hideThinking && msg.thinking.isNotBlank()) {
-                    ThinkingCard(
-                        segmentKey = msg.id,
-                        thinking = msg.thinking,
-                        fontScale = fontScale,
-                    )
-                }
-
-                msg.tools.forEach { tool ->
-                    ToolRunCard(tool)
-                }
-
-                if (msg.content.isNotBlank() || (msg.isStreaming && msg.tools.isEmpty())) {
-                    if (msg.content.isBlank()) {
-                        Box(Modifier.padding(vertical = 4.dp)) {
-                            WaitingIndicator()
-                        }
-                    } else {
-                        RichMarkdownContent(
-                            content = msg.content,
-                            onRunInTerminal = onRunInTerminal,
-                            modifier = Modifier.padding(horizontal = 2.dp),
-                        )
-                    }
+            } else if (msg.isStreaming) {
+                Box(Modifier.padding(vertical = 4.dp)) {
+                    WaitingIndicator()
                 }
             }
 
@@ -2898,254 +2865,6 @@ private fun CompactionSummaryCard(msg: ChatMessage) {
                     color = cs.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
-            }
-        }
-    }
-}
-
-/** Collapsible inline reasoning block tied to a specific point in the chat flow. */
-@Composable
-private fun ThinkingCard(
-    segmentKey: String,
-    thinking: String,
-    fontScale: Float,
-) {
-    val cs = MaterialTheme.colorScheme
-    var expanded by remember(segmentKey) { mutableStateOf(false) }
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = cs.surfaceContainerLow,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec()),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .springClick(RoundedCornerShape(14.dp)) { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Sym.Psychology, null, tint = cs.primary, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "Thinking",
-                    style = MaterialTheme.typography.labelMediumEmphasized,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    if (expanded) Sym.ExpandLess else Sym.ExpandMore,
-                    null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            AnimatedVisibility(expanded) {
-                SelectionContainer {
-                    Text(
-                        thinking.trim(),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            lineHeight = (19f * fontScale).sp,
-                        ),
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Compact, collapsed-by-default tool / command pill that expands only when tapped. */
-@Composable
-private fun ToolRunCard(tool: ToolExecutionItem) {
-    val cs = MaterialTheme.colorScheme
-    var expanded by remember(tool.callId) { mutableStateOf(false) }
-
-    // Live elapsed timer for running device commands
-    var elapsedSec by remember(tool.callId) { mutableIntStateOf(0) }
-    LaunchedEffect(tool.callId, tool.isRunning) {
-        if (tool.isRunning && tool.toolName == "run_command") {
-            elapsedSec = 0
-            while (true) {
-                delay(1000)
-                elapsedSec++
-            }
-        }
-    }
-
-    val statusColor = when {
-        tool.timedOut -> Caution
-        tool.isRunning -> if (tool.timeoutSec > 0 && elapsedSec >= (tool.timeoutSec * 3) / 4) Caution else cs.primary
-        tool.exitCode == null || tool.exitCode == 0 -> Safe
-        else -> cs.error
-    }
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = cs.surfaceContainer,
-        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.28f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec()),
-    ) {
-        Column {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .springClick(RoundedCornerShape(14.dp)) { expanded = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(statusColor.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (tool.isRunning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 1.8.dp,
-                            color = statusColor,
-                        )
-                    } else {
-                        Icon(
-                            when {
-                                tool.timedOut -> Sym.Timer
-                                tool.toolName == "run_command" -> Sym.Terminal
-                                tool.toolName == "spawn_agent" -> Sym.TravelExplore
-                                tool.toolName == "web_search" -> Sym.Search
-                                tool.toolName == "web_fetch" -> Sym.TravelExplore
-                                tool.toolName == "mcp__openmi__browser" || tool.toolName == "browser" -> Sym.Public
-                                tool.toolName == "ask_user" -> Sym.HelpOutline
-                                else -> Sym.Build
-                            },
-                            null,
-                            tint = statusColor,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                }
-
-                Text(
-                    text = tool.inputPreview.ifBlank { tool.summary },
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = if (tool.toolName == "run_command") FontFamily.Monospace else FontFamily.Default,
-                    ),
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-
-                val badgeText = when {
-                    tool.isRunning && tool.toolName == "run_command" && tool.timeoutSec > 0 -> "${elapsedSec}s/${tool.timeoutSec}s"
-                    tool.isRunning && tool.toolName == "spawn_agent" ->
-                        "${tool.progressLog.lines().count { it.isNotBlank() }} steps"
-                    tool.isRunning && tool.toolName == "web_search" -> "searching"
-                    tool.isRunning && tool.toolName == "web_fetch" -> "fetching"
-                    tool.isRunning && (tool.toolName == "mcp__openmi__browser" || tool.toolName == "browser") -> "browsing"
-                    tool.isRunning && tool.toolName == "ask_user" -> "waiting"
-                    tool.isRunning -> "…"
-                    tool.timedOut -> "timeout"
-                    tool.exitCode != null && tool.exitCode != 0 -> "exit ${tool.exitCode}"
-                    else -> "ok"
-                }
-                Text(
-                    text = badgeText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
-                )
-
-                Icon(
-                    if (expanded) Sym.ExpandLess else Sym.ExpandMore,
-                    null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-
-            if (tool.isRunning) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = statusColor,
-                    trackColor = statusColor.copy(alpha = 0.14f),
-                )
-            }
-
-            AnimatedVisibility(expanded) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (tool.inputPreview.isNotBlank()) {
-                        Text(
-                            tool.inputPreview,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                            ),
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                    if (tool.progressLog.isNotBlank()) {
-                        var logOpen by remember(tool.callId) { mutableStateOf(tool.isRunning) }
-                        val steps = tool.progressLog.lines().count { it.isNotBlank() }
-                        Text(
-                            (if (logOpen) "▾ " else "▸ ") + "Progress log ($steps steps)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.primary,
-                            modifier = Modifier.springClick(RoundedCornerShape(6.dp)) { logOpen = !logOpen },
-                        )
-                        if (logOpen) {
-                            Text(
-                                tool.progressLog.trimEnd(),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    lineHeight = 15.sp,
-                                ),
-                                color = cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (tool.output.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = cs.surfaceContainerLowest,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            SelectionContainer {
-                                Text(
-                                    tool.output.take(4000),
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        lineHeight = 15.sp,
-                                    ),
-                                    color = cs.onSurface.copy(alpha = 0.9f),
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(8.dp),
-                                )
-                            }
-                        }
-                    }
-                    if (tool.subRequests > 0) {
-                        Text(
-                            "${tool.subRequests} request${if (tool.subRequests == 1) "" else "s"} billed",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                }
             }
         }
     }

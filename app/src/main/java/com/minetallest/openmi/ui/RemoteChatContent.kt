@@ -499,120 +499,22 @@ private fun RemoteMessageCard(
             }
         }
         "assistant" -> {
+            val timelineBlocks = remember(message.id, message.parts, message.text, message.isStreaming) {
+                buildRemoteTimelineBlocks(message)
+            }
             Column(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                message.parts.forEach { part ->
-                    when (part) {
-                        is RemoteMessagePart.Reasoning -> {
-                            if (part.text.isNotBlank()) {
-                                var expanded by remember(message.id, part.ordinal) { mutableStateOf(false) }
-                                Surface(
-                                    onClick = { expanded = !expanded },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = cs.surfaceContainerHigh.copy(alpha = 0.7f),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(Sym.Psychology, null, tint = cs.primary, modifier = Modifier.size(15.dp))
-                                            Text(
-                                                if (expanded) "Thinking" else "Thinking (${part.text.length} chars)",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = cs.onSurfaceVariant,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Icon(if (expanded) Sym.ExpandLess else Sym.ExpandMore, null, Modifier.size(16.dp))
-                                        }
-                                        if (expanded) {
-                                            Text(
-                                                part.text,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = cs.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
+                timelineBlocks.forEach { block ->
+                    key(block.key) {
+                        when (block) {
+                            is AssistantTimelineBlock.ActivityGroup -> {
+                                ActivityGroupView(group = block)
                             }
-                        }
-                        is RemoteMessagePart.ToolCall -> {
-                            var expanded by remember(message.id, part.id) { mutableStateOf(false) }
-                            val isRunning = part.status == "running" || part.status == "streaming"
-                            val isErr = part.status == "error"
-                            Surface(
-                                onClick = { expanded = !expanded },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isErr) cs.errorContainer.copy(alpha = 0.6f) else cs.surfaceContainerHigh,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isErr) cs.error.copy(alpha = 0.4f) else cs.outlineVariant.copy(alpha = 0.4f),
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        when {
-                                            isRunning -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                                            isErr -> Icon(Sym.ErrorOutline, null, tint = cs.error, modifier = Modifier.size(15.dp))
-                                            else -> Icon(Sym.CheckCircle, null, tint = Safe, modifier = Modifier.size(15.dp))
-                                        }
-                                        Text(
-                                            part.name,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        if (part.inputSummary.isNotBlank()) {
-                                            Text(
-                                                part.inputSummary,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = cs.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        } else {
-                                            Spacer(Modifier.weight(1f))
-                                        }
-                                        Icon(if (expanded) Sym.ExpandLess else Sym.ExpandMore, null, Modifier.size(15.dp))
-                                    }
-                                    if (expanded) {
-                                        if (part.inputSummary.isNotBlank()) {
-                                            Text(
-                                                "Input: ${part.inputSummary}",
-                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                                color = cs.onSurfaceVariant,
-                                            )
-                                        }
-                                        val body = part.errorMessage ?: part.outputSummary
-                                        if (body.isNotBlank()) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = cs.surfaceContainerHighest,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) {
-                                                Text(
-                                                    body.take(2000),
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                                    color = if (isErr) cs.error else cs.onSurface,
-                                                    modifier = Modifier.padding(8.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        is RemoteMessagePart.Text -> {
-                            if (part.text.isNotBlank()) {
+                            is AssistantTimelineBlock.Text -> {
                                 RichMarkdownContent(
-                                    content = part.text,
+                                    content = block.text,
                                     onRunInTerminal = onRunInTerminal,
                                 )
                             }
