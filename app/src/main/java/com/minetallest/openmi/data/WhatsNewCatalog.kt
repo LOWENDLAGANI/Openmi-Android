@@ -28,6 +28,49 @@ object WhatsNewCatalog {
 
     val releases: List<WhatsNewRelease> = listOf(
         WhatsNewRelease(
+            version = "2.1.1-test",
+            title = "Direct Local BYOK, Persistent Shell & Activity Columns",
+            subtitle = "On-device provider calls with 200+ models.dev providers, collapsible AI step columns, persistent shell sessions, and worker subagents.",
+            items = listOf(
+                WhatsNewItem(
+                    title = "Direct Local BYOK & models.dev Catalog",
+                    description = "Connect directly from your device to OpenAI, Anthropic, Gemini, Groq, OpenRouter, DeepSeek, Ollama, or custom endpoints with zero cloud middleman, backed by 200+ providers from models.dev.",
+                    category = WhatsNewCategory.NEW,
+                    iconKey = "key",
+                ),
+                WhatsNewItem(
+                    title = "Persistent Linux Shell",
+                    description = "The embedded Termux shell now keeps your working directory and environment state across commands for faster, more reliable multi-step workflows.",
+                    category = WhatsNewCategory.NEW,
+                    iconKey = "terminal",
+                ),
+                WhatsNewItem(
+                    title = "Worker Subagents & Harness Fixes",
+                    description = "Upgraded worker subagent orchestration, built-in tool schemas, and context compaction fixes make long multi-step coding tasks more reliable.",
+                    category = WhatsNewCategory.IMPROVED,
+                    iconKey = "agent",
+                ),
+                WhatsNewItem(
+                    title = "Expandable Tool & Thinking Columns",
+                    description = "Consecutive AI thinking and tool steps in both local and remote chats are now grouped into clean, expandable activity columns.",
+                    category = WhatsNewCategory.NEW,
+                    iconKey = "layers",
+                ),
+                WhatsNewItem(
+                    title = "Streamlined BYOK Providers",
+                    description = "Removed the legacy Free API section from BYOK providers so managing your own API keys and endpoints is cleaner and simpler.",
+                    category = WhatsNewCategory.IMPROVED,
+                    iconKey = "tune",
+                ),
+                WhatsNewItem(
+                    title = "Live Presence & Richer Usage Insights",
+                    description = "Added optional live presence, Cloud vs BYOK metadata, turn outcomes, and feature tracking — fully controlled by the analytics toggle in Settings.",
+                    category = WhatsNewCategory.IMPROVED,
+                    iconKey = "shield",
+                ),
+            ),
+        ),
+        WhatsNewRelease(
             version = "2.0.4",
             title = "Remote PC Control, What's New & Safeguards",
             subtitle = "Pair your desktop CLI in seconds, see release highlights on every update, and stay protected on the latest build.",

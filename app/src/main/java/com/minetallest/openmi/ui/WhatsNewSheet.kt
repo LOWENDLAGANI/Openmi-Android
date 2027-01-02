@@ -322,6 +322,10 @@ private fun whatsNewAccent(category: WhatsNewCategory, cs: ColorScheme): Color =
 }
 
 private fun whatsNewIcon(key: String): ImageVector = when (key) {
+    "key" -> Sym.Key
+    "layers" -> Sym.Layers
+    "agent" -> Sym.SmartToy
+    "tune" -> Sym.Tune
     "remote" -> Sym.Computer
     "upload" -> Sym.Upload
     "bug" -> Sym.BugReport
