@@ -1110,6 +1110,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
             temperature = temperature,
             mode = mode,
         ).toString()
+        val isManagedCloud = !model.startsWith("byok:", ignoreCase = true)
         var queueTicket: String? = null
         var handoffCount = 0
         var rateLimitAttempt = 0
@@ -1179,7 +1180,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                                     estimatedWaitSec = waitSecs.toInt(),
                                     tier = "cooldown",
                                     pool = code,
-                                    reason = if (code == "queue_full") "Queue full" else "Provider rate limit",
+                                    reason = if (isManagedCloud) "" else if (code == "queue_full") "Queue full" else "Provider rate limit",
                                     attempt = rateLimitAttempt,
                                     isEstimatedPosition = serverPos == null,
                                 ),
@@ -1212,7 +1213,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                                     estimatedWaitSec = waitSecs.toInt(),
                                     tier = "retrying",
                                     pool = code,
-                                    reason = if (resp.code == 408 || resp.code == 504 || resp.code == 524) "Provider timed out" else "Provider busy",
+                                    reason = if (isManagedCloud) "" else if (resp.code == 408 || resp.code == 504 || resp.code == 524) "Provider timed out" else "Provider busy",
                                     attempt = transientAttempt,
                                     isEstimatedPosition = serverPos == null,
                                 ),
@@ -1288,7 +1289,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                                             estimatedWaitSec = waitSecs.toInt(),
                                             tier = if (isRateLimitedSse) "cooldown" else "retrying",
                                             pool = event.code,
-                                            reason = if (isRateLimitedSse) "Provider rate limit" else "Provider busy / timed out",
+                                            reason = if (isManagedCloud) "" else if (isRateLimitedSse) "Provider rate limit" else "Provider busy / timed out",
                                             attempt = attempt,
                                             isEstimatedPosition = true,
                                         ),
@@ -1338,7 +1339,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                             estimatedWaitSec = waitSecs.toInt(),
                             tier = "retrying",
                             pool = if (isTimeout) "socket_timeout" else "network_retry",
-                            reason = if (isTimeout) "Provider timed out" else "Reconnecting",
+                            reason = if (isManagedCloud) "" else if (isTimeout) "Provider timed out" else "Reconnecting",
                             attempt = transientAttempt,
                             isEstimatedPosition = true,
                         ),
@@ -1379,7 +1380,7 @@ class OpenmiApi(private val settingsProvider: () -> AppSettings) {
                                 estimatedWaitSec = waitSecs.toInt(),
                                 tier = "retrying",
                                 pool = "stream_truncated",
-                                reason = "Stream closed early",
+                                reason = if (isManagedCloud) "" else "Stream closed early",
                                 attempt = transientAttempt,
                                 isEstimatedPosition = true,
                             ),

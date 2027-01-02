@@ -2904,11 +2904,24 @@ private fun QueueWaitCard(
     val showUpgradePrompt = isFreePlan && elapsedSec >= QUEUE_UPGRADE_PROMPT_THRESHOLD_SEC
 
     val posBadge = if (info.isEstimatedPosition) "Est. #${info.position}" else "#${info.position}"
-    val reasonText = info.reason.ifBlank { "In queue" }
-    val countdownText = if (remainingSec > 0L) {
-        "Next retry in ${formatQueueDuration(remainingSec)}"
+    val hasProviderReason = info.reason.isNotBlank() && !info.reason.equals("In queue", ignoreCase = true)
+    val subtitleText = if (hasProviderReason) {
+        val countdownText = if (remainingSec > 0L) {
+            "Next retry in ${formatQueueDuration(remainingSec)}"
+        } else {
+            "Connecting…"
+        }
+        buildString {
+            append(info.reason)
+            append(" · ")
+            append(countdownText)
+            if (elapsedSec >= 5L) {
+                append(" · Waited ")
+                append(formatQueueDuration(elapsedSec))
+            }
+        }
     } else {
-        "Connecting to provider…"
+        "Waiting in queue"
     }
 
     Surface(
@@ -2955,7 +2968,7 @@ private fun QueueWaitCard(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
-                        if (info.attempt > 1) {
+                        if (hasProviderReason && info.attempt > 1) {
                             Text(
                                 text = "· Try #${info.attempt}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -2964,15 +2977,7 @@ private fun QueueWaitCard(
                         }
                     }
                     Text(
-                        text = buildString {
-                            append(reasonText)
-                            append(" · ")
-                            append(countdownText)
-                            if (elapsedSec >= 5L) {
-                                append(" · Waited ")
-                                append(formatQueueDuration(elapsedSec))
-                            }
-                        },
+                        text = subtitleText,
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onPrimaryContainer.copy(alpha = 0.85f),
                     )

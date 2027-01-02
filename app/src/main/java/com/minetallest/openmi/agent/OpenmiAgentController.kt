@@ -749,7 +749,7 @@ class OpenmiAgentController(
                                 val waitSec = ev.estimatedWaitSec.coerceAtLeast(1)
                                 val nowMs = System.currentTimeMillis()
                                 val posPrefix = if (ev.isEstimatedPosition) "Est. Queue #$pos" else "Queue #$pos"
-                                val label = "$posPrefix · ~${waitSec}s"
+                                val label = posPrefix
                                 _statusText.value = label
                                 updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
                                     m.copy(
@@ -778,7 +778,7 @@ class OpenmiAgentController(
                             val pos = ev.position.coerceAtLeast(1)
                             val waitSec = ev.estimatedWaitSec.coerceAtLeast(1)
                             val nowMs = System.currentTimeMillis()
-                            val label = "Queue #$pos · ~${waitSec}s"
+                            val label = "Queue #$pos"
                             _statusText.value = label
                             updateAssistantMessage(convId, assistantMsgId, persist = false) { m ->
                                 m.copy(
@@ -1159,25 +1159,21 @@ class OpenmiAgentController(
                     val waitSec = estimatedWaitSec.coerceAtLeast(1)
                     val nowMs = System.currentTimeMillis()
                     val posPrefix = if (isEstimatedPosition) "Est. Queue #$pos" else "Queue #$pos"
-                    val resolvedReason = reason.ifBlank {
-                        when {
-                            tier.equals("cooldown", ignoreCase = true) -> "Provider rate limit"
-                            tier.equals("retrying", ignoreCase = true) -> "Provider busy"
-                            else -> "In queue"
-                        }
-                    }
+                    val resolvedReason = reason.ifBlank { "In queue" }
+                    val hasProviderReason = resolvedReason.isNotBlank() &&
+                        !resolvedReason.equals("In queue", ignoreCase = true)
                     val note = when {
-                        tier.equals("cooldown", ignoreCase = true) ->
+                        hasProviderReason ->
                             "$posPrefix · $resolvedReason · retrying in ~${waitSec}s…"
-                        tier.equals("retrying", ignoreCase = true) ->
-                            "$posPrefix · $resolvedReason · retrying in ~${waitSec}s…"
+                        tier.equals("cooldown", ignoreCase = true) || tier.equals("retrying", ignoreCase = true) ->
+                            posPrefix
                         else -> {
                             val tierLabel = when (tier.lowercase()) {
                                 "ultra" -> "Ultra"
                                 "paid" -> "Paid"
                                 else -> "Free"
                             }
-                            "$posPrefix · Est. ~${waitSec}s · Priority: $tierLabel"
+                            "$posPrefix · Priority: $tierLabel"
                         }
                     }
                     _statusText.value = note
@@ -1516,8 +1512,7 @@ class OpenmiAgentController(
             ) {
                 if (status == "waiting") {
                     val pos = position.coerceAtLeast(1)
-                    val waitSec = estimatedWaitSec.coerceAtLeast(1)
-                    val label = if (isEstimatedPosition) "Est. Queue #$pos (~${waitSec}s)" else "Queue #$pos (~${waitSec}s)"
+                    val label = if (isEstimatedPosition) "Est. Queue #$pos" else "Queue #$pos"
                     swarmController.updateMember(
                         name = member.name,
                         status = SwarmMemberStatus.WORKING,
@@ -1717,8 +1712,7 @@ class OpenmiAgentController(
             ) {
                 if (status == "waiting") {
                     val pos = position.coerceAtLeast(1)
-                    val waitSec = estimatedWaitSec.coerceAtLeast(1)
-                    val label = if (isEstimatedPosition) "Est. Queue #$pos (~${waitSec}s)" else "Queue #$pos (~${waitSec}s)"
+                    val label = if (isEstimatedPosition) "Est. Queue #$pos" else "Queue #$pos"
                     onProgress("⏳ $label")
                 }
             }
